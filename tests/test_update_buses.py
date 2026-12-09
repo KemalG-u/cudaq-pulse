@@ -638,7 +638,10 @@ def test_a_hold_does_not_move_a_change_past_the_next_rounds_change_of_its_tone(p
     # next round: that one was listed before it, and took effect only after
     # it. Each round's changes stay in order, and the kernel does not settle.
     kernel = _generated_kernel(*_generated(523))
-    with pytest.raises(pulse.CompilationError, match="Controller.space_updates"):
+    with pytest.raises(
+        pulse.CompilationError,
+        match=r"Controller.space_updates: .*after the next round's first change of that tone",
+    ):
         _under(kernel, policy)
 
 

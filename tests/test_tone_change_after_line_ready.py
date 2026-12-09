@@ -745,3 +745,123 @@ def test_many_random_programs_start_each_change_where_it_takes_effect(tmp_path):
 @pytest.mark.xfail(reason="a kept loop's first round is not placed apart", strict=False)
 def test_kept_random_programs_give_the_drives_their_written_out_phases(tmp_path):
     assert _random_check(range(160), POLICIES, tmp_path, same=True) > 1000
+
+
+def _stated(carried: bool, busy: bool = False) -> str:
+    """A loop of five rounds that states a period of 72 cycles: a call on
+    qudit a each round, and a change of qudit b's tone, which the loop does
+    not play, by a constant amount or by one the rounds carry (0.1, then
+    0.25 more each round). With `busy`, b plays before the loop."""
+    from tests.test_stated_period import T, _gate
+
+    amount = "%p0" if carried else "%k"
+    before = "%b, %bt = pulse.call @y(%b_, %bt_) : ({T}) -> ({T})".replace("{T}", T) if busy else ""
+    line_b = "%b_, %bt_" if busy else "%b, %bt"
+    return f"""
+module {{
+{_gate("x", 40, 0.25)}
+{_gate("y", 16, 0.1)}
+  func.func @shot(%qa: !pulse.qudit, %qb: !pulse.qudit) {{
+    %a, %at = pulse.get_drive_line %qa : (!pulse.qudit) -> ({T})
+    {line_b} = pulse.get_drive_line %qb : (!pulse.qudit) -> ({T})
+    {before}
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %cn = arith.constant 5 : index
+    %k = arith.constant 0.25 : f64
+    %z = arith.constant 0.1 : f64
+    %o:5 = scf.for %i = %c0 to %cn step %c1
+        iter_args(%a0 = %a, %at0 = %at, %b0 = %b, %bt0 = %bt, %p0 = %z) -> ({T}, {T}, f64) {{
+      %a1, %at1 = pulse.call @x(%a0, %at0) : ({T}) -> ({T})
+      %bt1 = pulse.shift_phase %bt0, {amount} : !pulse.tone, f64 -> !pulse.tone
+      %p1 = arith.addf %p0, %k : f64
+      scf.yield %a1, %at1, %b0, %bt1, %p1 : {T}, {T}, f64
+    }} {{pulse.period_cycles = 72 : i64}}
+    %b9, %bt9 = pulse.call @y(%o#2, %o#3) : ({T}) -> ({T})
+    return
+  }}
+}}
+"""
+
+
+@pytest.mark.parametrize("busy", [False, True], ids=["free", "busy"])
+@pytest.mark.parametrize("carried", [False, True], ids=["constant", "carried"])
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_change_in_a_loop_that_states_its_period_is_made_once_after_it(carried, busy, policy):
+    # The loop neither plays the tone nor uses its line: the rounds' changes
+    # are made once, by their sum, where the line is ready, also where that
+    # is only late in the loop's rounds (b plays before the loop, which the
+    # policy may place late).
+    system = pulse.quantum_system("transmon_surface17")
+    program = pulse.load(
+        _stated(carried, busy), entry="shot", qudits=system.qudits[:2], schedule=policy
+    )
+    text = program.mlir()
+    [(amount, stamp)] = re.findall(r"pulse\.shift_phase %\d+#3, (%\S+) <\{(.*?)\}>", text)
+    assert "period_cycles" not in stamp
+    [total] = re.findall(re.escape(amount) + r" = arith\.constant (\S+) : f64", text)
+    assert float(total) == pytest.approx(5 * 0.1 + 10 * 0.25 if carried else 5 * 0.25)
+    if busy:
+        # b's pulse before the loop (y, 16 cycles) has ended.
+        before = text[: text.index("scf.for")]
+        [(length, at)] = re.findall(
+            r"pulse\.drive .*?duration_cycles = (16) : i64, start_cycles = (\d+)", before
+        )
+        assert int(re.search(r"start_cycles = (\d+)", stamp)[1]) >= int(at) + int(length)
+
+
+def measured_arm(a, b, c):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    d2 = get_drive_line(c)
+    ro = get_readout_line(b)
+    wait(ro, 32)
+    shift_phase(d0.tone, -0.443)
+    wait(ro, 16)
+    for _ in range(2):
+        if readout(ro, square(16, 0.05)):
+            drive(d1, square(40, 0.1))
+        else:
+            set_frequency(d1.tone, 5103021125.5)
+            wait(d1, 56)
+        sync(d1, d2)
+        drive(d2, square(24, 0.1))
+        drive(d1, square(16, 0.1))
+    drive(d0, square(16, 0.1))
+
+
+def _ends_and_changes(nodes, rounds=(), ends=None, made=None):
+    """Each readout's end and each set_frequency's start, in the order they
+    run (both arms of a branch)."""
+    ends = [] if ends is None else ends
+    made = [] if made is None else made
+    for node in nodes:
+        if node[0] == "for":
+            for k in range(node[1]):
+                _ends_and_changes(node[2], (*rounds, k), ends, made)
+        elif node[0] == "if":
+            _ends_and_changes(node[1], rounds, ends, made)
+            _ends_and_changes(node[2], rounds, ends, made)
+        elif node[0] in ("readout", "set_frequency"):
+            at = node[4] + sum(k * p for k, p in zip(rounds, node[6], strict=True))
+            if node[0] == "readout":
+                ends.append(at + node[5])
+            else:
+                made.append(at)
+    return ends, made
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_change_in_a_measured_arm_is_made_once_its_readout_ends(policy):
+    system = ladder_target(4)
+    for threshold in (ROLLED, WRITTEN_OUT):
+        scheduled = pulse.compile(
+            pulse.kernel(measured_arm),
+            schedule=policy,
+            unroll_threshold=threshold,
+            quantum_system=system,
+        ).lower(*system.qudits[:3])
+        ends, made = _ends_and_changes(scheduled._module.site_tree()[1])
+        # Each round's change after that round's readout.
+        assert len(made) == 2
+        assert all(change >= end for change, end in zip(made, ends, strict=False))

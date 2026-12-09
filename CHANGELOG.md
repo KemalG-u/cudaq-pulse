@@ -3178,16 +3178,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   before made in a kept loop, under every policy and around kept calls. In
   a kept loop, where its line or its tone is free is read at the first, the
   second and the last round of each loop, and the change takes the
-  earliest start and periods that no round is before. Two limits remain: a
+  earliest start and periods that no round is before, no earlier than the
+  readouts a change in a measured arm depends on. Two limits remain: a
   drive on another line that plays with the change before its own line is
-  ready keeps it at that drive; and where a kept loop's first round frees
-  the line at another time than the pattern of its other rounds, the
-  change is later in that round than written out, so the loop kept and
-  written out give some drives other phases (placing the first round apart
-  is the subject of other work). The changes a kept loop makes in every
-  round at one cycle, on a tone it does not play (on a line it does not
-  take, or after its rounds), are now made once after the loop, as one
-  change by their sum: the loop stays rolled in
+  ready keeps it at that drive; and where the rounds of a kept loop do not
+  free the line on one start and period per loop (its first round, most
+  often), the change is later in some rounds than written out, so the loop
+  kept and written out give some drives other phases (placing the first
+  round apart is the subject of other work). In a loop that states its
+  period (`pulse.period_cycles`, `pulse.round_period`), a change repeats
+  with that period. The changes a kept loop makes in every round at one
+  cycle, or with the period it states, on a tone it does not play (on a
+  line it only hands on, or after its rounds), by amounts set before the
+  loop or grown by a fixed step each round, are now made once after the
+  loop, as one change by their sum, which can differ from the rounds' own
+  additions in the last bits (about 1e-6 Hz at 5 GHz): the loop stays
+  rolled in
   `export_to_controller(version=2)`, which lists them once.
 - **`replace_idle` fills a rolled loop of one round.** A window bounded by
   syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one

@@ -49,11 +49,18 @@ def spaced(
     spacing (``compiler.with_line_delays``)."""
     try:
         return _held_back(module, controllers, target, schedule_args)
-    except CompilationError:
+    except CompilationError as error:
         if schedule_args[0] not in _LATE or _scheduled_again(module, checked_per_call):
             raise
-        found = _from_the_end(module, controllers, target, schedule_args)
+        stopped: list[bool] = []
+        found = _from_the_end(module, controllers, target, schedule_args, stopped)
         if found is None:
+            if stopped:
+                raise CompilationError(
+                    f"{error} (spaced from the end, a change of a tone would have to be held "
+                    "after the next round's first change of that tone, so it is not)",
+                    code="limit_exceeded",
+                ) from error
             raise
         return found
 
@@ -88,6 +95,7 @@ def _from_the_end(
     controllers: Sequence[Controller],
     target: QuantumSystem,
     schedule_args: Sequence[Any],
+    stopped: list[bool] | None = None,
 ) -> Any:
     """*module* under a late schedule with its updates spaced from the end
     of the program, or ``None`` when that does not settle: each round takes
@@ -97,7 +105,9 @@ def _from_the_end(
     wait on its line after it, which ``PulseModule.with_holds`` removes once
     the module is scheduled, places it and what precedes it), and back to
     ``cycles_per_update`` after the later one when no pulse does. A later
-    update that no pulse plays is held back, as in ``_held_back``."""
+    update that no pulse plays is held back, as in ``_held_back``. Where a
+    hold stopped at the next round's first change of its tone, *stopped*
+    gets an entry."""
     clock = target.clock_ghz
     cycles = _bus_cycles(controllers, clock)
     holds: dict[int, int] = {}
@@ -116,6 +126,10 @@ def _from_the_end(
                     final = (event, previous, gap, bus_cycles[index] - gap)
         if final is None:
             return current
+        # A hold the schedule stopped at the next round's first change of
+        # its tone (pulse.hold_stopped): named when this does not settle.
+        if stopped is not None and not stopped and "pulse.hold_stopped" in current.print():
+            stopped.append(True)
         event, previous, gap, need = final
         if event["kind"] == "frame_update":
             op, by = ids[event["index"]], need
