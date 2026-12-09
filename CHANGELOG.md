@@ -3164,6 +3164,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   not allowed, with the message they had. A number out of range, or a float
   where a whole count goes (`max_concurrent_calls=2.0`), is still an
   `InvalidValueError`.
+- **A tone change starts no earlier than its line is ready.** A phase or
+  frequency change was placed from its tone alone in some loops, so a wait
+  or a sync on its line did not hold it: its `start_cycles` could be before
+  the cycle it takes effect at. A shift written after waits in a loop of
+  one round was listed at cycle 0 and made at 64; in a loop kept rolled, a
+  `set_frequency` was listed at cycle 0, before the drive on its tone
+  written before it; a shift after a sync was listed at 8 rolled and 24
+  written out. A backend that integrated a tone's phase from the tree's
+  starts was then off by up to 18 rad, and the simulator gave a loop kept
+  rolled another state than the same loop written out. A change now starts
+  after the waits, pulses and syncs before it on its line under every
+  policy, in kept loops and in calls, so its `start_cycles` is where it
+  takes effect in the tree, the export and the simulator. In a kept loop
+  whose line is not free at one start and period per loop, the change takes
+  the earliest such pattern that no round is before, no later than the
+  drive or readout that plays with it. A change in a kept loop on a tone the
+  loop does not play, after a drive on that tone that ends after the loop's
+  rounds, was listed at the start of each round; it is now listed where
+  that drive ends, so `export_to_controller(version=2)` writes such a loop
+  out.
 - **`replace_idle` fills a rolled loop of one round.** A window bounded by
   syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
   trip, "the program has no statement to write it before or after", while

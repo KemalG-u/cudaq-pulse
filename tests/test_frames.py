@@ -466,28 +466,24 @@ def test_a_change_after_a_drive_in_a_loop_is_where_the_drive_ends(threshold):
     assert update["start_cycles"] == last
 
 
-def test_a_change_in_a_loop_on_a_tone_it_does_not_play_keeps_the_loop_rolled():
+def test_a_change_in_a_loop_on_a_tone_it_does_not_play_is_where_its_tone_is_free():
     lowered = pulse.compile(idle, quantum_system=_DEV, unroll_threshold=0).lower(Q[0], Q[1])
     plain = pulse.compile(idle_unchanged, quantum_system=_DEV, unroll_threshold=0).lower(Q[0], Q[1])
-    # Each iteration's change at the start of the iteration.
+    # Each iteration's change once the drive on its tone written before the
+    # loop ends (48 to 64): not before it.
     [stamp] = re.findall(r"pulse\.shift_phase [^<]*(<\{.*?\}> \{.*?\})", lowered.mlir())
     assert stamp == (
-        "<{duration_cycles = 0 : i64, period_cycles = array<i64: 16>, start_cycles = 0 : i64}> "
+        "<{duration_cycles = 0 : i64, period_cycles = array<i64: 0>, start_cycles = 64 : i64}> "
         "{pulse.unconsumed}"
     )
+    # The program is the one without the change, and the frame updates. They
+    # are after the loop's rounds, so the export writes the loop out.
     structured = lowered.export_to_controller(version=2)
     unchanged = plain.export_to_controller(version=2)
-    assert [e["kind"] for e in structured["events"]] == ["play", "loop"]
-    loop, before = structured["events"][1], unchanged["events"][1]
-    assert [e["kind"] for e in loop["body"]] == ["play", "frame_update"]
-    # The program is the one without the change, and the frame update.
-    assert loop["duration_cycles"] == before["duration_cycles"] == 64
-    assert {**loop, "body": loop["body"][:1]} == before
-    rest = {**structured, "events": [structured["events"][0], before]}
-    assert json.dumps(rest) == json.dumps(unchanged)
+    assert _timing(unroll(structured)["events"]) == _timing(unroll(unchanged)["events"])
     assert lowered.duration == plain.duration
     flat = lowered.export_to_controller()
-    assert [e["start_cycles"] for e in _updates(flat["events"])] == [0, 16, 32, 48]
+    assert [e["start_cycles"] for e in _updates(flat["events"])] == [64, 64, 64, 64]
     assert [e["phase_rad"] for e in _updates(flat["events"])] == pytest.approx(
         [0.25, 0.5, 0.75, 1.0]
     )
@@ -606,11 +602,13 @@ def test_keeping_frame_changes_moves_and_lengthens_nothing(name, kernel, quantum
     ]
     end = max((e.start_cycles + e.duration_cycles for e in bare.schedule), default=0)
     for version in (1, 2):
-        exported = kept.export_to_controller(version=version)
+        # A change after a loop's rounds has the loop written out (version 2):
+        # the same events, without the loop.
+        exported = unroll(kept.export_to_controller(version=version))
         assert _timing(exported["events"]) == _timing(
-            bare.export_to_controller(version=version)["events"]
+            unroll(bare.export_to_controller(version=version))["events"]
         )
-        for update in _updates(unroll(exported)["events"]):
+        for update in _updates(exported["events"]):
             assert update["duration_cycles"] == 0 and 0 <= update["start_cycles"] <= end
 
 
