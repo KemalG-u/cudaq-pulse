@@ -2905,7 +2905,8 @@ def _as_written_elsewhere(lowered):
         pytest.param(_in_a_loop, 1, {"unroll_threshold": 0}, 1, marks=pytest.mark.level0),
         (_in_a_loop, 1, {}, 1),
         (_in_nested_loops, 1, {"unroll_threshold": 0}, 1),
-        (_in_a_loop_that_does_not_drive_its_tone, 2, {"unroll_threshold": 0}, 4),
+        # Its four rounds change the tone at one cycle: one change by their sum.
+        (_in_a_loop_that_does_not_drive_its_tone, 2, {"unroll_threshold": 0}, 1),
         pytest.param(_in_an_arm, 1, {}, 1, marks=pytest.mark.level0),
         (_before_a_branch_whose_then_drives, 1, {}, 1),
         (_before_a_branch_whose_else_drives, 1, {}, 1),

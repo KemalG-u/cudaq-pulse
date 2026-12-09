@@ -615,11 +615,10 @@ def _spaced_or_refused(kernel, policy):
         return None
 
 
-# Generated kernels that settle only spaced from the end; 523 needs the last
-# clash taken first and a change no pulse plays moved to after the pulse it
-# clashed with, 16 and 207 such a change held back, 202 the first found of
-# two clashes at one cycle taken.
-@pytest.mark.parametrize("seed", [16, 68, 202, 207, 523])
+# Generated kernels that settle only spaced from the end; 16 and 207 need a
+# change no pulse plays held back, 202 the first found of two clashes at one
+# cycle taken.
+@pytest.mark.parametrize("seed", [16, 68, 202, 207])
 @pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
 def test_generated_kernels_settle_spaced_from_the_end(seed, policy, monkeypatch):
     import cudaq_pulse._bus_spacing as spacing
@@ -628,6 +627,17 @@ def test_generated_kernels_settle_spaced_from_the_end(seed, policy, monkeypatch)
     lowered = _under(kernel, policy)
     assert check(lowered, THREE) == []
     monkeypatch.setattr(spacing, "_from_the_end", lambda *args: None)
+    with pytest.raises(pulse.CompilationError, match="Controller.space_updates"):
+        _under(kernel, policy)
+
+
+@pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
+def test_a_hold_does_not_move_a_change_past_the_next_rounds_change_of_its_tone(policy):
+    # Kernel 523 settled only by holding the last change of line 2's tone in
+    # each round 40 cycles back, past the first change of that tone in the
+    # next round: that one was listed before it, and took effect only after
+    # it. Each round's changes stay in order, and the kernel does not settle.
+    kernel = _generated_kernel(*_generated(523))
     with pytest.raises(pulse.CompilationError, match="Controller.space_updates"):
         _under(kernel, policy)
 

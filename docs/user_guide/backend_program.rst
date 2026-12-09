@@ -255,15 +255,19 @@ plays on another line earlier, where its previous drive or readout ends. A frequ
 after it so runs shifted through the wait, and the drives after it have
 the phase gained. The next drive or readout on
 its tone takes it in its ``frequency_hz`` and ``phase_rad``; in a loop, the
-next iteration's do. A change never starts before its line is ready, so its
-``start_cycles`` is the cycle it takes effect at in the tree, the export and
-the simulator alike. In a loop kept rolled, it starts in each iteration
-where the iterations written out place it; where that is not one start
-plus a period per loop, at the earliest such pattern that no iteration is
-before, and no later than the drive or readout that plays with it. Where
-neither its tone nor its line says when it is free, a change is at the
-start of each iteration, or, where it depends on readouts, once they
-complete. A change written after a wait whose length
+next iteration's do. A change starts no earlier than its line is ready and
+than the changes of its tone before it, so its ``start_cycles`` is the cycle
+it takes effect at in the tree, the export and the simulator alike; only a
+drive on another line that plays with it sooner holds it at that drive. In
+a loop kept rolled, it has one start and a period per loop: the earliest
+that no iteration is before, no later than the drive or readout that plays
+with it. Where an iteration frees the line at another time than that
+pattern gives (the first one, typically), the change is later there than
+in the loop written out. Changes a loop makes in every iteration at one
+cycle on a tone it does not play (and on a line it does not take, or after
+its iterations) are made once after it, as one change by their sum. Where neither its tone nor its line says when it is free, a
+change is at the start of each iteration, or, where it depends on readouts,
+once they complete. A change written after a wait whose length
 is an answer, or after an answer waited for as long as it takes, is no
 earlier than the segment that point opens starts, however early its tone
 and its line are free: the controller reaches it only then. So the time

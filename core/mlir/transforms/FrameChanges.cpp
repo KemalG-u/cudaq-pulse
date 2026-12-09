@@ -23,16 +23,22 @@
 // first pulse of an iteration on a tone the previous iteration played), the
 // change is placed at the start of the next drive or readout that plays
 // with it. Never before its line is ready: so `start_cycles` is the cycle
-// the change takes effect at, in the export and the simulator alike. In a
-// kept loop where its line is free is one start and a period per loop where
-// that is found from the line's ops; else it is read at the rounds that
-// bound it (the first, the second and the last of each loop), and the change
-// takes the earliest start and periods that no round is before; where that
-// cannot be read either, it is no later than the next op on its line. Where
-// neither its tone nor its line says when it is free, a change is at the start
-// of each iteration, or, where it depends on readouts, once they are in. A
-// change takes no time: no drive, readout, loop or program starts, ends or
-// lasts otherwise for it.
+// the change takes effect at, in the export and the simulator alike (but a
+// drive on another line that plays with it sooner holds it there). In a
+// kept loop, where its line, or a tone the rounds carry, is free is read at
+// the first, the second and the last round of each loop (a late round from
+// the two before it), and the change takes the earliest start and periods
+// that no round is before; where that cannot be read (rounds known only
+// when the program runs), one pattern found from the line's ops, else the
+// next op on the line, else the drive or readout that plays with it, else
+// the program's end. A kept loop's round makes no change of a tone before
+// the round before made its own (roundFloors). Where neither its tone nor
+// its line says when it is free, a change is at the start of each
+// iteration, or, where it depends on readouts, once they are in. The
+// changes a kept loop makes in every round at one cycle, on a tone it does
+// not play, are made once after it (mergeRoundsAtOneCycle). A change takes
+// no time: no drive, readout, loop or program starts, ends or lasts
+// otherwise for it.
 //
 // Where the program's timing can move while it runs (a wait whose length is
 // an answer of a classical call, an answer waited for as long as it takes),
@@ -85,6 +91,7 @@
 #include <vector>
 
 #include "mlir/Analysis/Presburger/IntegerRelation.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -644,11 +651,46 @@ struct Names {
   }
 };
 
-/// A line version and the round of each loop around it (at most four), as
+/// The changes of a tone that the value `tone` carries first meets, in
+/// program order: through the loops it enters; none past a drive or readout.
+void firstChanges(mlir::Value tone,
+                  llvm::SmallVectorImpl<mlir::Operation *> &found) {
+  for (mlir::OpOperand &use : tone.getUses()) {
+    mlir::Operation *user = use.getOwner();
+    if (isFrameChange(user) && use.getOperandNumber() == 0)
+      found.push_back(user);
+    else if (mlir::Value entered = enteredAs(use))
+      firstChanges(entered, found);
+  }
+}
+
+/// The changes that last made the value `tone`: through the arms of a
+/// branch and the last round of a loop; none past a drive or readout.
+void lastChanges(mlir::Value tone,
+                 llvm::SmallVectorImpl<mlir::Operation *> &found,
+                 unsigned depth = 0) {
+  mlir::Operation *def = tone.getDefiningOp();
+  if (!def || depth > 64)
+    return;
+  unsigned index = mlir::cast<mlir::OpResult>(tone).getResultNumber();
+  if (isFrameChange(def)) {
+    found.push_back(def);
+  } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
+    if (branch.getElseRegion().empty())
+      return;
+    lastChanges(branch.thenYield().getOperand(index), found, depth + 1);
+    lastChanges(branch.elseYield().getOperand(index), found, depth + 1);
+  } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
+    lastChanges(loop.getBody()->getTerminator()->getOperand(index), found,
+                depth + 1);
+  }
+}
+
+/// A line version and the round of each loop around it (at most six), as
 /// cyclesAt keeps what it found.
 struct ReadyKey {
   void *value;
-  std::array<int64_t, 4> rounds;
+  std::array<int64_t, 6> rounds;
   unsigned size;
   bool operator==(const ReadyKey &other) const {
     return value == other.value && size == other.size &&
@@ -690,11 +732,20 @@ public:
   void met() { ++ops; }
   void metAs(const FramePlacement &other) { ops = other.ops; }
 
+  /// The patterns some changes are placed no earlier than: a change at the
+  /// start of a kept loop's round on a tone the round before changed later
+  /// in program order (roundFloors).
+  llvm::DenseMap<mlir::Operation *, Time> floors;
+  /// Whether a change in a loop was placed: only then can rounds be
+  /// placed out of order (roundFloors) or made once (mergeRoundsAtOneCycle).
+  bool inLoops = false;
+
   /// Places `change`, made where `line` (null if none) is the version of
   /// its tone's line, in the segment `opener` (null in the first) opens.
   void place(mlir::Operation *change, mlir::Value line,
              mlir::Operation *opener) {
     size_t depth = pulse::enclosingLoops(change).size();
+    inLoops |= depth > 0;
 #if PULSE_COUPLED
     if (pulse::kCoupled && pumped && followedChange(change))
       return placeFollowed(change, line, opener, depth);
@@ -703,12 +754,34 @@ public:
     // Where the program reaches the change on its tone's line, after the
     // waits, pulses and syncs before it there: no round makes it earlier.
     mlir::Operation *by = nullptr;
-    std::optional<Time> reached =
-        line ? lineReady(change, line, depth, by) : std::nullopt;
     bool fallback = false;
     std::optional<Time> time = freeAt(change->getOperand(0));
+    // A tone a kept loop's rounds carry: where it is free read at the
+    // rounds that bound it, as its line is.
+    bool read = false;
+    if (!time && depth) {
+      toneAt.clear();
+      if ((time = sampledReady(change, change->getOperand(0), depth)))
+        read = true;
+    }
+    std::optional<Time> reached;
+    if (line && !(time && sameOp(line, change->getOperand(0)))) {
+      reached = lineReady(change, line, depth, by);
+      // Never from its tone alone: where its line is free is not
+      // known, by the drive or readout that plays with it, else once every
+      // op of the program has ended.
+      if (!reached) {
+        by = change;
+        reached = nextPulse(change->getResult(0), depth);
+        if (!reached)
+          reached = Time{programEnd(change), {}};
+        reached->periods.resize(depth, 0);
+      }
+    } else if (line) {
+      by = line.getDefiningOp();
+    }
     if (time) {
-      source = sourceOf(change->getOperand(0));
+      source = read ? change : sourceOf(change->getOperand(0));
       time->periods.resize(depth, 0);
       mlir::Operation *readout = nullptr;
       if (std::optional<Time> known = measured(change, line, depth, readout);
@@ -718,21 +791,8 @@ public:
       }
       // Later than its tone is free, and no later than the drive or readout
       // that plays with it (on another line, it can be earlier).
-      if (reached && !notBefore(*time, *reached)) {
-        std::optional<Time> next = nextPulse(change->getResult(0), depth);
-        // Where neither is the later in every round, the later of the two
-        // in each part of the pattern: no round is before either.
-        Time bound =
-            notBefore(*reached, *time) ? *reached : *latestOf(time, reached);
-        if (!next || notBefore(*next, bound)) {
-          time = std::move(bound);
-          source = by;
-        } else if (notBefore(*next, *time)) {
-          // At the drive or readout that plays with it.
-          time = std::move(next);
-          source = change;
-        }
-      }
+      if (reached)
+        bounded(change, *time, *reached, depth, source, by);
       // On lines of different delays the tone can be free only after the
       // drive or readout that plays with the change starts (its last pulse
       // on a line that plays later): the change is made by then.
@@ -776,15 +836,7 @@ private:
     std::optional<Time> time = std::move(placed);
     time->periods.resize(depth, 0);
     if (fallback && reached) {
-      if (!notBefore(*time, *reached)) {
-        Time bound =
-            notBefore(*reached, *time) ? *reached : *latestOf(time, reached);
-        std::optional<Time> next = nextPulse(change->getResult(0), depth);
-        if (!next || notBefore(*next, bound))
-          time = std::move(bound);
-        else if (notBefore(*next, *time))
-          time = std::move(next);
-      }
+      bounded(change, *time, *reached, depth, source, source);
     } else if (depth) {
       llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
       for (size_t l = 0; l < depth; ++l) {
@@ -814,6 +866,10 @@ private:
         }
       }
     }
+    // After the changes of its tone in the round before (roundFloors).
+    if (auto floor = floors.find(change); floor != floors.end())
+      if (!notBefore(*time, floor->second))
+        time = latestOf(time, floor->second);
     // No earlier than its segment starts, and never past the drive or
     // readout that plays with it.
     if (opener) {
@@ -828,16 +884,19 @@ private:
       }
     }
     // Spacing for an update bus holds a change back (`pulse.hold_cycles`),
-    // never past the drive or readout that plays with it.
+    // never past the drive or readout that plays with it, nor past the
+    // change of its tone the next round of its loop starts with.
     if (auto hold =
             change->getAttrOfType<mlir::IntegerAttr>("pulse.hold_cycles")) {
       Time held = *time;
       held.base += hold.getInt();
       std::optional<Time> next = nextPulse(change->getResult(0), depth);
-      if (!next || notBefore(*next, held))
+      if ((!next || notBefore(*next, held)) &&
+          beforeNextRound(change, held, depth))
         time = std::move(held);
     }
     pulse::setTiming(change, time->base, 0, time->periods);
+    placedNow.insert(change);
   }
 
   /// Whether `loop` holds a scheduled wait whose length is an answer, or an
@@ -859,6 +918,94 @@ private:
                        })
                        .wasInterrupted();
     return it->second;
+  }
+
+  /// Whether `time`, where `change` would be made, is no later than the
+  /// changes of its tone that the next round of the loop it ends a round
+  /// of starts with, where those are placed.
+  bool beforeNextRound(mlir::Operation *change, const Time &time,
+                       size_t depth) {
+    if (!depth || !change->getResult(0).hasOneUse())
+      return true;
+    mlir::OpOperand &use = *change->getResult(0).getUses().begin();
+    auto yield = mlir::dyn_cast<mlir::scf::YieldOp>(use.getOwner());
+    auto loop = yield ? mlir::dyn_cast<mlir::scf::ForOp>(yield->getParentOp())
+                      : mlir::scf::ForOp();
+    if (!loop || loop != pulse::enclosingLoops(change).back())
+      return true;
+    llvm::SmallVector<mlir::Operation *, 2> heads;
+    firstChanges(loop.getRegionIterArg(use.getOperandNumber()), heads);
+    llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
+    for (mlir::Operation *head : heads) {
+      if (!placedNow.contains(head))
+        continue;
+      Time next = timeOf(head, 0);
+      if (next.periods.size() < depth)
+        continue;
+      next.periods.resize(depth);
+      next.base += next.periods.back();
+      if (!atOrAfter(next, time, loops))
+        return false;
+    }
+    return true;
+  }
+
+  /// Raises `time`, where `change` is made, to `reached`, where its line
+  /// is ready, in each round of the `depth` loops around it: to the later
+  /// of the two, but no later than the drive or readout that plays with it
+  /// where that is no earlier than `time`. `source` becomes `by`, or the
+  /// change.
+  void bounded(mlir::Operation *change, Time &time, const Time &reached,
+               size_t depth, mlir::Operation *&source, mlir::Operation *by) {
+    llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
+    if (atOrAfter(time, reached, loops))
+      return;
+    // Where neither is the later in every round, the later of the two in
+    // each part of the pattern: no round is before either.
+    Time bound =
+        atOrAfter(reached, time, loops) ? reached : *latestOf(time, reached);
+    std::optional<Time> next = nextPulse(change->getResult(0), depth);
+    if (next && !atOrAfter(*next, bound, loops) &&
+        atOrAfter(*next, time, loops)) {
+      // At the drive or readout that plays with it: no later. On its own
+      // line that is after the ops before the change there; a drive on
+      // another line can play with it before its line is ready.
+      time = std::move(*next);
+      source = change;
+      return;
+    }
+    time = std::move(bound);
+    source = by;
+  }
+
+  /// The cycle every timed op of the function around `change` has ended
+  /// by, in the last round of each loop. Found once.
+  int64_t programEnd(mlir::Operation *change) {
+    if (end)
+      return *end;
+    end = 0;
+    auto function = change->getParentOfType<mlir::func::FuncOp>();
+    function.walk([&](mlir::Operation *op) {
+      std::optional<int64_t> start = pulse::startCycles(op);
+      if (!start || isFrameChange(op))
+        return;
+      int64_t at = *start + pulse::durationCycles(op).value_or(0);
+      llvm::ArrayRef<int64_t> periods = pulse::periodCycles(op);
+      llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(op);
+      for (size_t l = 0; l < periods.size() && l < loops.size(); ++l)
+        at += std::max<int64_t>(
+                  pulse::constantTripCount(loops[l]).value_or(1) - 1, 0) *
+              periods[l];
+      end = std::max(*end, at);
+    });
+    return *end;
+  }
+
+  /// Whether line version `line` and `tone` come out of one drive or
+  /// readout: the line is then free where the tone is.
+  static bool sameOp(mlir::Value line, mlir::Value tone) {
+    mlir::Operation *def = line.getDefiningOp();
+    return def && def == tone.getDefiningOp() && isPulse(def);
   }
 
   /// Where the program reaches `change` on its tone's line, whose version
@@ -888,16 +1035,39 @@ private:
       by = sourceOf(line);
       return at;
     }
-    // One pattern over the rounds, found without passing over a line being
-    // found; else read at the rounds that bound it.
+    // Each version's is found once for the changes at one depth.
+    auto [found, fresh] = readyOf.try_emplace(
+        {line.getAsOpaquePointer(), depth},
+        std::pair<std::optional<Time>, mlir::Operation *>{std::nullopt, by});
+    std::optional<Time> ready;
+    if (!fresh) {
+      ready = found->second.first;
+      if (ready)
+        by = found->second.second;
+    } else {
+      ready = unrolledReady(change, line, depth);
+      // The map may have grown while the line was read.
+      readyOf[{line.getAsOpaquePointer(), depth}] = {ready, by};
+    }
+    if (ready)
+      return ready;
+    return lineNext(change, line, depth, by);
+  }
+
+  /// lineReady for a version freeAt does not know: read at the rounds that
+  /// bound it; else, in loops whose rounds are not known, one pattern over
+  /// the rounds found from the line's ops without passing over a line being
+  /// found.
+  std::optional<Time> unrolledReady(mlir::Operation *change, mlir::Value line,
+                                    size_t depth) {
+    if (std::optional<Time> at = sampledReady(change, line, depth))
+      return at;
     bool round = false;
     if (std::optional<Free> free = lineFree(line, round);
         free && !free->first && !round)
       if ((free = deepened(std::move(*free), depth)))
         return std::move(free->at);
-    if (std::optional<Time> at = sampledReady(change, line, depth))
-      return at;
-    return lineNext(change, line, depth, by);
+    return std::nullopt;
   }
 
   /// The rounds sampledReady reads a loop of `trips` at: the first, the
@@ -921,7 +1091,7 @@ private:
   /// three loops, or one whose trips are not known.
   std::optional<Time> sampledReady(mlir::Operation *change, mlir::Value line,
                                    size_t depth) {
-    if (depth > 3)
+    if (depth > 5)
       return std::nullopt;
     llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
     llvm::SmallVector<int64_t, 3> trips;
@@ -1000,6 +1170,67 @@ private:
     return mlir::isa<mlir::scf::ForOp>(parent) ? count + 1 : count;
   }
 
+  /// The longest period at level `level` of the ops that what `loop`
+  /// carries as iteration arg `index` is free after: those the value it
+  /// yields comes from, through syncs, branches, the loops inside and the
+  /// other values the rounds carry (and the changes placed so far). The
+  /// most it can move from one round to the next. Each one's is found once.
+  int64_t longestPeriod(mlir::scf::ForOp loop, unsigned index, size_t level) {
+    auto [it, inserted] = periodsOf.try_emplace({loop, index}, 0);
+    if (!inserted)
+      return it->second;
+    int64_t most = 0;
+    llvm::SmallVector<mlir::Value, 8> work{
+        loop.getBody()->getTerminator()->getOperand(index)};
+    llvm::DenseSet<mlir::Value> seen;
+    auto period = [&](mlir::Operation *op) {
+      llvm::ArrayRef<int64_t> periods = pulse::periodCycles(op);
+      if (periods.size() > level)
+        most = std::max(most, periods[level]);
+    };
+    while (!work.empty()) {
+      mlir::Value value = work.pop_back_val();
+      if (!seen.insert(value).second)
+        continue;
+      if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value)) {
+        auto inner = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+            argument.getOwner()->getParentOp());
+        if (!inner || argument.getArgNumber() == 0 || !loop->isAncestor(inner))
+          continue;
+        unsigned at = argument.getArgNumber() - 1;
+        work.push_back(inner.getBody()->getTerminator()->getOperand(at));
+        if (inner != loop)
+          work.push_back(inner.getInitArgs()[at]);
+        continue;
+      }
+      mlir::Operation *def = value.getDefiningOp();
+      if (!def || !loop->isAncestor(def))
+        continue;
+      unsigned result = mlir::cast<mlir::OpResult>(value).getResultNumber();
+      if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
+        work.push_back(inner.getBody()->getTerminator()->getOperand(result));
+        work.push_back(inner.getInitArgs()[result]);
+      } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
+        if (!branch.getElseRegion().empty()) {
+          work.push_back(branch.thenYield().getOperand(result));
+          work.push_back(branch.elseYield().getOperand(result));
+        }
+      } else if (mlir::isa<pulse::SyncOp>(def)) {
+        llvm::append_range(work, def->getOperands());
+      } else if (isFrameChange(def)) {
+        if (placedNow.contains(def))
+          period(def);
+        work.push_back(def->getOperand(0));
+      } else if (mlir::isa<simulation::ExpectationOp>(def)) {
+        work.push_back(def->getOperand(result));
+      } else {
+        period(def);
+      }
+    }
+    it->second = most;
+    return most;
+  }
+
   /// The cycle line version `value` is free at in round `rounds[l]` of
   /// each loop around it, as freeAt reads it: where the ops before it on
   /// the line end, a round's line is where the round before left it, and a
@@ -1009,17 +1240,20 @@ private:
                                   llvm::ArrayRef<int64_t> rounds) {
     if (budget-- <= 0)
       return std::nullopt;
-    // Kept for a version in at most four loops.
-    if (rounds.size() > 4)
+    // Kept for a version in at most six loops.
+    if (rounds.size() > 6)
       return readCycles(value, rounds);
     ReadyKey key{
         value.getAsOpaquePointer(), {}, static_cast<unsigned>(rounds.size())};
     std::copy(rounds.begin(), rounds.end(), key.rounds.begin());
-    if (auto found = readyAt.find(key); found != readyAt.end())
+    // A tone's reading can pass changes not placed yet: kept for one
+    // reading only.
+    auto &memo = isLine(value) ? readyAt : toneAt;
+    if (auto found = memo.find(key); found != memo.end())
       return found->second;
     std::optional<int64_t> cycles = readCycles(value, rounds);
     if (budget > 0)
-      readyAt.try_emplace(key, cycles);
+      memo.try_emplace(key, cycles);
     return cycles;
   }
 
@@ -1036,6 +1270,22 @@ private:
       mlir::Value yielded = loop.getBody()->getTerminator()->getOperand(index);
       if (rounds.back() == 0 || yielded == value)
         return cyclesAt(loop.getInitArgs()[index], rounds.drop_back());
+      // Past the first rounds, from the two before: in the rounds after the
+      // first, where a line is free is the latest of patterns whose periods
+      // are those of the loop's ops, so it rises by no more than the
+      // longest of them a round, and by it each round once it has.
+      if (int64_t k = rounds.back(); k > kNearRounds) {
+        llvm::SmallVector<int64_t, 4> at(rounds.begin(), rounds.end());
+        at.back() = kNearRounds - 1;
+        std::optional<int64_t> second = cyclesAt(value, at);
+        at.back() = kNearRounds;
+        std::optional<int64_t> last = cyclesAt(value, at);
+        if (!second || !last)
+          return std::nullopt;
+        int64_t most = longestPeriod(loop, index, rounds.size() - 1);
+        int64_t rise = std::max(*last - *second, int64_t{0});
+        return *last + std::max(rise, most) * (k - kNearRounds);
+      }
       llvm::SmallVector<int64_t, 3> before(rounds.begin(), rounds.end());
       --before.back();
       return cyclesAt(yielded, before);
@@ -1092,14 +1342,27 @@ private:
       return latest;
     }
 #if PULSE_COUPLED
-    if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(def) ||
+    if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp,
+                  pulse::ToneOp>(def) ||
         (pulse::kCoupled && mlir::isa<pulse::GetCouplingLineOp>(def)))
 #else
-    if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(def))
+    if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp,
+                  pulse::ToneOp>(def))
 #endif
-      return outcomes.delayOf(value);
+      return isLine(value) ? outcomes.delayOf(value) : 0;
     if (mlir::isa<simulation::ExpectationOp>(def))
       return cyclesAt(def->getOperand(index), rounds);
+    // A change of a tone: where this pass placed it; one not placed yet is
+    // no earlier than its tone is free.
+    if (isFrameChange(def)) {
+      if (!placedNow.contains(def))
+        return cyclesAt(def->getOperand(0), rounds);
+      Time time = timeOf(def, 0);
+      int64_t cycles = time.base;
+      for (size_t l = 0; l < time.periods.size() && l < rounds.size(); ++l)
+        cycles += rounds[l] * time.periods[l];
+      return cycles;
+    }
     return std::nullopt;
   }
 
@@ -1283,7 +1546,8 @@ private:
     bool inner = false;
     std::optional<Free> free;
     if (auto sync = line.getDefiningOp<pulse::SyncOp>()) {
-      free = meetOf(sync, inner);
+      if ((free = meetOf(sync, inner)))
+        shift(*free, outcomes.delayOf(line));
     } else if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(line)) {
       auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
           argument.getOwner()->getParentOp());
@@ -1363,12 +1627,21 @@ private:
       }
       if (!(free = deepened(std::move(*free), depth)))
         return std::nullopt;
+      // Each line reaches the sync its own delay late (freeAt's rule).
+      shift(*free, -outcomes.delayOf(line));
       frees.push_back(std::move(*free));
     }
     round |= passed;
     if (frees.empty())
       return std::nullopt;
     return latestOf(frees, loops);
+  }
+
+  /// `free` `by` cycles later.
+  static void shift(Free &free, int64_t by) {
+    free.at.base += by;
+    if (free.first)
+      free.first->base += by;
   }
 
   /// Where the round before left line `index` of `loop`'s rounds: where
@@ -3076,10 +3349,24 @@ private:
   llvm::DenseSet<mlir::Value> finding;
   /// opensSegments's answers.
   llvm::DenseMap<mlir::Operation *, bool> openingLoops;
+  /// unrolledReady's answers by line version and depth, and the op each
+  /// is from.
+  llvm::DenseMap<std::pair<void *, size_t>,
+                 std::pair<std::optional<Time>, mlir::Operation *>>
+      readyOf;
+  /// programEnd's answer.
+  std::optional<int64_t> end;
+  /// longestPeriod's answers; cyclesAt reads rounds past this many from the
+  /// two before them.
+  llvm::DenseMap<std::pair<mlir::Operation *, unsigned>, int64_t> periodsOf;
+  static constexpr int64_t kNearRounds = 3;
   /// cyclesAt's found values, by value and round, and the steps a reading
   /// may still take.
-  llvm::DenseMap<ReadyKey, std::optional<int64_t>, ReadyKeyInfo> readyAt;
-  static constexpr int64_t kReadyBudget = 1 << 10;
+  llvm::DenseMap<ReadyKey, std::optional<int64_t>, ReadyKeyInfo> readyAt,
+      toneAt;
+  /// The changes this pass has placed so far.
+  llvm::DenseSet<mlir::Operation *> placedNow;
+  static constexpr int64_t kReadyBudget = 1 << 14;
   int64_t budget = 0;
 
   /// When the segment `opener` opens starts, for `change` in it: where the
@@ -4087,12 +4374,289 @@ private:
   }
 };
 
+/// `op`'s start at the rounds of the loops around it: `rounds[l]` for the
+/// first `rounds.size()` of them, `inner` (0 first, -1 last) for the rest.
+/// None if not placed or a round count is not known.
+std::optional<int64_t> startAt(mlir::Operation *op,
+                               llvm::ArrayRef<int64_t> rounds, int inner) {
+  std::optional<int64_t> start = pulse::startCycles(op);
+  if (!start)
+    return std::nullopt;
+  llvm::ArrayRef<int64_t> periods = pulse::periodCycles(op);
+  llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(op);
+  int64_t at = *start;
+  for (size_t l = 0; l < periods.size() && l < loops.size(); ++l) {
+    int64_t round;
+    if (l < rounds.size()) {
+      round = rounds[l];
+    } else if (inner == 0) {
+      round = 0;
+    } else {
+      std::optional<int64_t> trips = pulse::constantTripCount(loops[l]);
+      if (!trips)
+        return std::nullopt;
+      round = std::max<int64_t>(*trips - 1, 0);
+    }
+    at += round * periods[l];
+  }
+  return at;
+}
+
+/// For each change a kept loop's round starts its tone's changes with,
+/// the pattern it must be no earlier than: the last changes of that tone
+/// in the round before, which come later in program order and so were
+/// placed after it. Empty where every round's first change is no earlier.
+llvm::DenseMap<mlir::Operation *, Time>
+roundFloors(mlir::func::FuncOp function) {
+  llvm::DenseMap<mlir::Operation *, Time> raised;
+  function.walk([&](mlir::scf::ForOp loop) {
+    std::optional<int64_t> trips = pulse::constantTripCount(loop);
+    if (!trips || *trips < 2)
+      return;
+    llvm::SmallVector<mlir::scf::ForOp> outer = pulse::enclosingLoops(loop);
+    size_t level = outer.size();
+    llvm::SmallVector<int64_t> counts;
+    for (mlir::scf::ForOp around : outer) {
+      std::optional<int64_t> count = pulse::constantTripCount(around);
+      if (!count || *count < 1)
+        return;
+      counts.push_back(*count);
+    }
+    for (unsigned i = 0; i < loop.getNumRegionIterArgs(); ++i) {
+      mlir::Value arg = loop.getRegionIterArg(i);
+      if (!mlir::isa<pulse::ToneType>(arg.getType()))
+        continue;
+      llvm::SmallVector<mlir::Operation *, 2> heads, tails;
+      firstChanges(arg, heads);
+      if (heads.empty())
+        continue;
+      lastChanges(loop.getBody()->getTerminator()->getOperand(i), tails);
+      for (mlir::Operation *head : heads) {
+        if (!pulse::hasStart(head))
+          continue;
+        int64_t behind = 0;
+        // The corners of the rounds: the outer loops at their first and
+        // last rounds, this loop at its second and last.
+        size_t corners = size_t{1} << (level + 1);
+        for (mlir::Operation *tail : tails)
+          for (size_t c = 0; c < corners; ++c) {
+            llvm::SmallVector<int64_t> at;
+            for (size_t l = 0; l < level; ++l)
+              at.push_back((c >> l) & 1 ? counts[l] - 1 : 0);
+            int64_t k = (c >> level) & 1 ? *trips - 1 : 1;
+            at.push_back(k);
+            std::optional<int64_t> first = startAt(head, at, 0);
+            at.back() = k - 1;
+            std::optional<int64_t> last = startAt(tail, at, -1);
+            if (first && last)
+              behind = std::max(behind, *last - *first);
+          }
+        if (behind <= 0)
+          continue;
+        Time floor{*pulse::startCycles(head) + behind,
+                   llvm::SmallVector<int64_t, 2>(pulse::periodCycles(head))};
+        auto [it, inserted] = raised.try_emplace(head, floor);
+        if (!inserted && floor.base > it->second.base)
+          it->second = floor;
+      }
+    }
+  });
+  return raised;
+}
+
+/// Whether a change at `start` with `periods` (one per loop around `loop`
+/// and `loop`'s own) is no earlier than every op of `loop`'s rounds ends,
+/// in every round of the loops around it.
+bool afterRounds(mlir::scf::ForOp loop, size_t level, int64_t start,
+                 llvm::ArrayRef<int64_t> periods, int64_t trips) {
+  bool after = true;
+  loop.getBody()->walk([&](mlir::Operation *op) {
+    std::optional<int64_t> begin = pulse::startCycles(op);
+    if (!begin || isFrameChange(op))
+      return mlir::WalkResult::advance();
+    llvm::ArrayRef<int64_t> own = pulse::periodCycles(op);
+    if (own.size() <= level) {
+      after = false;
+      return mlir::WalkResult::interrupt();
+    }
+    int64_t end = *begin + pulse::durationCycles(op).value_or(0) +
+                  (trips - 1) * own[level];
+    // The loops inside at their last rounds.
+    llvm::SmallVector<mlir::scf::ForOp> inside = pulse::enclosingLoops(op);
+    for (size_t l = level + 1; l < own.size() && l < inside.size(); ++l)
+      end += std::max<int64_t>(
+                 pulse::constantTripCount(inside[l]).value_or(1) - 1, 0) *
+             own[l];
+    bool later = start >= end;
+    for (size_t l = 0; l < level; ++l)
+      later &= periods[l] >= own[l];
+    if (!later) {
+      after = false;
+      return mlir::WalkResult::interrupt();
+    }
+    return mlir::WalkResult::advance();
+  });
+  return after;
+}
+
+/// Makes the changes a kept loop's rounds all make at one cycle once, after
+/// the loop: where every round changes a tone it does not play only by
+/// changes of amounts set outside the loop, each placed at one cycle in
+/// every round of the loop (period 0 there, as where the tone and its line
+/// are free before the loop), where its line comes out of the loop free no
+/// later. The rounds
+/// make them at that cycle one after another, so their sum is made there: a
+/// round that only shifts, as one shift of each by every round's sum; else each
+/// round's changes once, and the shifts of a phase or frequency the round does
+/// not set once more for each other round. The export then keeps the loop
+/// rolled and lists the changes once, whatever the round count. Whether it
+/// changed the function.
+bool mergeRoundsAtOneCycle(mlir::func::FuncOp function,
+                           const LinesAtChanges &lines) {
+  llvm::SmallVector<mlir::scf::ForOp> loops;
+  function.walk([&](mlir::scf::ForOp loop) { loops.push_back(loop); });
+  bool merged = false;
+  for (mlir::scf::ForOp loop : loops) {
+    std::optional<int64_t> trips = pulse::constantTripCount(loop);
+    if (!trips || *trips < 2)
+      continue;
+    size_t level = pulse::enclosingLoops(loop).size();
+    mlir::Block *body = loop.getBody();
+    for (unsigned i = 0; i < loop.getNumRegionIterArgs(); ++i) {
+      mlir::Value arg = loop.getRegionIterArg(i);
+      if (!mlir::isa<pulse::ToneType>(arg.getType()))
+        continue;
+      // The chain of changes from the round's tone to what it yields.
+      llvm::SmallVector<mlir::Operation *, 4> chain;
+      mlir::Value value = arg;
+      bool plain = true;
+      while (plain && value.hasOneUse()) {
+        mlir::Operation *user = *value.getUsers().begin();
+        if (mlir::isa<mlir::scf::YieldOp>(user))
+          break;
+        plain = isFrameChange(user) && user->getBlock() == body &&
+                !body->getParentOp()->isAncestor(
+                    user->getOperand(1).getParentBlock()->getParentOp()) &&
+                pulse::hasStart(user);
+        if (plain) {
+          chain.push_back(user);
+          value = user->getResult(0);
+        }
+      }
+      if (!plain || chain.empty() || !value.hasOneUse() ||
+          body->getTerminator()->getOperand(i) != value)
+        continue;
+      // One cycle in every round of this loop, the same for all of them.
+      std::optional<int64_t> start = pulse::startCycles(chain.front());
+      llvm::SmallVector<int64_t, 2> periods(pulse::periodCycles(chain.front()));
+      bool one = periods.size() == level + 1 && periods[level] == 0;
+      for (mlir::Operation *change : chain)
+        one &= pulse::startCycles(change) == start &&
+               llvm::equal(pulse::periodCycles(change), periods);
+      // After the loop the tone is where it came in (the rounds only change
+      // it), and so is its line if the rounds do not take it; else only
+      // once the loop's rounds have ended: the one change after the loop is
+      // then no earlier than its line there.
+      mlir::Value line = lines.at(chain.front());
+      bool taken =
+          line && loop->isAncestor(line.getParentBlock()->getParentOp());
+      if (!one || (taken && !afterRounds(loop, level, *start, periods, *trips)))
+        continue;
+      periods.pop_back();
+      // After the loop: each round's changes once, then the rest of the
+      // rounds' shifts of what the round does not set.
+      mlir::OpBuilder builder(loop->getContext());
+      builder.setInsertionPointAfter(loop);
+      mlir::Location loc = loop.getLoc();
+      mlir::Value result = loop.getResult(i);
+      llvm::SmallVector<mlir::OpOperand *> uses;
+      for (mlir::OpOperand &use : result.getUses())
+        uses.push_back(&use);
+      mlir::Value tone = result;
+      mlir::Value phases, hertz;
+      bool setsPhase = false, setsFrequency = false;
+      // Sums of numbers known here are numbers; of values, arith ops.
+      auto known = [](mlir::Value value) -> std::optional<double> {
+        if (auto constant = value.getDefiningOp<mlir::arith::ConstantOp>())
+          if (auto number =
+                  mlir::dyn_cast<mlir::FloatAttr>(constant.getValue()))
+            return number.getValueAsDouble();
+        return std::nullopt;
+      };
+      auto number = [&](double value) -> mlir::Value {
+        return mlir::arith::ConstantOp::create(builder, loc,
+                                               builder.getF64FloatAttr(value));
+      };
+      auto add = [&](mlir::Value sum, mlir::Value amount) -> mlir::Value {
+        if (!sum)
+          return amount;
+        if (auto a = known(sum), b = known(amount); a && b)
+          return number(*a + *b);
+        return mlir::arith::AddFOp::create(builder, loc, sum, amount)
+            .getResult();
+      };
+      bool sets = llvm::any_of(chain, [](mlir::Operation *change) {
+        return mlir::isa<pulse::SetPhaseOp, pulse::SetFrequencyOp>(change);
+      });
+      // A round that only shifts: one shift of each by every round's sum.
+      // Else each round's changes once, then the rest of the rounds' shifts.
+      for (mlir::Operation *change : chain) {
+        if (sets) {
+          mlir::Operation *copy = builder.clone(*change);
+          copy->setOperand(0, tone);
+          pulse::setTiming(copy, start, 0, periods);
+          tone = copy->getResult(0);
+        }
+        mlir::Value amount = change->getOperand(1);
+        if (mlir::isa<pulse::SetPhaseOp>(change)) {
+          setsPhase = true;
+        } else if (mlir::isa<pulse::SetFrequencyOp>(change)) {
+          setsFrequency = true;
+        } else if (mlir::isa<pulse::ShiftPhaseOp>(change)) {
+          phases = add(phases, amount);
+        } else {
+          hertz = add(hertz, amount);
+        }
+      }
+      auto rest = [&](mlir::Value sum) -> mlir::Value {
+        double rounds = double(sets ? *trips - 1 : *trips);
+        if (std::optional<double> value = known(sum))
+          return number(*value * rounds);
+        return mlir::arith::MulFOp::create(builder, loc, sum, number(rounds))
+            .getResult();
+      };
+      if (phases && !setsPhase) {
+        auto shift = pulse::ShiftPhaseOp::create(
+            builder, loc, tone.getType(), tone, rest(phases), {}, {}, {});
+        pulse::setTiming(shift, start, 0, periods);
+        tone = shift.getResult();
+      }
+      if (hertz && !setsFrequency) {
+        auto shift = pulse::ShiftFrequencyOp::create(
+            builder, loc, tone.getType(), tone, rest(hertz), {}, {}, {});
+        pulse::setTiming(shift, start, 0, periods);
+        tone = shift.getResult();
+      }
+      for (mlir::OpOperand *use : uses)
+        use->set(tone);
+      // The rounds hand the tone on as they are given it.
+      body->getTerminator()->setOperand(i, arg);
+      for (mlir::Operation *change : llvm::reverse(chain))
+        change->erase();
+      merged = true;
+    }
+  }
+  return merged;
+}
+
 /// The work of pulse-frame-changes on `module`: with `Place`, each frame
 /// change gets its place, an outcome usable `latency` cycles after its
 /// readout ends; either way the marks are removed and set again from the
-/// code. Returns whether the module may have changed.
+/// code. With `merge`, the changes a kept loop makes at one cycle in every
+/// round are made once after it (mergeRoundsAtOneCycle). Returns whether
+/// the module may have changed.
 template <bool Place>
-bool placeAndMark(mlir::ModuleOp module, int64_t latency) {
+bool placeAndMark(mlir::ModuleOp module, int64_t latency, bool merge = true) {
 #if PULSE_COUPLED == 0
   // A module that holds a coupling line is placed by the variant of this
   // file that knows its ops (Variant.h).
@@ -4149,6 +4713,46 @@ bool placeAndMark(mlir::ModuleOp module, int64_t latency) {
         changes = true;
       }
     });
+    // A kept loop's round starts no change of a tone before the round
+    // before has made its changes of it: placed again with those floors
+    // until none is short (a few times at most).
+    if constexpr (Place)
+#if PULSE_COUPLED
+      if (changes && lines && placement.inLoops && !placement.pumped) {
+#else
+      if (changes && lines && placement.inLoops) {
+#endif
+        llvm::DenseMap<mlir::Operation *, Time> floors;
+        for (int round = 0; round < 4; ++round) {
+          llvm::DenseMap<mlir::Operation *, Time> raised =
+              roundFloors(function);
+          if (raised.empty())
+            break;
+          for (auto &[change, floor] : raised) {
+            auto [it, inserted] = floors.try_emplace(change, floor);
+            if (!inserted) {
+              it->second.base = std::max(it->second.base, floor.base);
+              for (auto [have, need] :
+                   llvm::zip_equal(it->second.periods, floor.periods))
+                have = std::max(have, need);
+            }
+          }
+          FramePlacement again(context, names, outcomes);
+          again.floors = floors;
+#if PULSE_COUPLED
+          again.pumped = placement.pumped;
+#endif
+          function.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+            again.met();
+            if (isFrameChange(op))
+              again.place(op, lines->at(op), lines->opener(op));
+          });
+        }
+        // Outside a module of segments, whose points the changes' places
+        // are listed against.
+        if (merge && !*segments)
+          mergeRoundsAtOneCycle(function, *lines);
+      }
 #if PULSE_COUPLED
     // With every change placed, each followed change in a kept loop is
     // checked against where the rounds written out place it, round by
@@ -4265,7 +4869,8 @@ struct PulseFrameChangesPass
     mlir::FailureOr<bool> stood = pulse::standInForCalls(*standing);
     if (mlir::failed(stood) || !*stood)
       return stood;
-    placeAndMark<true>(*standing, readoutLatency);
+    // Its changes are written back one for one: none is merged there.
+    placeAndMark<true>(*standing, readoutLatency, /*merge=*/false);
     for (auto copy : standing->getOps<mlir::func::FuncOp>()) {
       auto function =
           module.lookupSymbol<mlir::func::FuncOp>(copy.getSymName());

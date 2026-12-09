@@ -12,7 +12,7 @@
 // 39 rounds: tests/runtime/test_pump_tone.py), where the check answers
 // with sets of rounds rather than walking them.
 
-// CHECK: %38 = pulse.shift_phase %arg10, %cst_4 <{{.*}}start_cycles = 512 : i64}> {{.*}}pulse.unplaced = "in a kept loop of {{[0-9]+}} rounds, where the rounds written out place it at other times in some rounds"
+// CHECK: %{{[0-9]+}} = pulse.shift_phase %arg10, %cst_4 <{{.*}}start_cycles = 512 : i64}> {{.*}}pulse.unplaced = "in a kept loop of {{[0-9]+}} rounds, where the rounds written out place it at other times in some rounds"
 
 module @program attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 500000>, pulse.coupling_lines, pulse.param_names = ["x", "y"], pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz = [5.000000e+09, 8.000000e+09]>, pulse.qudit_count = 2 : i64} {
   func.func @main() attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {

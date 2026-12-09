@@ -108,8 +108,9 @@ func.func @one_arm(%m: i1) {
 // -----
 
 // In a loop whose iterations do not play its tone, a change is where its
-// tone is free, after the drive on it before the loop: not before that drive
-// ends, though the loop's rounds end then.
+// tone is free, after the drive on it before the loop (not before that
+// drive ends), at one cycle in every round: the rounds' changes are one
+// shift by their sum there, after the loop, which stays rolled.
 
 // CHECK-LABEL: func.func @idle
 func.func @idle() {
@@ -127,11 +128,13 @@ func.func @idle() {
   %c4 = arith.constant 4 : index
   %res:3 = scf.for %i = %c0 to %c4 step %c1 iter_args(%tone = %t1, %l = %e, %v = %u) -> (!pulse.tone, !pulse.drive_line, !pulse.tone) {
     %l1, %v1 = pulse.drive %l, %wf, %v <{duration_cycles = 16 : i64, period_cycles = array<i64: 16>, start_cycles = 0 : i64}> : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
-    // CHECK: pulse.shift_phase
-    // CHECK-SAME: <{duration_cycles = 0 : i64, period_cycles = array<i64: 0>, start_cycles = 64 : i64}> {pulse.unconsumed}
+    // CHECK-NOT: pulse.shift_phase
+    // CHECK: scf.yield %{{.*}}, %{{.*}}, %{{.*}}
     %t2 = pulse.shift_phase %tone, %ph : !pulse.tone, f64 -> !pulse.tone
     scf.yield %t2, %l1, %v1 : !pulse.tone, !pulse.drive_line, !pulse.tone
   }
+  // CHECK: %[[SUM:.*]] = arith.constant 1.000000e+00 : f64
+  // CHECK: pulse.shift_phase %{{.*}}, %[[SUM]] <{duration_cycles = 0 : i64, start_cycles = 64 : i64}> {pulse.unconsumed}
   return
 }
 

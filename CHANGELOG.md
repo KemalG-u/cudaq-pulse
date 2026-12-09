@@ -3172,18 +3172,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `set_frequency` was listed at cycle 0, before the drive on its tone
   written before it; a shift after a sync was listed at 8 rolled and 24
   written out. A backend that integrated a tone's phase from the tree's
-  starts was then off by up to 18 rad, and the simulator gave a loop kept
-  rolled another state than the same loop written out. A change now starts
-  after the waits, pulses and syncs before it on its line under every
-  policy, in kept loops and in calls, so its `start_cycles` is where it
-  takes effect in the tree, the export and the simulator. In a kept loop
-  whose line is not free at one start and period per loop, the change takes
-  the earliest such pattern that no round is before, no later than the
-  drive or readout that plays with it. A change in a kept loop on a tone the
-  loop does not play, after a drive on that tone that ends after the loop's
-  rounds, was listed at the start of each round; it is now listed where
-  that drive ends, so `export_to_controller(version=2)` writes such a loop
-  out.
+  starts was then off by up to 18 rad. A change now starts after the waits,
+  pulses and syncs before it on its line (each line its own delay late at a
+  sync), after the changes of its tone before it, also those the round
+  before made in a kept loop, under every policy and around kept calls. In
+  a kept loop, where its line or its tone is free is read at the first, the
+  second and the last round of each loop, and the change takes the
+  earliest start and periods that no round is before. Two limits remain: a
+  drive on another line that plays with the change before its own line is
+  ready keeps it at that drive; and where a kept loop's first round frees
+  the line at another time than the pattern of its other rounds, the
+  change is later in that round than written out, so the loop kept and
+  written out give some drives other phases (placing the first round apart
+  is the subject of other work). The changes a kept loop makes in every
+  round at one cycle, on a tone it does not play (on a line it does not
+  take, or after its rounds), are now made once after the loop, as one
+  change by their sum: the loop stays rolled in
+  `export_to_controller(version=2)`, which lists them once.
 - **`replace_idle` fills a rolled loop of one round.** A window bounded by
   syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
   trip, "the program has no statement to write it before or after", while
