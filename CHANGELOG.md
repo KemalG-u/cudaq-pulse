@@ -3177,9 +3177,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   sync), after the changes of its tone before it, also those the round
   before made in a kept loop, under every policy and around kept calls. In
   a kept loop, where its line or its tone is free is read at the first, the
-  second and the last round of each loop, and the change takes the
-  earliest start and periods that no round is before, no earlier than the
-  readouts a change in a measured arm depends on. Two limits remain: a
+  second and the last round of each loop (for a line in two loops or more,
+  in closed form: where it is free in the first round of every loop and
+  each loop's rise in its rounds after, giving the same pattern), and the
+  change takes the earliest start and periods that no round is before, no
+  earlier than the readouts a change in a measured arm depends on. Where
+  that pattern would be past the drive or readout that plays with the
+  change, another is taken that is not and is still no earlier than the
+  line (one loop's period alone, or that pulse's periods), where one is.
+  Where raising a round's first change of a tone to the round before's
+  last change of it raises that last change too, the loop's period rises
+  instead. Two limits remain: a
   drive on another line that plays with the change before its own line is
   ready keeps it at that drive; and where the rounds of a kept loop do not
   free the line on one start and period per loop (its first round, most
@@ -3190,10 +3198,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   with that period. The changes a kept loop makes in every round at one
   cycle, or with the period it states, on a tone it does not play (on a
   line it only hands on, or after its rounds), by amounts set before the
-  loop or grown by a fixed step each round, are now made once after the
-  loop, as one change by their sum, which can differ from the rounds' own
-  additions in the last bits (about 1e-6 Hz at 5 GHz): the loop stays
-  rolled in
+  loop or grown each round by a fixed step written in the program, are now
+  made once after the loop, as one change by their sum. A sum of numbers
+  written in the program is made exactly, a phase past a few million
+  radians reduced to one turn (at 1e8 rounds within 1e-12 rad); of values
+  the program computes, in doubles (about 1e-16 of the sum, so 1e-6 Hz at
+  5 GHz): the loop stays rolled in
   `export_to_controller(version=2)`, which lists them once.
 - **`replace_idle` fills a rolled loop of one round.** A window bounded by
   syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one

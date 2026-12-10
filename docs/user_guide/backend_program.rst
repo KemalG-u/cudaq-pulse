@@ -261,14 +261,18 @@ it takes effect at in the tree, the export and the simulator alike; only a
 drive on another line that plays with it sooner holds it at that drive. In
 a loop kept rolled, it has one start and a period per loop (the period a
 loop states, if it states one): the earliest that no iteration is before,
-and no earlier than the readouts it depends on, no later than the drive or
-readout that plays with it. Where the iterations free the line at times no
-one start and period give (the first one differing, typically), the change
-is later in some iterations than in the loop written out. Changes a loop
+and no earlier than the readouts it depends on. Where that pattern would
+be past the drive or readout that plays with it, another that is no
+earlier than the line and not past that pulse is taken, where one exists.
+Where the iterations free the line at times no one start and period give
+(the first one differing, typically), the change is later in some
+iterations than in the loop written out, and can then be past that
+pulse. Changes a loop
 makes in every iteration at one cycle (or with the period it states) on a
 tone it does not play (and on a line it only hands on, or after its
-iterations), by amounts set before it or grown by a fixed step each
-iteration, are made once after it, as one change by their sum. Where neither its tone nor its line says when it
+iterations), by amounts set before it or grown each iteration by a fixed
+step written in the program, are made once after it, as one change by
+their sum (of numbers written in the program, exactly). Where neither its tone nor its line says when it
 is free, a
 change is at the start of each iteration, or, where it depends on readouts,
 once they complete. A change written after a wait whose length

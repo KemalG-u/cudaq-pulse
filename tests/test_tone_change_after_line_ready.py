@@ -747,7 +747,7 @@ def test_kept_random_programs_give_the_drives_their_written_out_phases(tmp_path)
     assert _random_check(range(160), POLICIES, tmp_path, same=True) > 1000
 
 
-def _stated(carried: bool, busy: bool = False) -> str:
+def _stated(carried: bool, busy: bool = False, rounds: int = 5) -> str:
     """A loop of five rounds that states a period of 72 cycles: a call on
     qudit a each round, and a change of qudit b's tone, which the loop does
     not play, by a constant amount or by one the rounds carry (0.1, then
@@ -767,7 +767,7 @@ module {{
     {before}
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
-    %cn = arith.constant 5 : index
+    %cn = arith.constant {rounds} : index
     %k = arith.constant 0.25 : f64
     %z = arith.constant 0.1 : f64
     %o:5 = scf.for %i = %c0 to %cn step %c1
@@ -808,6 +808,311 @@ def test_a_change_in_a_loop_that_states_its_period_is_made_once_after_it(carried
             r"pulse\.drive .*?duration_cycles = (16) : i64, start_cycles = (\d+)", before
         )
         assert int(re.search(r"start_cycles = (\d+)", stamp)[1]) >= int(at) + int(length)
+
+
+# Lines kept busy before a nest of loops and only synced in it: where they
+# are free is flat for some rounds, then rises, and is not one start and
+# period per loop. Reduced from random programs of that kind.
+def busy_then_synced(a, b, c):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    d2 = get_drive_line(c)
+    for _ in range(2):
+        for _ in range(3):
+            shift_frequency(d1.tone, 2174001.7)
+            sync(d1, d2)
+            sync(d0, d2)
+        drive(d0, square(40, 0.1))
+
+
+def busy_then_synced_and_driven(a, b, c):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    d2 = get_drive_line(c)
+    for _ in range(2):
+        for _ in range(3):
+            shift_frequency(d1.tone, 2174001.7)
+            sync(d1, d2)
+            sync(d0, d2)
+        drive(d0, square(40, 0.1))
+        drive(d1, square(16, 0.1))
+
+
+def busy_then_synced_five_by_four(a, b, c):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    d2 = get_drive_line(c)
+    for _ in range(5):
+        for _ in range(4):
+            shift_phase(d1.tone, 0.731)
+            sync(d1, d2)
+            sync(d0, d2)
+        drive(d0, square(40, 0.1))
+
+
+def six_deep(a, b, c):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    d2 = get_drive_line(c)
+    ro = get_readout_line(b)
+    for _ in range(2):
+        for _ in range(4):
+            for _ in range(4):
+                set_phase(d1.tone, 2.564)
+                drive(d2, square(24, 0.1))
+                for _ in range(4):
+                    for _ in range(4):
+                        for _ in range(3):
+                            sync(d1, d2, ro)
+                            sync(d0, ro)
+                        set_frequency(d1.tone, 5102448521.8)
+                        sync(d1, d2, ro)
+                    wait(ro, 16)
+
+
+LATE_SOURCES = {
+    "late 11": """\
+import cudaq_pulse as pulse
+from cudaq_pulse.ops import *  # noqa: F403
+
+@pulse.kernel(schedule="asap")
+def gate(q):
+    d = get_drive_line(q)
+    drive(d, square(24, 0.2))
+    wait(d, 16)
+    shift_frequency(d.tone, 1.5e6)
+    drive(d, square(16, 0.2))
+    wait(d, 8)
+
+def program(a, b, c):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    d2 = get_drive_line(c)
+    ro = get_readout_line(b)
+    ph = 0.1
+    fr = 1.0e5
+    drive(d0, square(400, 0.1))
+    shift_phase(d2.tone, -2.904)
+    for _ in range(5):
+        sync(d0, ro)
+        sync(d0, d1, d2)
+        for _ in range(5):
+            if readout(ro, square(16, 0.05)):
+                drive(d2, square(24, 0.1))
+            else:
+                drive(d1, square(24, 0.1))
+                drive(d1, square(24, 0.1))
+                wait(d2, 16)
+            sync(d0, d2, ro)
+            if readout(ro, square(16, 0.05)):
+                drive(d1, square(40, 0.1))
+                drive(d1, square(24, 0.1))
+            else:
+                sync(d0, d1)
+        drive(d2, square(40, 0.1))
+        if readout(ro, square(16, 0.05)):
+            sync(d0, d1)
+            shift_phase(d1.tone, 2.432)
+            drive(d1, square(40, 0.1))
+        else:
+            set_phase(ro.tone, -0.615)
+    readout(ro, square(16, 0.05))
+    set_phase(d0.tone, 2.141)
+    for _ in range(5):
+        for _ in range(2):
+            set_phase(d1.tone, 0.743)
+            set_frequency(d1.tone, 5100902679.5)
+            shift_frequency(d0.tone, 3450724.9)
+            shift_phase(d2.tone, 2.649)
+        for _ in range(5):
+            sync(d0, d1)
+            sync(d0, d2)
+        sync(d0, d1)
+        shift_frequency(d0.tone, 2147967.4)
+    for _ in range(3):
+        for _ in range(4):
+            sync(d0, d1)
+            for _ in range(9):
+                wait(ro, 56)
+                shift_phase(ro.tone, 0.264)
+                if readout(ro, square(16, 0.05)):
+                    set_phase(d2.tone, 2.988)
+                else:
+                    sync(d0, d1)
+                    shift_frequency(d0.tone, -4050952.5)
+            set_frequency(d2.tone, 5196977234.7)
+            set_phase(d1.tone, 2.985)
+        if readout(ro, square(16, 0.05)):
+            drive(d1, square(24, 0.1))
+            shift_frequency(d2.tone, 3421783.5)
+        else:
+            drive(d1, square(24, 0.1))
+            drive(d1, square(8, 0.1))
+        shift_frequency(d0.tone, 955026.2)
+        for _ in range(2):
+            shift_phase(d2.tone, 1.559)
+            shift_phase(d1.tone, 1.93)
+            if readout(ro, square(16, 0.05)):
+                wait(ro, 32)
+                drive(d1, square(16, 0.1))
+                drive(d1, square(24, 0.1))
+            else:
+                drive(d1, square(24, 0.1))
+                sync(d0, d2)
+        sync(d0, d2)
+    drive(d0, square(16, 0.1))
+    drive(d1, square(16, 0.1))
+    drive(d2, square(16, 0.1))
+    readout(ro, square(16, 0.05))
+""",
+    "late 293": """\
+import cudaq_pulse as pulse
+from cudaq_pulse.ops import *  # noqa: F403
+
+@pulse.kernel(schedule="asap")
+def gate(q):
+    d = get_drive_line(q)
+    drive(d, square(24, 0.2))
+    wait(d, 16)
+    shift_frequency(d.tone, 1.5e6)
+    drive(d, square(16, 0.2))
+    wait(d, 8)
+
+def program(a, b, c):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    d2 = get_drive_line(c)
+    ro = get_readout_line(b)
+    ph = 0.1
+    fr = 1.0e5
+    drive(d2, square(3000, 0.1))
+    drive(d0, square(8, 0.1))
+    for _ in range(5):
+        shift_phase(ro.tone, 0.0)
+        for _ in range(5):
+            for _ in range(2):
+                readout(ro, square(16, 0.05))
+                sync(d1, d2)
+                wait(d1, 56)
+                for _ in range(5):
+                    drive(d1, square(24, 0.1))
+                    shift_frequency(d1.tone, -1108872.9)
+                    sync(d1, d2)
+            for _ in range(2):
+                shift_frequency(ro.tone, -499464.6)
+                sync(d0, d1, d2)
+                wait(ro, 8)
+            for _ in range(9):
+                for _ in range(4):
+                    set_frequency(d2.tone, 5203133678.2)
+                    shift_frequency(d1.tone, 2174001.7)
+                    sync(d1, d2)
+                    sync(d0, d2)
+                    drive(d0, square(8, 0.1))
+                drive(d0, square(40, 0.1))
+            shift_phase(d0.tone, -0.206)
+        shift_frequency(d1.tone, 2081718.8)
+        drive(d0, square(16, 0.1))
+        for _ in range(2):
+            drive(d0, square(24, 0.1))
+            drive(d0, square(8, 0.1))
+            wait(d0, 8)
+    wait(d0, 32)
+    drive(d1, square(40, 0.1))
+    drive(d1, square(24, 0.1))
+    drive(d0, square(16, 0.1))
+    drive(d1, square(16, 0.1))
+    drive(d2, square(16, 0.1))
+    readout(ro, square(16, 0.05))
+""",
+}
+
+
+def _past(scheduled) -> list[tuple]:
+    """The changes that start after the drive or readout that plays with
+    them, in the tree written out round by round: after the start of the
+    next pulse on their tone."""
+    past: list[tuple] = []
+
+    def run(nodes, rounds, pending):
+        for node in nodes:
+            kind = node[0]
+            if kind == "for":
+                for k in range(node[1]):
+                    run(node[2], (*rounds, k), pending)
+            elif kind == "if":
+                arms = [dict(pending), dict(pending)]
+                run(node[1], rounds, arms[0])
+                run(node[2], rounds, arms[1])
+                pending.clear()
+                for key in set(arms[0]) | set(arms[1]):
+                    pending[key] = max(arms[0].get(key, -1), arms[1].get(key, -1))
+            elif kind in ("drive", "readout", *CHANGES, "shift_phase", "set_phase"):
+                start = node[4] + sum(k * p for k, p in zip(rounds, node[6], strict=True))
+                tone = node[3]
+                if kind in ("drive", "readout"):
+                    if pending.get(tone, -1) > start:
+                        past.append((tone, pending[tone], start))
+                    pending.pop(tone, None)
+                else:
+                    pending[tone] = max(pending.get(tone, -1), start)
+
+    run(scheduled._module.site_tree()[1], (), {})
+    return past
+
+
+BUSY = {
+    "busy then synced": busy_then_synced,
+    "busy then synced and driven": busy_then_synced_and_driven,
+    "busy then synced, five by four": busy_then_synced_five_by_four,
+    "six deep": six_deep,
+}
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("name", [*BUSY, *LATE_SOURCES])
+def test_a_line_busy_before_a_nest_gives_one_pattern_per_loop(name, policy, tmp_path):
+    # No refusal. In the reduced programs also no change before its line or
+    # tone is free, nor after the pulse that plays with it.
+    if name in BUSY:
+        kernel = BUSY[name]
+    else:
+        path = tmp_path / "late.py"
+        path.write_text(LATE_SOURCES[name])
+        spec = importlib.util.spec_from_file_location("late_program", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        kernel = module.program
+    system = ladder_target(4)
+    for threshold in (ROLLED, WRITTEN_OUT):
+        scheduled = pulse.compile(
+            pulse.kernel(kernel), schedule=policy, unroll_threshold=threshold, quantum_system=system
+        ).lower(*system.qudits[:3])
+        if name in BUSY:
+            assert not _early(scheduled, {}), (threshold, _early(scheduled, {})[:3])
+            assert not _past(scheduled), (threshold, _past(scheduled)[:3])
+
+
+def test_a_merged_growing_phase_is_exact_over_a_hundred_million_rounds():
+    # 0.1 rad, then 0.25 more each round, for 1e8 rounds: about 1.25e15 rad
+    # in all, made as one shift by that sum reduced to one turn, exactly.
+    from decimal import Decimal, getcontext
+    from fractions import Fraction
+
+    system = pulse.quantum_system("transmon_surface17")
+    rounds = 10**8
+    program = pulse.load(
+        _stated(True, rounds=rounds), entry="shot", qudits=system.qudits[:2], schedule="alap"
+    )
+    mlir = program.mlir()
+    [(amount, _)] = re.findall(r"pulse\.shift_phase %\d+#3, (%\S+) <\{(.*?)\}>", mlir)
+    [merged] = re.findall(re.escape(amount) + r" = arith\.constant (\S+) : f64", mlir)
+    total = Fraction(0.1) * rounds + Fraction(0.25) * (rounds * (rounds - 1) // 2)
+    getcontext().prec = 60
+    two_pi = 2 * Decimal("3.14159265358979323846264338327950288419716939937510582097494")
+    exact = Decimal(total.numerator) / Decimal(total.denominator)
+    turn = exact - two_pi * (exact / two_pi).to_integral_value()
+    assert abs(math.remainder(float(merged) - float(turn), 2 * math.pi)) < 1e-12
 
 
 def measured_arm(a, b, c):
