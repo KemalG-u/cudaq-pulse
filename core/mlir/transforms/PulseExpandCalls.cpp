@@ -56,8 +56,11 @@ static bool isLineType(mlir::Type type) {
 
 /// For each line argument of `callee`, a function a pulse.call runs, the
 /// local end of the last drive, readout or wait on it (in the last iteration
-/// of the loops around it), where any plays on it.
-static llvm::DenseMap<unsigned, int64_t> lineEnds(mlir::func::FuncOp callee) {
+/// of the loops around it), where any plays on it; with `places`, where the
+/// call gives its operations their starts (CallOp op_starts).
+static llvm::DenseMap<unsigned, int64_t>
+lineEnds(mlir::func::FuncOp callee,
+         const llvm::DenseMap<mlir::Operation *, int64_t> &places) {
   llvm::DenseMap<unsigned, int64_t> ends;
   mlir::Block &entry = callee.getBody().front();
   llvm::DenseMap<mlir::Value, int> argOf;
@@ -93,6 +96,8 @@ static llvm::DenseMap<unsigned, int64_t> lineEnds(mlir::func::FuncOp callee) {
       last.push_back(trips - 1);
     }
     std::optional<int64_t> start = pulse::scheduledStart(op, last);
+    if (auto placed = places.find(op); placed != places.end())
+      start = placed->second;
     std::optional<int64_t> duration = pulse::calls::durationCycles(op);
     int arg = rootArg(op->getOperand(0));
     if (!start || !duration || arg < 0)
@@ -142,6 +147,34 @@ static mlir::LogicalResult expandCall(pulse::CallOp call,
               "first";
   llvm::ArrayRef<int64_t> outer = call.getPeriodCycles();
   mlir::Block &body = callee.getBody().front();
+  // The starts the call gives the operations its callee places, in their
+  // order, over the callee's own; a callee with a loop has none.
+  llvm::ArrayRef<int64_t> given = call.getOpStarts();
+  llvm::DenseMap<mlir::Operation *, int64_t> places;
+  if (!given.empty()) [[unlikely]] {
+    for (mlir::Operation &op : body.without_terminator()) {
+      if (op.getNumRegions() > 0)
+        return call.emitOpError("gives op_starts to @")
+               << call.getCallee() << ", which holds a region";
+      if (!pulse::calls::hasStart(&op))
+        continue;
+      if (places.size() == given.size())
+        break;
+      int64_t at = given[places.size()];
+      places[&op] = at;
+    }
+    if (places.size() != given.size() ||
+        llvm::count_if(body.without_terminator(), [](mlir::Operation &op) {
+          return pulse::calls::hasStart(&op);
+        }) != static_cast<int64_t>(given.size()))
+      return call.emitOpError("gives ")
+             << given.size() << " op_starts to @" << call.getCallee()
+             << ", which places another number of operations";
+  }
+  // Written out for the pass that places tone changes, each copy of a
+  // placed operation says whose and which it is.
+  auto ordinal = call->getAttrOfType<mlir::IntegerAttr>("pulse.call_ordinal");
+  int64_t nth = 0;
   mlir::IRMapping mapping;
   mapping.map(body.getArguments(), call.getArgs());
   mlir::OpBuilder builder(call);
@@ -156,7 +189,16 @@ static mlir::LogicalResult expandCall(pulse::CallOp call,
   };
   for (mlir::Operation &op : body.without_terminator()) {
     mlir::Operation *copy = builder.clone(op, mapping);
-    copy->walk(shift);
+    if (auto placed = places.find(&op); placed != places.end()) {
+      pulse::calls::setStartCycles(copy, *start + placed->second);
+      pulse::calls::setPeriodCycles(copy, outer);
+    } else {
+      copy->walk(shift);
+    }
+    if (ordinal && pulse::calls::hasStart(&op)) [[unlikely]]
+      copy->setAttr("pulse.call_part",
+                    mlir::DenseI64ArrayAttr::get(call.getContext(),
+                                                 {ordinal.getInt(), nth++}));
     if (callSites)
       copy->walk([&](mlir::Operation *inner) {
         inner->setLoc(mlir::CallSiteLoc::get(inner->getLoc(), call.getLoc()));
@@ -173,8 +215,14 @@ static mlir::LogicalResult expandCall(pulse::CallOp call,
   int64_t duration = call.getDurationCycles().value_or(0);
   auto length =
       callee->getAttrOfType<mlir::IntegerAttr>(pulse::kLengthCyclesAttr);
-  if (length && duration > length.getInt()) {
-    llvm::DenseMap<unsigned, int64_t> ends = lineEnds(callee);
+  int64_t last = length ? length.getInt() : 0;
+  if (!places.empty()) {
+    last = 0;
+    for (auto [op, at] : places)
+      last = std::max(last, at + pulse::calls::durationCycles(op).value_or(0));
+  }
+  if ((length || !places.empty()) && duration > last) {
+    llvm::DenseMap<unsigned, int64_t> ends = lineEnds(callee, places);
     // Of each line type, the operands in order: the k-th result of a type
     // continues the k-th operand of it.
     llvm::DenseMap<mlir::Type, llvm::SmallVector<unsigned, 2>> operandsOf;
@@ -219,6 +267,8 @@ static mlir::LogicalResult expandAllCalls(
     const llvm::DenseMap<mlir::Operation *, mlir::ArrayAttr> *marks = nullptr) {
   mlir::SymbolTable symbols(module);
   llvm::DenseSet<mlir::Operation *> done, active, called;
+  // The functions of the calls that stay calls (below).
+  llvm::DenseSet<mlir::StringAttr> stay;
   bool failed = false;
   std::function<void(mlir::func::FuncOp)> expandIn =
       [&](mlir::func::FuncOp function) {
@@ -232,6 +282,12 @@ static mlir::LogicalResult expandAllCalls(
         llvm::SmallVector<pulse::CallOp> calls;
         function.walk([&](pulse::CallOp call) { calls.push_back(call); });
         for (pulse::CallOp call : calls) {
+          // A call the pass that places tone changes stands in for, on its
+          // copy of the module, stays a call there.
+          if (call->hasAttr("pulse.call_whole")) [[unlikely]] {
+            stay.insert(call.getCalleeAttr().getAttr());
+            continue;
+          }
           auto callee = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
           if (!callee || callee.isExternal()) {
             call.emitOpError("calls '")
@@ -280,7 +336,8 @@ static mlir::LogicalResult expandAllCalls(
       mlir::SymbolTable::getSymbolUses(module.getOperation());
   if (!uses) {
     for (mlir::Operation *function : order)
-      if (mlir::SymbolTable::symbolKnownUseEmpty(function, module))
+      if (mlir::SymbolTable::symbolKnownUseEmpty(function, module) &&
+          !stay.contains(mlir::SymbolTable::getSymbolName(function)))
         function->erase();
     return mlir::success();
   }
@@ -295,7 +352,8 @@ static mlir::LogicalResult expandAllCalls(
       heldBy[top].push_back(root);
   }
   for (mlir::Operation *function : order) {
-    if (count.lookup(mlir::SymbolTable::getSymbolName(function)) != 0)
+    mlir::StringAttr name = mlir::SymbolTable::getSymbolName(function);
+    if (count.lookup(name) != 0 || (!stay.empty() && stay.contains(name)))
       continue;
     for (mlir::StringAttr root : heldBy.lookup(function))
       --count[root];
@@ -329,6 +387,45 @@ std::unique_ptr<mlir::Pass> createPulseExpandCallsPass() {
 
 mlir::LogicalResult expandCalls(mlir::ModuleOp module, bool callSites) {
   return expandAllCalls(module, callSites);
+}
+
+bool expandCallOps(llvm::ArrayRef<mlir::Operation *> calls) {
+  if (calls.empty())
+    return true;
+  llvm::SmallVector<std::pair<pulse::CallOp, mlir::func::FuncOp>> found;
+  for (mlir::Operation *op : calls) {
+    auto call = mlir::cast<pulse::CallOp>(op);
+    auto callee =
+        mlir::SymbolTable::lookupNearestSymbolFrom<mlir::func::FuncOp>(
+            call, call.getCalleeAttr());
+    if (!callee || callee.isExternal() ||
+        callee.walk([](pulse::CallOp) { return mlir::WalkResult::interrupt(); })
+            .wasInterrupted())
+      return false;
+    found.push_back({call, callee});
+  }
+  auto module = calls.front()->getParentOfType<mlir::ModuleOp>();
+  llvm::SetVector<mlir::Operation *> callees;
+  for (auto [call, callee] : found) {
+    callees.insert(callee);
+    if (mlir::failed(expandCall(call, callee, false)))
+      return false;
+  }
+  // A function no call runs any more is no program of its own, and is
+  // taken out, as expandCalls takes it out; so is the definition a copy
+  // was made of, once neither runs.
+  for (size_t i = 0; module && i < callees.size(); ++i) {
+    mlir::Operation *function = callees[i];
+    if (!mlir::SymbolTable::symbolKnownUseEmpty(function, module))
+      continue;
+    if (auto from = function->getAttrOfType<mlir::FlatSymbolRefAttr>(
+            pulse::kScheduledFromAttr))
+      if (mlir::Operation *source =
+              mlir::SymbolTable::lookupSymbolIn(module, from.getAttr()))
+        callees.insert(source);
+    function->erase();
+  }
+  return true;
 }
 
 mlir::LogicalResult expandCallsMarked(mlir::ModuleOp module,

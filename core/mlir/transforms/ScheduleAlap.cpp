@@ -90,6 +90,8 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 
+#include "CallsInPlace.h"
+
 #include <atomic>
 #include <map>
 #include <tuple>
@@ -9082,6 +9084,16 @@ static void eraseSpent(mlir::scf::ForOp loop) {
   loop.erase();
 }
 
+/// Before a loop's last round is written out after it, or before a loop
+/// all of whose rounds are written out is taken out: the notes of the calls
+/// written in place whose arguments its yield takes go to what reads its
+/// results (pulse::handNotesOn).
+static inline void handCallNotesOn(mlir::scf::ForOp loop) {
+  if (loop.getBody()->getTerminator()->hasAttr(pulse::kCallThroughAttr))
+      [[unlikely]]
+    pulse::handNotesOn(loop);
+}
+
 /// Execute the first iteration of `loop` before it.
 static void peelFront(mlir::scf::ForOp loop) {
   int64_t lb = *pulse::constantIndex(loop.getLowerBound());
@@ -9111,6 +9123,7 @@ static void peelFront(mlir::scf::ForOp loop) {
   loop.getInitArgsMutable().assign(next);
   loop.setLowerBound(indexConstant(builder, loop.getLoc(), lb + step));
   if (pulse::constantTripCount(loop) == 0) {
+    handCallNotesOn(loop);
     loop.replaceAllUsesWith(next);
     eraseSpent(loop);
   }
@@ -9140,6 +9153,7 @@ static void peelBack(mlir::scf::ForOp loop) {
   // What follows the loop reads what the last iteration yields. Each use is
   // found before one is moved: a loop that hands a value from one carried
   // name to another yields the one result for the other.
+  handCallNotesOn(loop);
   llvm::SmallVector<std::pair<mlir::OpOperand *, mlir::Value>> moved;
   for (auto [result, value] : llvm::zip(
            loop.getResults(), loop.getBody()->getTerminator()->getOperands())) {
@@ -9229,6 +9243,7 @@ TimelineAnalysisOf<TimelineMode::Schedule>::splitApart() {
 static void unrollFully(mlir::scf::ForOp loop) {
   while (auto trips = pulse::constantTripCount(loop)) {
     if (*trips == 0) {
+      handCallNotesOn(loop);
       loop.replaceAllUsesWith(loop.getInitArgs());
       eraseSpent(loop);
       return;
@@ -10664,6 +10679,127 @@ static bool holdsCall(mlir::func::FuncOp function) {
       .wasInterrupted();
 }
 
+/// What scheduleFunction keeps from one round to the next for a function
+/// that holds a pulse.call. Each call of a function without a loop is
+/// written in place and the function scheduled as its operations written
+/// there are; each call is then made again from them where they were
+/// placed, stating their starts where they are not its function's own
+/// (foldCallsInPlace). A call whose operations moved apart by different
+/// periods is placed as one unit with its function's own timing
+/// (wrapCalls): the function is scheduled again with those kept so. A call
+/// of a function with a loop is refused (checkPlaceable).
+struct Calling {
+  explicit Calling(const pulse::ClockAttributes &clocks)
+      : controllers(clocks) {}
+  const pulse::Controllers controllers;
+  Readiness readiness;
+  int64_t limits[4] = {};
+  llvm::ArrayRef<int64_t> limited;
+  bool uncertain = false;
+  llvm::DenseSet<unsigned> kept;
+  /// The function before its calls were written in place, to schedule
+  /// again from.
+  mlir::OwningOpRef<mlir::func::FuncOp> before;
+  std::optional<pulse::CallsInPlace> written;
+  bool wrote = false;
+};
+
+/// The start of a round of scheduleFunction for a function that holds a
+/// pulse.call (`calling`, made on the first): its calls written in place,
+/// but those kept whole, which are wrapped. Whether it still holds a call.
+[[gnu::cold, gnu::noinline]] static mlir::FailureOr<bool>
+startCalling(std::unique_ptr<Calling> &calling, mlir::func::FuncOp function,
+             Resources &resources, bool classical, bool data,
+             Timelines &timelines, const pulse::ClockAttributes &clocks) {
+  if (!calling) {
+    auto module = function->getParentOfType<mlir::ModuleOp>();
+    if (module &&
+        (pulse::programBudget(module) || module->hasAttr(kProgramLimitsAttr))) {
+      function.emitError(
+          "the schedule passes do not place a pulse.call in a program with a "
+          "longest duration yet");
+      return mlir::failure();
+    }
+    calling = std::make_unique<Calling>(clocks);
+    Calling &made = *calling;
+    made.readiness = readinessOf(resources, made.controllers);
+    made.readiness.holdsLines = resources.enabled;
+    made.readiness.perReader = made.controllers.enabled();
+    // A copy under the limits holds a readout's line for the latency, as
+    // the operations in place do.
+    made.limits[0] = resources.maxDrives;
+    made.limits[1] = resources.maxReadouts;
+    made.limits[2] = resources.switchPenalty;
+    made.limits[3] = made.readiness.latency;
+    if (resources.enabled)
+      made.limited = made.limits;
+    // Under resource limits a pulse of another controller frees a lane only
+    // as surely as the two starts are known: copies under the limits are
+    // made for the controllers of each call's lines.
+    made.uncertain = resources.enabled && made.controllers.enabled() &&
+                     made.controllers.spread(-1, -1) > 0;
+    if (mlir::failed(
+            pulse::copiesForGrids(function, made.limited, made.uncertain)))
+      return mlir::failure();
+  }
+  Calling &state = *calling;
+  state.before = function.clone();
+  state.written.emplace();
+  mlir::FailureOr<bool> wrote = pulse::writeCallsInPlace(
+      function, state.limited, state.kept, *state.written, state.uncertain);
+  if (mlir::failed(wrote))
+    return mlir::failure();
+  state.wrote = *wrote;
+  if (state.wrote && classical) {
+    timelines = Timelines();
+    if (TimelineAnalysis(function, resources).run(timelines) &&
+        mlir::failed(classical::annotateClassicalCalls(function)))
+      return mlir::failure();
+  }
+  if (state.written->left == 0)
+    return false;
+  if (mlir::failed(pulse::wrapCalls(
+          function,
+          [&](pulse::ScheduleBlockOp block) {
+            writeShape(block, data, state.readiness);
+          },
+          state.limited,
+          !resources.readoutDelays.empty() || state.controllers.enabled(),
+          state.uncertain)))
+    return mlir::failure();
+  if (state.controllers.enabled())
+    pulse::syncsOnGrids(function);
+  if (state.uncertain) [[unlikely]]
+    pulse::callLaneOwners(function);
+  return true;
+}
+
+/// The end of a round of scheduleFunction for a function that held a
+/// pulse.call, scheduled and its lines' delays applied (`placed`: whether
+/// some op moved; `calls`: whether it still holds a call): each call on
+/// lines with a delay runs its function's copy moved by them, and each
+/// call written in place is made again. Whether the function is to be
+/// scheduled again, as it was, with more of its calls kept whole.
+[[gnu::cold, gnu::noinline]] static mlir::FailureOr<bool>
+endCalling(Calling &calling, mlir::func::FuncOp function, bool calls,
+           const pulse::ClockAttributes &clocks, bool &placed) {
+  if (calls && clocks.delayed()) {
+    mlir::FailureOr<bool> copied = pulse::copiesForDelays(function);
+    if (mlir::failed(copied))
+      return mlir::failure();
+    placed |= *copied;
+  }
+  if (!calling.wrote)
+    return false;
+  llvm::SmallVector<unsigned> apart =
+      pulse::foldCallsInPlace(function, *calling.written);
+  if (apart.empty())
+    return false;
+  calling.kept.insert(apart.begin(), apart.end());
+  function.getBody().takeBody(calling.before->getBody());
+  return true;
+}
+
 /// schedule() of a function with a body; `withCalls` where its pulse.call
 /// ops are to be placed. One copy, inlined into schedule(), so that a
 /// module without calls runs the code it ran before calls were placed.
@@ -10815,82 +10951,55 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
        {resources.driveLineDelays, resources.readoutLineDelays})
     for (int64_t delay : delays)
       resources.longestDelay = std::max(resources.longestDelay, delay);
+  std::unique_ptr<Calling> calling;
   bool calls = withCalls && holdsCall(function);
-  if (calls) [[unlikely]] {
-    const pulse::Controllers controllers(clocks);
-    auto module = function->getParentOfType<mlir::ModuleOp>();
-    if (module &&
-        (pulse::programBudget(module) || module->hasAttr(kProgramLimitsAttr)))
-      return function.emitError(
-          "the schedule passes do not place a pulse.call in a program with a "
-          "longest duration yet");
-    Readiness readiness = readinessOf(resources, controllers);
-    readiness.holdsLines = resources.enabled;
-    readiness.perReader = controllers.enabled();
-    // A copy under the limits holds a readout's line for the latency, as
-    // the operations in place do.
-    const int64_t limits[] = {resources.maxDrives, resources.maxReadouts,
-                              resources.switchPenalty, readiness.latency};
-    // Under resource limits a pulse of another controller frees a lane only
-    // as surely as the two starts are known: copies under the limits are
-    // made for the controllers of each call's lines.
-    const bool uncertain = resources.enabled && controllers.enabled() &&
-                           controllers.spread(-1, -1) > 0;
-    if (mlir::failed(pulse::copiesForGrids(function,
-                                           resources.enabled
-                                               ? llvm::ArrayRef<int64_t>(limits)
-                                               : llvm::ArrayRef<int64_t>(),
-                                           uncertain)))
+  while (true) {
+    if (calls) [[unlikely]] {
+      mlir::FailureOr<bool> holds = startCalling(
+          calling, function, resources, classical, data, timelines, clocks);
+      if (mlir::failed(holds))
+        return mlir::failure();
+      calls = *holds;
+    }
+    int64_t waited = waitedLatency(
+        function, readoutLatencyOf(resources, pulse::Controllers(clocks)));
+    uint64_t statedBefore = statedLoopsMet.load(std::memory_order_relaxed);
+    // A function without calls is scheduled as in a module without any.
+    if (mlir::failed((calls ? scheduleRegionWithCalls : scheduleRegion)(
+            function.getBody(), function, resources, isAlap, data, timelines,
+            pulse::LineGrid(clocks), pulse::Controllers(clocks))) ||
+        mlir::failed(checkProgramBudget(function, waited)) ||
+        mlir::failed(checkDelayedLength(function, clocks)) ||
+        mlir::failed(checkProgramLimits(function, clocks, waited))) {
+      // A loop that states a period it cannot keep, with the least it takes.
+      if (statedRefusal) [[unlikely]]
+        return searchingPeriods
+                   ? mlir::failure()
+                   : refuseStated(function, resources, isAlap, withCalls);
       return mlir::failure();
-    if (mlir::failed(pulse::wrapCalls(
-            function,
-            [&](pulse::ScheduleBlockOp block) {
-              writeShape(block, data, readiness);
-            },
-            resources.enabled ? llvm::ArrayRef<int64_t>(limits)
-                              : llvm::ArrayRef<int64_t>(),
-            !resources.readoutDelays.empty() || controllers.enabled(),
-            uncertain)))
-      return mlir::failure();
-    if (controllers.enabled())
-      pulse::syncsOnGrids(function);
-    if (uncertain) [[unlikely]]
-      pulse::callLaneOwners(function);
+    }
+    if (statedLoopsMet.load(std::memory_order_relaxed) != statedBefore)
+        [[unlikely]]
+      if (mlir::failed(checkStatedPeriods(function)))
+        return mlir::failure();
+    bool placed = pulse::applyLineDelays(function, clocks);
+    if (calling) [[unlikely]] {
+      mlir::FailureOr<bool> again =
+          endCalling(*calling, function, calls, clocks, placed);
+      if (mlir::failed(again))
+        return mlir::failure();
+      if (*again) {
+        calls = true;
+        continue;
+      }
+    }
+    function->setAttr(
+        pulse::kScheduleStateAttr,
+        pulse::ScheduleStateAttr::get(function.getContext(),
+                                      placed ? pulse::ScheduleState::Placed
+                                             : pulse::ScheduleState::Timed));
+    return mlir::success();
   }
-  int64_t waited = waitedLatency(
-      function, readoutLatencyOf(resources, pulse::Controllers(clocks)));
-  uint64_t statedBefore = statedLoopsMet.load(std::memory_order_relaxed);
-  // A function without calls is scheduled as in a module without any.
-  if (mlir::failed((calls ? scheduleRegionWithCalls : scheduleRegion)(
-          function.getBody(), function, resources, isAlap, data, timelines,
-          pulse::LineGrid(clocks), pulse::Controllers(clocks))) ||
-      mlir::failed(checkProgramBudget(function, waited)) ||
-      mlir::failed(checkDelayedLength(function, clocks)) ||
-      mlir::failed(checkProgramLimits(function, clocks, waited))) {
-    // A loop that states a period it cannot keep, with the least it takes.
-    if (statedRefusal) [[unlikely]]
-      return searchingPeriods
-                 ? mlir::failure()
-                 : refuseStated(function, resources, isAlap, withCalls);
-    return mlir::failure();
-  }
-  if (statedLoopsMet.load(std::memory_order_relaxed) != statedBefore)
-      [[unlikely]]
-    if (mlir::failed(checkStatedPeriods(function)))
-      return mlir::failure();
-  bool placed = pulse::applyLineDelays(function, clocks);
-  if (calls && clocks.delayed()) [[unlikely]] {
-    mlir::FailureOr<bool> copied = pulse::copiesForDelays(function);
-    if (mlir::failed(copied))
-      return mlir::failure();
-    placed |= *copied;
-  }
-  function->setAttr(
-      pulse::kScheduleStateAttr,
-      pulse::ScheduleStateAttr::get(function.getContext(),
-                                    placed ? pulse::ScheduleState::Placed
-                                           : pulse::ScheduleState::Timed));
-  return mlir::success();
 }
 
 /// `withCalls`: the function's pulse.call ops are placed (scheduleWithCalls).

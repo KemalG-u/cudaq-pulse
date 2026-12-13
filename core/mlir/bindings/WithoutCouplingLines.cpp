@@ -60,6 +60,13 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseCallOp.h.inc"
 
+#include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
+#define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Classical/ClassicalTypes.h.inc"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
+
+#include "cudaq-pulse/Analysis/CallTiming.h"
 #include "cudaq-pulse/Analysis/Variant.h"
 // clang-format on
 
@@ -96,6 +103,7 @@ public:
     });
     if (!findTones() || !plan())
       return false;
+    keepStarts();
     cut();
     module_->removeAttr(pulse::kCouplingLinesAttr);
     module_.walk([](Operation *op) {
@@ -331,6 +339,33 @@ private:
     for (unsigned k = 0; k < op->getNumRegions(); ++k)
       made->getRegion(k).takeBody(op->getRegion(k));
     return made;
+  }
+
+  /// Each call that states the starts of its function's operations
+  /// (op_starts, in their order) states them without those of the
+  /// operations erased below: the ones on coupling values alone, and a sync
+  /// left with one line.
+  void keepStarts() {
+    llvm::DenseSet<Operation *> going(alone_.begin(), alone_.end());
+    for (auto &[op, operands, results] : rebuilt_)
+      if (mlir::isa<pulse::SyncOp>(op) &&
+          kept(op->getOperands(), operands).size() < 2)
+        going.insert(op);
+    for (auto &[function, calls] : callsOf_)
+      for (pulse::CallOp call : calls) {
+        llvm::ArrayRef<int64_t> starts = call.getOpStarts();
+        if (starts.empty()) [[likely]]
+          continue;
+        llvm::SmallVector<int64_t> left;
+        size_t next = 0;
+        for (Operation &op : function.getBody().front())
+          if (pulse::calls::hasStart(&op) && next < starts.size()) {
+            if (!going.contains(&op))
+              left.push_back(starts[next]);
+            ++next;
+          }
+        call.setOpStarts(left);
+      }
   }
 
   void cut() {

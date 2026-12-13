@@ -6,20 +6,18 @@
 // RUN: cudaq-pulse-opt %s "--pulse-schedule-rcp=max-drives=3 max-readouts=1 alap" --pulse-frame-changes --pulse-verify > /dev/null 2>&1
 
 // A loop that states a period of 240 cycles calls @h on qudit 2's drive
-// line, which has a delay of 3 cycles: the call runs a copy of @h whose
-// drive starts 3 cycles late, and the call lasts until the copy ends (43
-// cycles from its start). On that line it is done 3 cycles before its end:
-// the last round is done with the line at 143800 before the delay, where
-// the next call on it starts. Read to the call's end, the round was done at
-// 143803 and the program was refused, where the loop after it was written
-// out round by round; where it stayed a loop, pulse-verify did not read its
-// start, and the same schedule passed.
+// line, which has a delay of 3 cycles: the call is placed as @h's
+// operations written in place, so it starts at its drive, 3 cycles late,
+// and lasts 40 cycles. The last round is done with the line at 143803,
+// where the next call on it starts with its tone change. The schedule keeps
+// the stated period, and the checks of the loop's last round read each line
+// on its own timeline, so the program is accepted.
 
 // CHECK-LABEL: func.func @kernel
-// CHECK: pulse.call @h.delay3.3({{.*}}duration_cycles = 43 : i64, period_cycles = array<i64: 240>, start_cycles = 0 : i64
+// CHECK: pulse.call @h({{.*}}duration_cycles = 40 : i64, period_cycles = array<i64: 240>, start_cycles = 3 : i64
 // CHECK: } {pulse.period_cycles = 240 : i64}
 // CHECK: pulse.shift_phase %{{.*}}start_cycles = 143803 : i64
-// CHECK: pulse.call @h.delay3.3({{.*}}start_cycles = 143800 : i64
+// CHECK: pulse.call @h({{.*}}start_cycles = 143803 : i64
 module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 1000000, lines = [#pulse.line<drive, qudits = [0], controller = 0>, #pulse.line<readout, qudits = [0], controller = 0>, #pulse.line<drive, qudits = [1], controller = 1>, #pulse.line<readout, qudits = [1], controller = 1>, #pulse.line<drive, qudits = [2], controller = 0, delay_cycles = 3>, #pulse.line<readout, qudits = [2], controller = 0>], controllers = [#pulse.controller<grid_cycles = 4>, #pulse.controller<grid_cycles = 3>]>} {
   func.func private @h(%amplitude: f64, %l0: !pulse.drive_line, %t0: !pulse.tone) -> (!pulse.drive_line, !pulse.tone) attributes {pulse.length_cycles = 40 : i64, pulse.schedule_state = #pulse.schedule_state<timed>} {
     %v1 = arith.constant 1.5707963267948966 : f64

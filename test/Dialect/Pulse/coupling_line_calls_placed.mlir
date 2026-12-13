@@ -5,20 +5,22 @@
 // RUN: cudaq-pulse-opt %s --pass-pipeline='builtin.module(pulse-schedule-asap,pulse-expand-calls,pulse-verify)' | FileCheck %s --check-prefix=WRITTEN
 
 // The schedule passes place a call that takes a coupling line as any call:
-// by the function it runs, line by line. @flux drives the coupling line of
-// qudit 0 from its cycle 0 and holds qudit 0's drive line for its 24 cycles;
-// the caller drives that line for 40 cycles first, so the call starts at 40,
-// and the caller's next pulse on the coupling line follows the call.
+// as the operations of the function it runs written in place. @flux drives
+// the coupling line of qudit 0 from its cycle 0 and holds qudit 0's drive
+// line for its 24 cycles; the caller drives that line for 40 cycles first,
+// so the pulse on the coupling line starts at 0 and the wait at 40: the call
+// starts at 0, states those starts and lasts until the wait ends, and the
+// caller's next pulse on the coupling line follows the call's.
 
-// CHECK: pulse.call @flux({{.*}}) <{duration_cycles = 24 : i64, start_cycles = 40 : i64}>
-// CHECK: pulse.drive_baseband {{.*}}<{duration_cycles = 16 : i64, start_cycles = 64 : i64}>
+// CHECK: pulse.call @flux({{.*}}) <{duration_cycles = 64 : i64, op_starts = array<i64: 0, 40>, start_cycles = 0 : i64}>
+// CHECK: pulse.drive_baseband {{.*}}<{duration_cycles = 16 : i64, start_cycles = 24 : i64}>
 
 // WRITTEN-LABEL: func.func @shot
 // WRITTEN-NOT: pulse.call
 // WRITTEN: pulse.drive {{.*}}<{duration_cycles = 40 : i64, start_cycles = 0 : i64}>
-// WRITTEN: pulse.drive_baseband {{.*}}<{duration_cycles = 24 : i64, start_cycles = 40 : i64}>
+// WRITTEN: pulse.drive_baseband {{.*}}<{duration_cycles = 24 : i64, start_cycles = 0 : i64}>
 // WRITTEN: pulse.wait {{.*}}<{duration_cycles = 24 : i64, start_cycles = 40 : i64}>
-// WRITTEN: pulse.drive_baseband {{.*}}<{duration_cycles = 16 : i64, start_cycles = 64 : i64}>
+// WRITTEN: pulse.drive_baseband {{.*}}<{duration_cycles = 16 : i64, start_cycles = 24 : i64}>
 
 module attributes {pulse.coupling_lines} {
 func.func private @flux(%amp: f64, %d: !pulse.drive_line, %t: !pulse.tone, %c: !pulse.coupling_line)

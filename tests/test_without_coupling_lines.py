@@ -202,13 +202,14 @@ def plain(event: dict) -> tuple:
 def test_the_flux_cz_without_its_coupling_lines_is_its_other_events():
     program = cz.loaded(cz.control_system(), "asap")
     twin = checked(program)
-    # The CZ's phase corrections and the drive of the second qudit after it.
+    # The CZ's phase corrections and the drive of the second qudit after it:
+    # in place, the second qudit's line is free from the start.
     assert [plain(e) for e in twin_events(twin)] == [
         ("drive", 0, 0, 0.0, 0.1),
         ("frame_update", 0, 16, -0.1, None),
         ("wait", 0, 16, None, None),
-        ("wait", 1, 16, None, None),
-        ("drive", 1, 40, -0.2, 0.1),
+        ("wait", 1, 0, None, None),
+        ("drive", 1, 24, -0.2, 0.1),
     ]
     assert [(line.role, line.qudits) for line in twin.lines] == [("drive", (0,)), ("drive", (1,))]
     # The program keeps its coupling lines, and its exports keep refusing it.

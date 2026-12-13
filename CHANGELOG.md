@@ -300,13 +300,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (`pulse.coupling_qudits`); a call that hands it the coupling line of other
   qudits is refused, naming both. `pulse.load(..., schedule=)` places calls
   in a program that holds a coupling line, a call that takes coupling lines
-  included, as it places any call: by the function's use of each line, with
+  included, as it places any call: as the function's operations written in
+  place (one placed as one unit by the function's use of each line), with
   each coupling line's delay and timestep, and a pulse on one takes no lane
-  under resource limits. `rebind` gives such a program new values and
-  lengths, the program a fresh `load` gives. A backend that plays coupling
-  lines reads each pulse on one through the walk of the scheduled program
-  with its waveform and amplitude; the exports keep refusing such a program.
-  A coupling line driven at a tone in a definition is refused, yet.
+  under resource limits. `rebind` gives such a program new
+  values and lengths, the program a fresh `load` gives. A backend that
+  plays coupling lines reads each pulse on one through the walk of the
+  scheduled program with its waveform and amplitude; the exports keep
+  refusing such a program. A coupling line driven at a tone in a definition
+  is refused, yet.
 - **A call loaded as written runs its function timed for its numbers.**
   Without `schedule=`, a call that passes a number setting a length in the
   function it runs now runs the function timed for that number, as with
@@ -758,6 +760,43 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the loop no earlier than its last round is done with it, so a function
   loaded as already scheduled keeps it. A program that keeps no loop as a
   loop is scheduled as before.
+- **A call is placed as its gate written in place.** Under every policy the
+  schedule passes place each `pulse.call` where its definition's operations
+  written in place of the call would be placed, and the call states where
+  they start when that is not the definition's own: the new property
+  `op_starts = array<i64: ...>` on `pulse.call`, one start per drive,
+  pulse on a coupling line, readout, wait and tone change of the
+  definition, relative to the call's start. A gap the definition's writer
+  left without a wait (a first drive at its cycle 1) is not kept, as it is
+  not written in place: the call starts at its first operation. Copies stay
+  shared where their own starts serve.
+  Tone changes beside and in calls are placed as in place, also on lines
+  with a delay;
+  a readout call that syncs before its readout and not after hands the
+  drive line on at the sync. `pulse-expand-calls`, the loaded program and
+  `event_tree()` follow the call's starts; the export is unchanged.
+  `pulse-verify` refuses a call that states `op_starts` for a definition
+  with a loop, a number of them other than the definition's operations, or
+  starts whose operations end after the call does, and `pulse.load` refuses
+  such a call as written too. A call in a kept loop whose operations would
+  move apart by periods of their own, and a call of a definition with a
+  wait whose length comes from a value it takes (unless the call passes the
+  number of cycles the definition is timed at), keep their definition's
+  timing; a call of a definition with a loop is refused, as before.
+  `event_tree()` of a program with calls and coupling lines lists the
+  pulses on coupling lines, and each operation at the start its call gives
+  it. A
+  call whose tone changes a kept loop would move apart from its pulses is
+  written out, so that its changes are placed as in place; a call that only
+  changes tones takes the period its changes move by written out, and the
+  other calls' changes are written into their `op_starts`. A loaded call whose
+  `op_starts` are refused (another number than its definition's
+  operations, a start outside the call, operations on one line out of
+  order or overlapping, or a pulse after the call starting inside it) is
+  refused naming the call and the start. A loop's rounds are timed from
+  where a call on a delayed line plays first, less that line's delay, as
+  written out.
+
 - **The map of a kernel, seen from the program's tones.**
   `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates
   a program from a basis of states of every simulated level and returns a
@@ -990,8 +1029,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `schedule=` "load() does not schedule a function on a control system with
   line delays yet"). With `schedule=` the entry is now scheduled as a
   compiled kernel is and the passes then start each delayed line's
-  operations its delay later; a call on a delayed line runs the passes' copy
-  moved by the delays (`@x.delay3.3`), which `load` writes out. The program
+  operations its delay later; a call on a delayed line is placed as its
+  function's operations written in place (its `op_starts`) or, placed as one
+  unit, runs the passes' copy moved by the delays (`@x.delay3.3`), which
+  `load` writes out. The program
   is the kernel compiled on that control system: its schedule, export, fine
   delays (`program.fine_delays`, `fine_delay_ns`) and simulation, in place
   and with calls, under `asap`, `alap`, `rcp` and `alap_rcp`. Without

@@ -107,8 +107,8 @@ def test_a_backend_reads_the_pulses_of_a_called_flux_cz_with_its_call():
         (line, start, len(s), float(s[0]), trips, arms, call)
         for line, start, s, trips, arms, call in pulses
     ] == [
-        (2, 19, 24, 0.3, (), (), ("cz", 0)),
-        (3, 16, 24, -0.2, (), (), ("cz", 0)),
+        (2, 3, 24, 0.3, (), (), ("cz", 0)),
+        (3, 0, 24, -0.2, (), (), ("cz", 0)),
     ]
     assert lines[2].role == "coupling" and lines[2].qudits == (0, 1)
     assert lines[3].qudits == (0,)
@@ -249,7 +249,9 @@ def test_a_call_run_as_its_copy_under_a_limit_names_its_definition(policy):
         values={"amp": 0.1},
     )
     pulses = same_as_tree(program)
-    assert [(p[0], p[1], p[5]) for p in pulses] == [(2, 0, ("czd", 0))]
+    # In place, as early (or as late) as its line allows.
+    coupling = 0 if policy == "rcp" else 16
+    assert [(p[0], p[1], p[5]) for p in pulses] == [(2, coupling, ("czd", 0))]
 
 
 @pytest.mark.parametrize("policy", POLICIES)

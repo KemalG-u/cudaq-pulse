@@ -4,7 +4,7 @@
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="407.52pt" height="305.13pt" viewBox="0 0 407.52 305.13" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <title id="title">The dialects and passes, step 3 of 6: The passes schedule it</title>
- <desc id="desc">Step 3 of 6. The passes of passes= rewrite the pulse dialect, and a schedule pass, pulse-schedule-asap, -alap or -rcp, writes each timed operation's start and length and marks each function timed, or placed when a line delay moved an operation. Calls are placed by their callees' own schedules.</desc>
+ <desc id="desc">Step 3 of 6. The passes of passes= rewrite the pulse dialect, and a schedule pass, pulse-schedule-asap, -alap or -rcp, writes each timed operation's start and length and marks each function timed, or placed when a line delay moved an operation. Calls are placed as their callees written in place.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>

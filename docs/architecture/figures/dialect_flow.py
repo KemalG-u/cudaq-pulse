@@ -134,7 +134,7 @@ def stages() -> list[tuple[str, list[Box], list[Arrow], str]]:
             f"Step 3 of 6. The passes of passes= rewrite the {pulse} dialect, and a schedule "
             "pass, pulse-schedule-asap, -alap or -rcp, writes each timed operation's start "
             "and length and marks each function timed, or placed when a line delay moved "
-            "an operation. Calls are placed by their callees' own schedules.",
+            "an operation. Calls are placed as their callees written in place.",
         ),
         (
             "To control electronics",

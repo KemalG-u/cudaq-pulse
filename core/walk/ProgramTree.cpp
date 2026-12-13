@@ -277,6 +277,32 @@ public:
       if (PyDict_SetItem(definitions.get(), name.get(), nodes.get()) != 0)
         throw PythonFailed();
     }
+    // A call that gives its function's operations their starts (op_starts)
+    // runs nodes of its own, under the name its node gives, as
+    // event_tree() lists them. By index: a function a call runs may itself
+    // hold such a call, which adds to `own` while its nodes are made.
+    for (size_t k = 0; k < own.size(); ++k) {
+      auto [name, call] = own[k];
+      auto function =
+          module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr());
+      if (!function || function.isExternal())
+        continue;
+      llvm::ArrayRef<int64_t> starts = call.getOpStarts();
+      size_t next = 0;
+      for (mlir::Operation &op : function.getBody().front())
+        if ((pulse::hasStart(&op) || mlir::isa<pulse::DriveBasebandOp>(op)) &&
+            next < starts.size())
+          given[&op] = starts[next++];
+      Ref nodes = list();
+      inside = function.getOperation();
+      for (mlir::Block &block : function.getBody())
+        build(block, nodes);
+      inside = nullptr;
+      given.clear();
+      Ref key = text(name);
+      if (PyDict_SetItem(definitions.get(), key.get(), nodes.get()) != 0)
+        throw PythonFailed();
+    }
     if (!values.empty() && !bound) {
       PyErr_SetString(PyExc_ValueError,
                       "tree() was given values, and the program has no main "
@@ -504,6 +530,11 @@ private:
   /// start's shift per iteration of each, outermost first.
   std::pair<Ref, Ref> timing(mlir::Operation &op) {
     std::optional<int64_t> start = pulse::scheduledStart(&op, iteration);
+    // In the nodes of a call that gives its function's operations their
+    // starts: the start it gives (a function without loops: no shifts).
+    if (!given.empty()) [[unlikely]]
+      if (auto placed = given.find(&op); placed != given.end())
+        return {number(placed->second), list()};
     Ref shifts = list();
     if (start)
       for (int64_t &k : iteration) {
@@ -663,9 +694,16 @@ private:
         llvm::ArrayRef<int64_t> periods = call.getPeriodCycles();
         for (size_t k = 0; k < iteration.size(); ++k)
           append(shifts, k < periods.size() ? number(periods[k]) : none());
-        append(out, tuple(word("call"), text(call.getCallee()),
-                          number(call.getStartCycles()), std::move(shifts),
-                          Ref(PyList_AsTuple(taken.get()))));
+        std::string name = call.getCallee().str();
+        // A call that gives its function's operations their starts runs
+        // nodes of its own, under a name no function has (as event_tree()).
+        if (!call.getOpStarts().empty()) [[unlikely]] {
+          name += "#" + std::to_string(own.size());
+          own.push_back({name, call});
+        }
+        append(out,
+               tuple(word("call"), text(name), number(call.getStartCycles()),
+                     std::move(shifts), Ref(PyList_AsTuple(taken.get()))));
       } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
         // None for a number of rounds known only when the program runs.
         std::optional<int64_t> trips = pulse::constantTripCount(loop);
@@ -709,6 +747,10 @@ private:
   pulse::AllocationTracer trace;
   /// The function a call runs whose nodes are being made, or null.
   mlir::Operation *inside = nullptr;
+  /// The calls that give their function's operations starts, by the name
+  /// their nodes give; while one's nodes are made, the start of each.
+  llvm::SmallVector<std::pair<std::string, pulse::CallOp>> own;
+  llvm::DenseMap<mlir::Operation *, int64_t> given;
 };
 
 } // namespace

@@ -160,8 +160,9 @@ device's definitions there. The module names its two values in
 
 The call of ``mz`` passes the qudit's drive line as well as its readout
 line, so the readout follows the X gate on the qudit: it starts at cycle
-40, where the drive ends. ``schedule="asap"`` placed the two calls; each
-runs its definition's own schedule from where it starts.
+40, where the drive ends. ``schedule="asap"`` placed the two calls as
+their definitions' operations written in place; here that is each
+definition's own schedule from where its call starts.
 
 Step through how the X gate goes from its kernel to the loaded program:
 

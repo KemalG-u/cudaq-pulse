@@ -127,6 +127,56 @@ private:
   mlir::ScopedDiagnosticHandler handler_;
 };
 
+/// The name a function goes by in a load's message.
+static std::string functionName(mlir::Operation *op) {
+  auto function = op->getParentOfType<mlir::func::FuncOp>();
+  return function ? function.getSymName().str() : std::string("the module");
+}
+
+/// Of a module `text` the verifier refuses: where a call states op_starts
+/// the verifier refuses (no start, or one outside the call), refuses it
+/// naming the function, the call and the start.
+static void refuseStatedStarts(const std::string &text,
+                               mlir::MLIRContext *ctx) {
+  if (text.find("op_starts") == std::string::npos)
+    return;
+  // This thread's diagnostics of the parse again are dropped; another
+  // thread's go on to its own handler.
+  std::thread::id owner = std::this_thread::get_id();
+  mlir::ScopedDiagnosticHandler quiet(ctx, [owner](mlir::Diagnostic &) {
+    return mlir::success(std::this_thread::get_id() == owner);
+  });
+  mlir::ParserConfig config(ctx, /*verifyAfterParse=*/false);
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config);
+  if (!module)
+    return;
+  std::optional<std::string> refused;
+  module->walk([&](pulse::CallOp call) {
+    llvm::ArrayRef<int64_t> given = call.getOpStarts();
+    if (given.empty())
+      return mlir::WalkResult::advance();
+    std::string calls = "load: " + functionName(call) + " calls " +
+                        call.getCallee().str() + " with ";
+    if (!call.getStartCycles()) {
+      refused = calls + "op_starts but no start_cycles; a call that states "
+                        "the starts of its operations is placed";
+      return mlir::WalkResult::interrupt();
+    }
+    std::optional<int64_t> length = call.getDurationCycles();
+    for (int64_t at : given)
+      if (at < 0 || (length && at > *length)) {
+        refused = calls + "an op_start of " + std::to_string(at) +
+                  " cycles, outside the call's " +
+                  std::to_string(length.value_or(0)) +
+                  " cycles; each op_start is from 0 to its duration_cycles";
+        return mlir::WalkResult::interrupt();
+      }
+    return mlir::WalkResult::advance();
+  });
+  if (refused)
+    throw std::invalid_argument(*refused);
+}
+
 /// Parse `text`, verified unless `verify` is false, raising with the
 /// parser's and the verifier's diagnostics on failure.
 mlir::OwningOpRef<mlir::ModuleOp> parseModule(const std::string &text,
@@ -142,6 +192,8 @@ mlir::OwningOpRef<mlir::ModuleOp> parseModule(const std::string &text,
     // one that registers it.
     requireSimulationDialect(text, ctx);
     requireRegisteredApart(text, ctx);
+    if (verify)
+      refuseStatedStarts(text, ctx);
     diagnostics.fail(what);
   }
   return module;
@@ -468,6 +520,16 @@ public:
     if (!stated)
       return;
     auto runs = source.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+    // A call that gives its function's operations their starts (op_starts)
+    // gives one to each, in order on each line, and lasts at least until
+    // they end.
+    if (!call.getOpStarts().empty()) [[unlikely]] {
+      if (runs) {
+        refuseStatedOrder(call, runs, entry);
+        refuseEndingAfter(call, runs, *stated, entry);
+      }
+      return;
+    }
     auto length =
         runs ? runs->getAttrOfType<mlir::IntegerAttr>(pulse::kLengthCyclesAttr)
              : mlir::IntegerAttr();
@@ -476,6 +538,133 @@ public:
           "load: " + entry + " calls " + shownName(call.getCallee()) + " for " +
           std::to_string(*stated) + " cycles, and it is " +
           std::to_string(length.getInt()) + " cycles long");
+  }
+
+  /// Whether `op` holds the line it takes first for its length.
+  static bool holdsLine(mlir::Operation *op) {
+    return pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                          pulse::WaitOp, pulse::DriveBasebandOp>(op);
+  }
+
+  /// Refuses `call`, which gives `runs`'s operations their starts
+  /// (op_starts), where it gives another number than `runs` places, where
+  /// two operations on one line overlap or come in another order than
+  /// written, or where what takes a line after the call starts before the
+  /// call's operations on it end: each named, as the program written out
+  /// would fail its check without saying which call placed it so.
+  static void refuseStatedOrder(pulse::CallOp call, mlir::func::FuncOp runs,
+                                const std::string &entry) {
+    llvm::ArrayRef<int64_t> given = call.getOpStarts();
+    std::string name = shownName(call.getCallee());
+    std::string calls = "load: " + entry + " calls " + name + " with ";
+    mlir::Block &body = runs.getBody().front();
+    int64_t placed =
+        llvm::count_if(body.without_terminator(), [](mlir::Operation &op) {
+          return pulse::calls::hasStart(&op);
+        });
+    if (placed != static_cast<int64_t>(given.size()))
+      throw std::invalid_argument(
+          calls + std::to_string(given.size()) + " op_starts, and " + name +
+          " places " + std::to_string(placed) +
+          " operations; give one start per operation it places, in its order");
+    // Each line value of the body, by the argument it continues.
+    llvm::DenseMap<mlir::Value, mlir::Value> root;
+    for (mlir::BlockArgument argument : body.getArguments())
+      root[argument] = argument;
+    llvm::DenseMap<mlir::Value, int64_t> end;
+    size_t next = 0;
+    for (mlir::Operation &op : body.without_terminator()) {
+      // The n-th line of a type an op gives continues the n-th it takes.
+      for (mlir::OpResult result : op.getResults()) {
+        unsigned nth =
+            llvm::count_if(op.getResults().take_front(result.getResultNumber()),
+                           [&](mlir::Value other) {
+                             return other.getType() == result.getType();
+                           });
+        for (mlir::Value operand : op.getOperands())
+          if (operand.getType() == result.getType() && nth-- == 0) {
+            if (auto found = root.find(operand); found != root.end())
+              root[result] = found->second;
+            break;
+          }
+      }
+      if (!pulse::calls::hasStart(&op))
+        continue;
+      int64_t at = given[next++];
+      if (!holdsLine(&op) || op.getNumOperands() == 0)
+        continue;
+      auto line = root.find(op.getOperand(0));
+      if (line == root.end())
+        continue;
+      auto [last, first] = end.try_emplace(line->second, 0);
+      if (!first && at < last->second)
+        throw std::invalid_argument(
+            calls + "op_starts that start its " +
+            op.getName().getStringRef().str() + " at cycle " +
+            std::to_string(at) + ", before the operation before it on its " +
+            "line ends at cycle " + std::to_string(last->second) +
+            "; give each line's operations starts in their order, each after "
+            "the one before it ends");
+      last->second = std::max(
+          last->second, at + pulse::calls::durationCycles(&op).value_or(0));
+    }
+    // What takes a line the call returns, after it in its block.
+    auto ret = body.getTerminator();
+    std::optional<int64_t> start = call.getStartCycles();
+    if (!start)
+      return;
+    for (auto [index, result] : llvm::enumerate(call->getResults())) {
+      if (index >= ret->getNumOperands())
+        break;
+      auto line = root.find(ret->getOperand(index));
+      if (line == root.end())
+        continue;
+      auto done = end.find(line->second);
+      if (done == end.end())
+        continue;
+      for (mlir::Operation *user : result.getUsers()) {
+        if (user->getBlock() != call->getBlock() || !holdsLine(user) ||
+            user->getOperand(0) != result)
+          continue;
+        std::optional<int64_t> from = pulse::calls::startCycles(user);
+        if (!from || pulse::calls::periodCycles(user) != call.getPeriodCycles())
+          continue;
+        if (*from < *start + done->second)
+          throw std::invalid_argument(
+              "load: in " + entry + ", the " +
+              user->getName().getStringRef().str() + " at cycle " +
+              std::to_string(*from) + " after the call of " + name +
+              " starts before that call's operations on its line end at " +
+              "cycle " + std::to_string(*start + done->second));
+      }
+    }
+  }
+
+  /// Where the operations of `runs` end at the starts `call` gives them
+  /// (op_starts), relative to the call's start, as pulse-verify counts.
+  static int64_t givenEnd(pulse::CallOp call, mlir::func::FuncOp runs) {
+    int64_t end = 0;
+    size_t next = 0;
+    llvm::ArrayRef<int64_t> given = call.getOpStarts();
+    for (mlir::Operation &op : runs.getBody().front())
+      if (pulse::calls::hasStart(&op) && next < given.size())
+        end = std::max(end, given[next++] +
+                                pulse::calls::durationCycles(&op).value_or(0));
+    return end;
+  }
+
+  /// Refuses `call`, which gives `runs`'s operations their starts, where
+  /// the length it states ends before they do (pulse-verify's check, which
+  /// a call the load writes out never reaches).
+  static void refuseEndingAfter(pulse::CallOp call, mlir::func::FuncOp runs,
+                                int64_t stated, const std::string &entry) {
+    int64_t end = givenEnd(call, runs);
+    if (stated < end)
+      throw std::invalid_argument(
+          "load: " + entry + " calls " + shownName(call.getCallee()) + " for " +
+          std::to_string(stated) +
+          " cycles, but the operations it gives starts (op_starts) end at " +
+          std::to_string(end));
   }
 
   static void refuseUnplaced(pulse::CallOp call, const std::string &caller,
@@ -1483,6 +1672,15 @@ public:
       if (!length)
         return;
       std::optional<int64_t> stated = call.getDurationCycles();
+      // A call that gives its function's operations their starts lasts
+      // until they end, and a length it states is no shorter.
+      if (!call.getOpStarts().empty()) [[unlikely]] {
+        if (!stated)
+          call.setDurationCycles(givenEnd(call, runs));
+        else
+          refuseEndingAfter(call, runs, *stated, entry);
+        return;
+      }
       if (!stated) {
         call.setDurationCycles(length.getInt());
         return;

@@ -111,6 +111,10 @@ mlir::LogicalResult expandCalls(mlir::ModuleOp module, bool callSites);
 /// the call's rank among the entry's calls of it.
 mlir::LogicalResult expandCallsMarked(mlir::ModuleOp module,
                                       mlir::Operation *entry);
+/// Write out each of `calls`, as expandCalls writes a call out; a callee
+/// no call runs any more is erased. False, with nothing written out, where
+/// a callee has no body or holds a call.
+bool expandCallOps(llvm::ArrayRef<mlir::Operation *> calls);
 
 /// pulse-verify's check of a module with placed pulse.call ops: each callee
 /// keeps the rules for one, no call runs back into itself, and the program

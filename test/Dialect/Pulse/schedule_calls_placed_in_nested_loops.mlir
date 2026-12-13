@@ -3,26 +3,21 @@
 
 // RUN: cudaq-pulse-opt %s "--pulse-schedule-rcp=max-drives=2 max-readouts=1 alap" --pulse-verify | FileCheck %s --check-prefixes=CHECK,TWO --implicit-check-not "start_cycles = -"
 // RUN: cudaq-pulse-opt %s "--pulse-schedule-rcp=max-drives=3 max-readouts=1 alap" --pulse-verify | FileCheck %s --check-prefixes=CHECK,THREE --implicit-check-not "start_cycles = -"
-// RUN: cudaq-pulse-opt %s "--pulse-schedule-rcp=max-drives=2 max-readouts=1" --pulse-verify | FileCheck %s --check-prefixes=CHECK,TWO
-// RUN: env CUDAQ_PULSE_TEST_FORGET_SKIPPED_STARTS=1 not cudaq-pulse-opt %s "--pulse-schedule-rcp=max-drives=2 max-readouts=1 alap" 2>&1 | FileCheck %s --check-prefix=FORGET
+// RUN: cudaq-pulse-opt %s "--pulse-schedule-rcp=max-drives=2 max-readouts=1" --pulse-verify | FileCheck %s --check-prefixes=CHECK,FORWARD
 
 // Rounds of rounds with a call in each, under resource limits. Each inner
 // round calls a function with two drives at once and drives one of its
 // lines; a fourth line goes through both loops untouched, so the lines the
 // outer loop carries do not all move alike; calls follow the loops.
 //
-// The schedule that starts every operation as late as possible hands the
-// lanes out from the end. Here that leaves the call of the last round, and
-// so of every round, 8 cycles earlier than the schedule that starts each as
-// soon as possible has it: the call of the first round would start at -8.
-// The pass simulates the last rounds of each loop only. An inner loop tells
-// the outer one where its operations start in the rounds it left out, so
-// the outer loop sees the start before time zero in the rounds it leaves
-// out itself, and the pass keeps the schedule that starts each operation as
-// soon as possible, which fits: the first call starts at 0.
-//
-// Without that (the test hook), the pass fails rather than write the start
-// before time zero.
+// Written in place, the operations of the call in the loop would move by
+// different periods (the line that goes through moves alike with none of
+// them): that call is placed as one unit with its function's own timing,
+// with the loops' periods. The calls after the loops are placed as their
+// operations written in place, stating their starts. As late as possible
+// no operation starts before time zero. (A schedule from the end whose
+// first round would start before time zero is in
+// schedule_rcp_alap_nested_loops_from_time_zero.mlir.)
 
 !d = !pulse.drive_line
 !t = !pulse.tone
@@ -52,14 +47,27 @@ func.func private @one(%amp: f64, %d: !d, %t: !t) -> (!d, !t) attributes {pulse.
   return %d1, %t1 : !d, !t
 }
 // CHECK-LABEL: func.func @kernel(
-// CHECK: pulse.call @three({{.*}}<{duration_cycles = 64 : i64, period_cycles = array<i64: 320, 64>, start_cycles = 0 : i64}>
-// CHECK: pulse.drive {{.*}}<{duration_cycles = 24 : i64, period_cycles = array<i64: 320, 64>, start_cycles = 32 : i64}>
-// TWO: pulse.call @one({{.*}}start_cycles = 1272 : i64}>
-// TWO: pulse.call @three({{.*}}start_cycles = 1312 : i64}>
-// TWO: pulse.call @one({{.*}}start_cycles = 1376 : i64}>
-// TWO: pulse.call @three({{.*}}start_cycles = 1416 : i64}>
-// TWO: pulse.call @one({{.*}}start_cycles = 1448 : i64}>
-// THREE: pulse.call @one({{.*}}start_cycles = 1416 : i64}>
+// TWO: pulse.call @three({{.*}}<{duration_cycles = 64 : i64, period_cycles = array<i64: 320, 64>, start_cycles = 24 : i64}>
+// TWO: pulse.drive {{.*}}<{duration_cycles = 24 : i64, period_cycles = array<i64: 320, 64>, start_cycles = 64 : i64}>
+// TWO: pulse.call @one({{.*}}<{duration_cycles = 40 : i64, start_cycles = 1304 : i64}>
+// TWO: pulse.call @three({{.*}}<{duration_cycles = 112 : i64, op_starts = array<i64: 32, 48, 80, 0>, start_cycles = 1312 : i64}>
+// TWO: pulse.call @one({{.*}}<{duration_cycles = 40 : i64, start_cycles = 1376 : i64}>
+// TWO: pulse.call @three({{.*}}<{duration_cycles = 72 : i64, op_starts = array<i64: 0, 16, 0, 8>, start_cycles = 1416 : i64}>
+// TWO: pulse.call @one({{.*}}<{duration_cycles = 40 : i64, start_cycles = 1448 : i64}>
+// THREE: pulse.call @three({{.*}}<{duration_cycles = 64 : i64, period_cycles = array<i64: 320, 64>, start_cycles = 56 : i64}>
+// THREE: pulse.drive {{.*}}<{duration_cycles = 24 : i64, period_cycles = array<i64: 320, 64>, start_cycles = 96 : i64}>
+// THREE: pulse.call @one({{.*}}<{duration_cycles = 40 : i64, start_cycles = 1336 : i64}>
+// THREE: pulse.call @three({{.*}}<{duration_cycles = 112 : i64, op_starts = array<i64: 80, 96, 80, 0>, start_cycles = 1296 : i64}>
+// THREE: pulse.call @one({{.*}}<{duration_cycles = 40 : i64, start_cycles = 1360 : i64}>
+// THREE: pulse.call @three({{.*}}<{duration_cycles = 72 : i64, op_starts = array<i64: 40, 56, 0, 8>, start_cycles = 1400 : i64}>
+// THREE: pulse.call @one({{.*}}<{duration_cycles = 40 : i64, start_cycles = 1432 : i64}>
+// FORWARD: pulse.call @three({{.*}}<{duration_cycles = 64 : i64, period_cycles = array<i64: 320, 64>, start_cycles = 0 : i64}>
+// FORWARD: pulse.drive {{.*}}<{duration_cycles = 24 : i64, period_cycles = array<i64: 320, 64>, start_cycles = 32 : i64}>
+// FORWARD: pulse.call @one({{.*}}<{duration_cycles = 40 : i64, start_cycles = 1272 : i64}>
+// FORWARD: pulse.call @three({{.*}}<{duration_cycles = 128 : i64, op_starts = array<i64: 32, 48, 0, 64>, start_cycles = 1248 : i64}>
+// FORWARD: pulse.call @one({{.*}}<{duration_cycles = 40 : i64, start_cycles = 1376 : i64}>
+// FORWARD: pulse.call @three({{.*}}<{duration_cycles = 96 : i64, op_starts = array<i64: 0, 16, 40, 32>, start_cycles = 1376 : i64}>
+// FORWARD: pulse.call @one({{.*}}<{duration_cycles = 40 : i64, start_cycles = 1448 : i64}>
 func.func @kernel(%q0: !pulse.qudit, %q1: !pulse.qudit, %q2: !pulse.qudit, %q3: !pulse.qudit) {
   %l0, %t0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> (!d, !t)
   %l1, %t1 = pulse.get_drive_line %q1 : (!pulse.qudit) -> (!d, !t)
@@ -72,7 +80,6 @@ func.func @kernel(%q0: !pulse.qudit, %q1: !pulse.qudit, %q2: !pulse.qudit, %q3: 
   %amp = arith.constant 0.2 : f64
   %r:8 = scf.for %i = %c0 to %outer step %c1 iter_args(%o0 = %l0, %ot0 = %t0, %o1 = %l1, %ot1 = %t1, %o2 = %l2, %ot2 = %t2, %o3 = %l3, %ot3 = %t3) -> (!d, !t, !d, !t, !d, !t, !d, !t) {
     %s:8 = scf.for %j = %c0 to %inner step %c1 iter_args(%i0 = %o0, %it0 = %ot0, %i1 = %o1, %it1 = %ot1, %i2 = %o2, %it2 = %ot2, %i3 = %o3, %it3 = %ot3) -> (!d, !t, !d, !t, !d, !t, !d, !t) {
-      // FORGET: :[[@LINE+1]]:{{[0-9]+}}: error: the schedule pass placed this operation before time zero: start -8; the schedule that starts every operation as late as possible does not fit here, and the pass did not keep the one that starts each as soon as possible, which does
       %g:6 = pulse.call @three(%i1, %it1, %i2, %it2, %i0, %it0) : (!d, !t, !d, !t, !d, !t) -> (!d, !t, !d, !t, !d, !t)
       %nk = arith.constant 24 : i64
       %zk = arith.constant 0.0 : f64

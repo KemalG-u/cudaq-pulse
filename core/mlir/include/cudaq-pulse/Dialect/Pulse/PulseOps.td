@@ -1229,11 +1229,17 @@ def ScheduleBlockOp : PulseOp<"schedule_block", [
 
 def CallOp : PulseOp<"call", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
-  let summary = "Run a function scheduled on its own, placed as one unit";
+  let summary = "Run a function scheduled on its own";
   let description = [{
     Runs `callee`, a function of the module with a schedule of its own, at
     one start time: every timed op of the callee keeps its start relative to
-    the call's start, wherever and however often it is called.
+    the call's start, wherever and however often it is called, unless the
+    call states `op_starts`: then the operations the callee places (those
+    with a start: drives, pulses on coupling lines, readouts, waits and
+    changes of a tone, in the callee's order) start where the call says,
+    relative to its start, and
+    the call lasts until the last of them ends. A call states them only for
+    a callee without a loop, and only where they are not the callee's own.
 
     Lines, tones and measurements cross as with `pulse.schedule_block`: each
     timed operand is the callee's matching argument, and each result is what
@@ -1252,8 +1258,15 @@ def CallOp : PulseOp<"call", [
     else plays on it before then.
 
     A call that states no start is placed by the schedule passes when they
-    run on the module (on one function alone they refuse it), by the
-    callee's own schedule on each line: a line the callee first uses at its
+    run on the module (on one function alone they refuse it), as the
+    callee's operations written where the call is are placed: the call
+    stays a call, at the start of its first operation, and states
+    `op_starts` where those places are not the callee's own. A call in a
+    kept loop whose operations would move apart by periods of their own,
+    and a call of a callee with a wait whose length comes from a value it
+    takes (unless the call gives the number of cycles the callee is timed
+    at), are placed instead by the callee's own schedule on each line, as
+    one unit (a call of a callee with a loop is refused): a line the callee first uses at its
     cycle 40 is free for the caller until 40 cycles after the call's start,
     so two calls may overlap in time where their lines do not. The call
     stays a call and lasts the callee's length. The passes place a call of a
@@ -1267,8 +1280,9 @@ def CallOp : PulseOp<"call", [
     refuse a call of one that has none. A measurement the call returns is
     usable where its readout's would be with the callee's operations in
     place: the readout's end, then the feedback latency. Under resource
-    limits a call takes a lane for each of the callee's pulses at one
-    start. A callee with more pulses at once than may run at once is
+    limits a call placed as one unit takes a lane for each of the callee's
+    pulses at one start. A callee with more pulses at once than may run at
+    once is
     scheduled again under the limits, as a copy beside it: a private
     function named after it and the limits (`@x.limit1.2` for one drive and
     two readouts at once, a switch penalty a third number, `.lat50` for a
@@ -1291,7 +1305,8 @@ def CallOp : PulseOp<"call", [
     name that is no function of the module, or only a declaration; a call
     whose types are not the callee's; and a call with only one of
     `start_cycles` and `duration_cycles`. A placed call needs a callee that
-    records its `pulse.length_cycles`, and lasts at least that long.
+    records its `pulse.length_cycles`, and lasts at least that long unless
+    it states `op_starts`; each of those is within the call's length.
 
     ```mlir
     func.func private @x90(%d: !pulse.drive_line, %t: !pulse.tone)
@@ -1307,19 +1322,53 @@ def CallOp : PulseOp<"call", [
           -> !pulse.drive_line, !pulse.tone
       return %d1, %t1 : !pulse.drive_line, !pulse.tone
     }
+    func.func private @cx(%c: !pulse.drive_line, %ct: !pulse.tone,
+                          %u: !pulse.drive_line, %ut: !pulse.tone)
+        -> (!pulse.drive_line, !pulse.tone, !pulse.drive_line, !pulse.tone)
+        attributes {pulse.length_cycles = 96 : i64,
+                    pulse.schedule_state = #pulse.schedule_state<timed>} {
+      %n24 = arith.constant 24 : i64
+      %n40 = arith.constant 40 : i64
+      %a = arith.constant 0.25 : f64
+      %z = arith.constant 0.0 : f64
+      %w24 = pulse.square %n24, %a, %z : i64, f64, f64 -> !pulse.waveform
+      %w40 = pulse.square %n40, %a, %z : i64, f64, f64 -> !pulse.waveform
+      %c1, %ct1 = pulse.drive %c, %w24, %ct <{duration_cycles = 24 : i64, start_cycles = 0 : i64}>
+          : !pulse.drive_line, !pulse.waveform, !pulse.tone
+          -> !pulse.drive_line, !pulse.tone
+      %u1, %ut1 = pulse.drive %u, %w40, %ut <{duration_cycles = 40 : i64, start_cycles = 24 : i64}>
+          : !pulse.drive_line, !pulse.waveform, !pulse.tone
+          -> !pulse.drive_line, !pulse.tone
+      %c2, %ct2 = pulse.drive %c1, %w24, %ct1 <{duration_cycles = 24 : i64, start_cycles = 72 : i64}>
+          : !pulse.drive_line, !pulse.waveform, !pulse.tone
+          -> !pulse.drive_line, !pulse.tone
+      return %c2, %ct2, %u1, %ut1
+          : !pulse.drive_line, !pulse.tone, !pulse.drive_line, !pulse.tone
+    }
     %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
+    %q1 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit
+    %q2 = pulse.qudit_alloc {qudit = 2 : i64} : !pulse.qudit
     %d0, %t0 = pulse.get_drive_line %q0
+        : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+    %c0, %ct0 = pulse.get_drive_line %q1
+        : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+    %u0, %ut0 = pulse.get_drive_line %q2
         : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
     %d1, %t1 = pulse.call @x90(%d0, %t0) <{duration_cycles = 40 : i64, start_cycles = 8 : i64}>
         : (!pulse.drive_line, !pulse.tone) -> (!pulse.drive_line, !pulse.tone)
+    %e:4 = pulse.call @cx(%c0, %ct0, %u0, %ut0) <{duration_cycles = 64 : i64,
+        op_starts = array<i64: 0, 24, 40>, start_cycles = 48 : i64}>
+        : (!pulse.drive_line, !pulse.tone, !pulse.drive_line, !pulse.tone)
+        -> (!pulse.drive_line, !pulse.tone, !pulse.drive_line, !pulse.tone)
     ```
   }];
   let arguments = !con((ins FlatSymbolRefAttr:$callee,
                             Variadic<AnyType>:$args),
-                       PulseTimingArgs);
+                       PulseTimingArgs,
+                       (ins Pulse_OpStartsProp:$op_starts));
   let results = (outs Variadic<AnyTimedType>:$results);
   let assemblyFormat = [{
-    $callee `(` $args `)` `` custom<Timing>("getOperationName()", $start_cycles, $duration_cycles, $period_cycles) attr-dict `:` functional-type($args, results)
+    $callee `(` $args `)` `` custom<Timing>("getOperationName()", $start_cycles, $duration_cycles, $period_cycles, $op_starts) attr-dict `:` functional-type($args, results)
   }];
   let hasVerifier = 1;
   let extraClassDeclaration = [{

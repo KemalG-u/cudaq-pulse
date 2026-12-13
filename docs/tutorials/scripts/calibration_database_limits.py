@@ -120,8 +120,8 @@ def one_controller(clock_ghz):
 show(load(LATE, one_controller(2.0)))
 
 # Prints:
-#   drive 0 1 16
-#   drive 0 17 40
+#   drive 0 0 16
+#   drive 0 16 40
 
 
 show(load(LATE, one_controller(1.0)))

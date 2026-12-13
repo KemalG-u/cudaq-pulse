@@ -159,6 +159,37 @@ parseTiming(mlir::OpAsmParser &parser, llvm::StringRef opName,
                               });
 }
 
+/// pulse.call: the starts it gives its callee's operations share the
+/// dictionary, where it gives any.
+inline void printTiming(mlir::OpAsmPrinter &p, mlir::Operation *op,
+                        llvm::StringRef, const std::optional<int64_t> &start,
+                        const std::optional<int64_t> &duration,
+                        llvm::ArrayRef<int64_t> periods,
+                        llvm::ArrayRef<int64_t> opStarts) {
+  timing_format::print(p, start, duration, periods,
+                       {"op_starts", opStarts.empty()
+                                         ? mlir::Attribute()
+                                         : mlir::DenseI64ArrayAttr::get(
+                                               op->getContext(), opStarts)});
+}
+
+inline mlir::ParseResult parseTiming(mlir::OpAsmParser &parser,
+                                     llvm::StringRef opName,
+                                     std::optional<int64_t> &start,
+                                     std::optional<int64_t> &duration,
+                                     llvm::SmallVector<int64_t> &periods,
+                                     llvm::SmallVector<int64_t> &opStarts) {
+  return timing_format::parse(
+      parser, opName, start, duration, periods, "op_starts",
+      [&](mlir::Attribute value) {
+        auto starts = llvm::dyn_cast<mlir::DenseI64ArrayAttr>(value);
+        if (starts)
+          opStarts.assign(starts.asArrayRef().begin(),
+                          starts.asArrayRef().end());
+        return bool(starts);
+      });
+}
+
 /// classical.wait: its timeout_ns shares the dictionary.
 inline void printTiming(mlir::OpAsmPrinter &p, mlir::Operation *,
                         llvm::StringRef, const std::optional<int64_t> &start,

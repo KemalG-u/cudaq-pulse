@@ -69,11 +69,13 @@ func.func private @x(%d: !d, %t: !t) -> (!d, !t) attributes {pulse.length_cycles
   return %d1, %t1 : !d, !t
 }
 
-// Both calls of @both run the one copy, and last its length.
+// Both calls of @both run the one copy, and last its length. As soon as
+// possible each @both drives its second line where that line is free, as
+// written in place: from cycle 0, beside @x, its first line after @x.
 // CHECK-LABEL: func.func @main(
 // ASAP: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, start_cycles = 0 : i64}>
-// ASAP: pulse.call @both({{.*}}<{duration_cycles = 40 : i64, start_cycles = 40 : i64}>
-// ASAP: pulse.call @both({{.*}}<{duration_cycles = 40 : i64, start_cycles = 80 : i64}>
+// ASAP: pulse.call @both({{.*}}<{duration_cycles = 80 : i64, op_starts = array<i64: 40, 0, 40>, start_cycles = 0 : i64}>
+// ASAP: pulse.call @both({{.*}}<{duration_cycles = 80 : i64, op_starts = array<i64: 40, 0, 40>, start_cycles = 40 : i64}>
 // ALAP: pulse.call @both({{.*}}<{duration_cycles = 40 : i64, start_cycles = 80 : i64}>
 // RCP: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, start_cycles = 0 : i64}>
 // RCP: pulse.call @both.limit1.2({{.*}}<{duration_cycles = 80 : i64, start_cycles = 40 : i64}>

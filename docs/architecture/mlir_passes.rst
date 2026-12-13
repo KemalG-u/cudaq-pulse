@@ -180,8 +180,9 @@ another controller held last only as long after it as their starts may be
 apart; it is named after those spreads (``.spread`` and the spread of each
 line argument with itself and each later one) and states
 ``pulse.line_spreads``.
-On lines with a delay a call keeps the start it is scheduled at, and once
-its function is scheduled runs a copy of the function it runs, placed,
+On lines with a delay a call kept as one unit (below) keeps the start it is
+scheduled at, and once its function is scheduled runs a copy of the
+function it runs, placed,
 whose drives, readouts and waits on each line start that line's delay
 later, as the pass moves those written in place, and whose tone changes are
 placed by pulse-frame-changes' rule within the copy: each falls in the same
@@ -197,6 +198,27 @@ after the function's own name and any grid and limits part (``@x.delay3.3``,
 argument was fetched with where that is not the one just before it), and
 states ``pulse.line_delays``; the call lasts until the copy's last operation
 ends.
+
+Every call of a function without a loop is first written in place, each
+operation noted with the call and its place in the function, and the
+function is scheduled as those operations written there are (line delays
+included). Each call is then made again where its operations were placed,
+at the start of the first, stating ``op_starts`` (one start per operation
+the function places, in its order) where they are not the function's own.
+A call whose operations moved apart by different periods in a kept loop is
+kept as one unit (the footprint above) and the function scheduled again; a
+call of a function with a wait whose length comes from a value it takes
+that the call does not give as the number the function is timed at is kept
+as one unit from the start. A call of a function with a loop is refused
+(``checkPlaceable``). A call whose tone changes,
+written out, a kept loop moves apart from it by a period of their own is
+written out in the module, so that its changes take the places they have
+written out; a call that only changes tones takes the period its changes
+move by there, and the other calls' are written into their ``op_starts``.
+``pulse-frame-changes`` places tone changes on a copy of the module with
+its calls written out, as in a program without calls, and writes those of
+each call into its ``op_starts``; ``pulse-expand-calls`` and
+``event_tree()`` read the call's starts.
 
 pulse-schedule-asap, pulse-schedule-alap
    Place each operation as early, or as late, as its dependencies allow; a
@@ -253,7 +275,8 @@ pulse-make-callees
 
 pulse-expand-calls
    Writes each placed ``pulse.call`` out at its start, from the function it
-   runs. Then it removes each function a call ran, each copy the schedule
+   runs, each operation at the start the call's ``op_starts`` gives it where
+   the call states them. Then it removes each function a call ran, each copy the schedule
    passes made and the function it was made of, once nothing else in the
    module uses it.
 

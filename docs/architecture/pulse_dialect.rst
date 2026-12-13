@@ -324,7 +324,8 @@ that does not verify on its own, since the verifier of ``pulse.call`` needs
 the callee's body: ``cudaq-pulse-opt`` refuses it, and only ``pulse.load``,
 which adds the functions first, reads it. With ``schedule=`` it then
 schedules the entry, placing
-each call by the callee's own schedule, line by line, and running a copy of
+each call as its callee's operations written in place (stating their starts,
+``op_starts``, where those are not the callee's own), and running a copy of
 a callee where the control system's limits, grids or line delays need one;
 it writes the calls out, as ``pulse-expand-calls`` does, and returns the
 program ``kernel.lower(...)`` returns for a compiled kernel.

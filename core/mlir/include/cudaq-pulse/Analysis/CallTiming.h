@@ -4,10 +4,11 @@
 // The timing of an op of a function a pulse.call runs, a pulse on a
 // coupling line (pulse.drive_baseband) included, for the sources that make,
 // check, place and write out such functions in their first variant
-// (Variant.h): Definitions.cpp, ScheduleCalls.cpp, PulseCallCheck.cpp and
-// PulseExpandCalls.cpp. Timing.h's helpers know that op only in the second
-// variant; these ask it only of an op those helpers find untimed, so an op
-// of a function without coupling lines costs one test more, and only here.
+// (Variant.h): Definitions.cpp, ScheduleCalls.cpp, PulseCallCheck.cpp,
+// PulseExpandCalls.cpp and FrameChanges.cpp. Timing.h's helpers know that
+// op only in the second variant; these ask it only of an op those helpers
+// find untimed, so an op of a function without coupling lines costs one
+// test more, and only here.
 //
 // Include after Timing.h.
 

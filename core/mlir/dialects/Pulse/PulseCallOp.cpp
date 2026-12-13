@@ -68,6 +68,15 @@ LogicalResult CallOp::verify() {
   if (getDurationCycles().has_value() && !getStartCycles().has_value())
     return emitOpError("states duration_cycles without start_cycles; a call "
                        "is placed by its start");
+  if (!getOpStarts().empty()) [[unlikely]] {
+    if (!getStartCycles())
+      return emitOpError("states op_starts but is not placed");
+    for (int64_t at : getOpStarts())
+      if (at < 0 || (getDurationCycles() && at > *getDurationCycles()))
+        return emitOpError("states an op_start of ")
+               << at << " cycles, outside its "
+               << getDurationCycles().value_or(0) << " cycles";
+  }
   return success();
 }
 
@@ -104,8 +113,11 @@ LogicalResult CallOp::verifySymbolUses(SymbolTableCollection &symbols) {
       return type.isF64() || type.isInteger(64);
     });
   };
-  if (getDurationCycles() && *getDurationCycles() < length.getInt() &&
-      !numbers())
+  // A call that gives its callee's operations their starts lasts until
+  // they end, which pulse-verify's call check (PulseCallCheck.cpp) checks
+  // with the operations' lengths.
+  if (getOpStarts().empty() && getDurationCycles() &&
+      *getDurationCycles() < length.getInt() && !numbers())
     return emitOpError("lasts ")
            << *getDurationCycles() << " cycles, but @" << getCallee() << " is "
            << length.getInt() << " cycles long";

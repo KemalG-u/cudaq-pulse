@@ -229,14 +229,16 @@ def load(
     that is not a whole step of the line's grid is its fine delay
     (``program.fine_delays``). With *schedule* the passes apply the delays
     after scheduling, as for ``compile``: a branch on a readout waits for it
-    to end on its delayed line, and a call on a delayed line runs the
-    passes' copy of its function moved by the delays, which ``load`` writes
-    out. Without *schedule* the schedule as written is in scheduled time
-    (``timed``), before the delays: ``load`` writes its calls out, applies
-    the control system's delays to it, places its tone changes again where
-    a compiled program's are placed after the delays, and verifies the
-    result, so a branch that starts before a delayed readout ends is
-    refused. A function whose delays are applied already
+    to end on its delayed line, and a call on a delayed line is placed as
+    its function's operations written in place (its ``op_starts``) or, where
+    the passes place it as one unit, runs their copy of its function moved
+    by the delays, which ``load`` writes out. Without *schedule* the
+    schedule as written is in scheduled time (``timed``), before the
+    delays: ``load`` writes its calls out, applies the control system's
+    delays to it, places its tone changes again where a compiled program's
+    are placed after the delays, and verifies the result, so a branch that
+    starts before a delayed readout ends is refused. A function whose
+    delays are applied already
     (``pulse.schedule_state = #pulse.schedule_state<placed>``, as in a
     compiled program's module on delayed lines), as the entry or as a
     function a call runs, is refused: which delays such a schedule holds is

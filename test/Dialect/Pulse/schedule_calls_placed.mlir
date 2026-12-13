@@ -46,14 +46,16 @@ func.func private @late(%c: !d, %ct: !t, %u: !d, %ut: !t) -> (!d, !t, !d, !t) at
 }
 
 // @late starts beside the first @x, whose line it needs only from its cycle
-// 40, and the second @x starts where @late returns its second line. With
-// one drive at a time, each pulse of a call takes the lane in its turn.
+// 40, and the second @x starts where @late returns its second line. As late
+// as possible @late drives its first line last, where that line's drive
+// ends with the program, as written in place. With one drive at a time,
+// each pulse of a call takes the lane in its turn.
 // CHECK-LABEL: func.func @straight(
 // CHECK-SAME: pulse.schedule_state = #pulse.schedule_state<timed>
 // CHECK: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, start_cycles = 0 : i64}>
 // ASAP: pulse.call @late({{.*}}<{duration_cycles = 64 : i64, start_cycles = 0 : i64}>
 // ASAP: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, start_cycles = 40 : i64}>
-// ALAP: pulse.call @late({{.*}}<{duration_cycles = 64 : i64, start_cycles = 0 : i64}>
+// ALAP: pulse.call @late({{.*}}<{duration_cycles = 80 : i64, op_starts = array<i64: 0, 56>, start_cycles = 0 : i64}>
 // ALAP: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, start_cycles = 40 : i64}>
 // RCP: pulse.call @late({{.*}}<{duration_cycles = 64 : i64, start_cycles = 40 : i64}>
 // RCP: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, start_cycles = 104 : i64}>
@@ -82,11 +84,17 @@ func.func @straight(%qa: !pulse.qudit, %qb: !pulse.qudit) {
 
 // A call in a loop states the loop's period, as a timed operation does. A
 // round is 64 cycles though its two calls last 104: the next round's @late
-// drives its second line while this round's @x drives the first.
+// drives its second line while this round's @x drives the first. As soon
+// as possible, written in place, that drive starts from cycle 40 of the
+// round before, where the second line is free: the first round differs
+// from the others and is placed before the loop, and in the rest @late
+// drives its first line 64 cycles after its second.
 // CHECK-LABEL: func.func @rolled(
+// ASAP: pulse.call @late({{.*}}<{duration_cycles = 64 : i64, start_cycles = 0 : i64}>
+// ASAP: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, start_cycles = 64 : i64}>
 // CHECK: scf.for
-// ASAP: pulse.call @late({{.*}}<{duration_cycles = 64 : i64, period_cycles = array<i64: 64>, start_cycles = 0 : i64}>
-// ASAP: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, period_cycles = array<i64: 64>, start_cycles = 64 : i64}>
+// ASAP: pulse.call @late({{.*}}<{duration_cycles = 88 : i64, op_starts = array<i64: 0, 64>, period_cycles = array<i64: 64>, start_cycles = 40 : i64}>
+// ASAP: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, period_cycles = array<i64: 64>, start_cycles = 128 : i64}>
 // ALAP: pulse.call @late({{.*}}<{duration_cycles = 64 : i64, period_cycles = array<i64: 64>, start_cycles = 0 : i64}>
 // ALAP: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, period_cycles = array<i64: 64>, start_cycles = 64 : i64}>
 // RCP: pulse.call @late({{.*}}<{duration_cycles = 64 : i64, period_cycles = array<i64: 104>, start_cycles = 0 : i64}>

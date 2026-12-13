@@ -10,7 +10,9 @@
 // that plays with it. Qudit 0's line plays 7 cycles late. @t drives qudit
 // 1's line with qudit 0's tone, changes the tone and drives qudit 0's line
 // with it: the change is made where the first drive ends on qudit 1's line
-// (36), not 7 cycles after the definition places it.
+// (36), not 7 cycles after the definition places it. The call is placed as
+// its operations written in place are, so its drive on qudit 0's line starts
+// at 36 too, as in @in_place.
 
 !d = !pulse.drive_line
 !t = !pulse.tone
@@ -34,7 +36,7 @@ module attributes {pulse.control_system = #pulse.control_system<clock_period_fs 
   // CHECK-LABEL: func.func @kept(
   // CHECK: pulse.drive {{.*}}start_cycles = 0 : i64
   // CHECK: pulse.shift_phase {{.*}}start_cycles = 36 : i64
-  // CHECK: pulse.drive {{.*}}start_cycles = 43 : i64
+  // CHECK: pulse.drive {{.*}}start_cycles = 36 : i64
   func.func @kept() {
     %qa = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
     %qb = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit

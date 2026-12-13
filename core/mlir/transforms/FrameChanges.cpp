@@ -81,6 +81,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
 
@@ -92,6 +93,8 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/PulseCallOp.h.inc"
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
 #define GET_TYPEDEF_CLASSES
@@ -104,6 +107,9 @@
 #include "cudaq-pulse/Analysis/Execution.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
+#if PULSE_COUPLED == 0
+#include "cudaq-pulse/Analysis/CallTiming.h"
+#endif
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 #include "cudaq-pulse/Transforms/Passes.h"
 
@@ -3805,6 +3811,203 @@ struct PulseFrameChangesPass
       markAllAnalysesPreserved();
   }
 
+  /// A module with calls, placed as its calls written out are: on a copy of
+  /// the module with every call written out, each tone change is placed
+  /// as in a program without calls, the changes of the functions that call
+  /// are written back in their order, and each change of a function a call
+  /// runs is written on the call as the start it gives that operation
+  /// (op_starts), where it is not the function's own; a call starts no
+  /// later than a change of it. A call that only changes tones takes the
+  /// period its changes move by there. A call whose changes a loop of the
+  /// written-out form places apart from its other operations (by another
+  /// period) is written out in the module, which is then placed again.
+  /// False, with the module as it was, where a call cannot be written out
+  /// or a change written out does not map back to one change of the module
+  /// (a call of a call); its changes are then placed around stand-ins.
+  bool placeWrittenOut(mlir::ModuleOp module) {
+    mlir::MLIRContext *context = module.getContext();
+    auto i64 = mlir::IntegerType::get(context, 64);
+    llvm::SmallVector<pulse::CallOp> calls;
+    module.walk([&](pulse::CallOp call) { calls.push_back(call); });
+    // The calls stood in for on the copy, by number.
+    llvm::DenseSet<int64_t> whole;
+    mlir::OwningOpRef<mlir::ModuleOp> written;
+    llvm::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>> mine;
+    // Each call's changes: by call, (place among its function's placed
+    // operations, start).
+    llvm::DenseMap<int64_t, llvm::SmallVector<std::pair<int64_t, int64_t>>>
+        changesOf;
+    // The period the written-out form moves the changes of a call by, for a
+    // call that only changes tones: it is given that period, its changes
+    // being all it places.
+    llvm::DenseMap<int64_t, llvm::SmallVector<int64_t>> periodOf;
+    auto changesAlone = [](pulse::CallOp call) {
+      auto callee =
+          mlir::dyn_cast_or_null<mlir::func::FuncOp>(call.getCalledFunction());
+      if (!callee || callee.getBody().empty())
+        return false;
+      for (mlir::Operation &op : callee.getBody().front().without_terminator())
+        if (op.getNumRegions() > 0 ||
+            (pulse::calls::startCycles(&op) && !isFrameChange(&op)))
+          return false;
+      return true;
+    };
+    // Once more, with more calls stood in for, while a change of another
+    // call is placed apart from it: at most once per call.
+    for (bool apart = true; apart;) {
+      apart = false;
+      mine.clear();
+      changesOf.clear();
+      periodOf.clear();
+      for (auto [number, call] : llvm::enumerate(calls)) {
+        call->setAttr(
+            "pulse.call_ordinal",
+            mlir::IntegerAttr::get(i64, static_cast<int64_t>(number)));
+        if (whole.contains(static_cast<int64_t>(number))) [[unlikely]]
+          call->setAttr("pulse.call_whole", mlir::UnitAttr::get(context));
+      }
+      written = module.clone();
+      for (pulse::CallOp call : calls) {
+        call->removeAttr("pulse.call_ordinal");
+        if (!whole.empty()) [[unlikely]]
+          call->removeAttr("pulse.call_whole");
+      }
+      {
+        mlir::ScopedDiagnosticHandler quiet(
+            context, [](mlir::Diagnostic &) { return mlir::success(); });
+        if (mlir::failed(pulse::expandCalls(*written, false)))
+          return false;
+        if (!whole.empty()) [[unlikely]] {
+          mlir::FailureOr<bool> stood = pulse::standInForCalls(*written);
+          if (mlir::failed(stood) || !*stood)
+            return false;
+        }
+      }
+      placeAndMark<true>(*written, readoutLatency);
+      // Everything is read before anything is written: the callers' own
+      // changes, in their order, each with the change placed for it.
+      for (auto copy : written->getOps<mlir::func::FuncOp>()) {
+        auto function =
+            module.lookupSymbol<mlir::func::FuncOp>(copy.getSymName());
+        if (!function)
+          continue;
+        llvm::SmallVector<mlir::Operation *> placed, own;
+        copy.walk([&](mlir::Operation *op) {
+          if (isFrameChange(op) && !op->hasAttr("pulse.call_part"))
+            placed.push_back(op);
+        });
+        function.walk([&](mlir::Operation *op) {
+          if (isFrameChange(op))
+            own.push_back(op);
+        });
+        if (placed.size() != own.size())
+          return false;
+        for (auto [from, to] : llvm::zip(placed, own))
+          mine.push_back({from, to});
+      }
+      written->walk([&](mlir::Operation *op) {
+        auto part =
+            op->getAttrOfType<mlir::DenseI64ArrayAttr>("pulse.call_part");
+        if (!part || !isFrameChange(op) || part.size() != 2)
+          return;
+        std::optional<int64_t> start = pulse::startCycles(op);
+        llvm::ArrayRef<int64_t> period = pulse::periodCycles(op);
+        pulse::CallOp call = calls[part[0]];
+        bool fits = start && period == call.getPeriodCycles();
+        if (start && changesAlone(call)) {
+          // Every change of such a call moves by one period.
+          auto [given, first] =
+              periodOf.try_emplace(part[0], llvm::SmallVector<int64_t>(period));
+          fits = first || llvm::ArrayRef<int64_t>(given->second) == period;
+        }
+        if (!fits) {
+          apart |= whole.insert(part[0]).second;
+          return;
+        }
+        changesOf[part[0]].push_back({part[1], *start});
+      });
+    }
+    // A call whose changes the written-out form places apart from it is
+    // written out, so that they are placed where they are there; the
+    // module is then placed again.
+    if (!whole.empty()) [[unlikely]] {
+      llvm::SmallVector<mlir::Operation *> out;
+      for (int64_t number : whole)
+        out.push_back(calls[number]);
+      if (pulse::expandCallOps(out))
+        return placeWrittenOut(module);
+    }
+    for (int64_t number : whole)
+      changesOf.erase(number);
+    struct Again {
+      int64_t number;
+      pulse::CallOp call;
+      int64_t start, end;
+      llvm::SmallVector<int64_t> starts;
+    };
+    llvm::SmallVector<Again> again;
+    for (auto &[number, changes] : changesOf) {
+      pulse::CallOp call = calls[number];
+      auto callee =
+          mlir::dyn_cast_or_null<mlir::func::FuncOp>(call.getCalledFunction());
+      if (!callee || !call.getStartCycles())
+        return false;
+      mlir::Block &body = callee.getBody().front();
+      if (llvm::any_of(
+              body, [](mlir::Operation &op) { return op.getNumRegions() > 0; }))
+        return false;
+      llvm::SmallVector<mlir::Operation *> ops;
+      llvm::SmallVector<int64_t> starts;
+      for (mlir::Operation &op : body.without_terminator())
+        if (std::optional<int64_t> at = pulse::calls::startCycles(&op)) {
+          ops.push_back(&op);
+          starts.push_back(*at);
+        }
+      if (!call.getOpStarts().empty()) {
+        if (call.getOpStarts().size() != starts.size())
+          return false;
+        starts.assign(call.getOpStarts().begin(), call.getOpStarts().end());
+      }
+      int64_t start = *call.getStartCycles();
+      for (auto [place, at] : changes) {
+        if (place < 0 || place >= static_cast<int64_t>(starts.size()))
+          return false;
+        starts[place] = at - start;
+      }
+      // A change before the call's first operation starts the call there.
+      int64_t earliest = *llvm::min_element(starts);
+      if (earliest < 0) {
+        start += earliest;
+        for (int64_t &at : starts)
+          at -= earliest;
+      }
+      // A call that only changes tones lasts as its changes placed do.
+      bool alone = periodOf.contains(number);
+      int64_t end = alone ? 0
+                          : call.getDurationCycles().value_or(0) -
+                                std::min<int64_t>(earliest, 0);
+      for (auto [op, at] : llvm::zip(ops, starts))
+        end = std::max(end, at + pulse::calls::durationCycles(op).value_or(0));
+      bool own = alone || earliest >= 0;
+      for (auto [op, at] : llvm::zip(ops, starts))
+        own = own && pulse::calls::startCycles(op) == at;
+      if (own)
+        starts.clear();
+      again.push_back({number, call, start, end, std::move(starts)});
+    }
+    for (auto [from, to] : mine)
+      pulse::setTiming(to, pulse::startCycles(from),
+                       pulse::durationCycles(from), pulse::periodCycles(from));
+    for (Again &made : again) {
+      if (auto given = periodOf.find(made.number); given != periodOf.end())
+        made.call.setPeriodCycles(given->second);
+      made.call.setStartCycles(made.start);
+      made.call.setDurationCycles(made.end);
+      made.call.setOpStarts(made.starts);
+    }
+    return true;
+  }
+
   /// A module with calls. The frame changes of a function a call runs have
   /// the places its own schedule gave them. Those of the functions that
   /// call are placed on a copy in which each placed call is stood in for by
@@ -3816,6 +4019,8 @@ struct PulseFrameChangesPass
   /// in for; a failure, with an error, where that call returns a
   /// measurement.
   mlir::FailureOr<bool> placeAroundCalls(mlir::ModuleOp module) {
+    if (placeWrittenOut(module))
+      return true;
     mlir::OwningOpRef<mlir::ModuleOp> standing = module.clone();
     mlir::FailureOr<bool> stood = pulse::standInForCalls(*standing);
     if (mlir::failed(stood) || !*stood)

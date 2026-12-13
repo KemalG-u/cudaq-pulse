@@ -267,34 +267,62 @@ def calibrated(system):
     return pulse.QuantumSystem.from_dict(data)
 
 
+# SHOT with each call of the definition written in its place, unscheduled:
+# what a call is placed as.
+_DRIVES = " : !pulse.drive_line, !pulse.waveform, !pulse.tone -> {T}\n"
+_STEP_OPS = (
+    "    %d{k}a, %t{k}a = pulse.drive {d}, %w, {t}"
+    + _DRIVES
+    + "    %d{k}b, %t{k}b = pulse.drive %d{k}a, %x, %t{k}a"
+    + _DRIVES
+    + "    %e{k}a, %u{k}a = pulse.drive {e}, %x, {u}"
+    + _DRIVES
+    + "    %s{k}:2 = pulse.sync %d{k}b, %e{k}a : !pulse.drive_line, !pulse.drive_line"
+    " -> !pulse.drive_line, !pulse.drive_line\n"
+    "    %e{k}b, %u{k}b = pulse.drive %s{k}#1, %x, %u{k}a" + _DRIVES
+)
+SHOT_IN_PLACE = (
+    'module attributes {pulse.param_names = ["q0.step_length", "q0.step_amplitude"]} {\n'
+    "  func.func @shot(%n: i64, %amp: f64, %a: !pulse.qudit, %b: !pulse.qudit) {\n"
+    "    %zero = arith.constant 0.0 : f64\n"
+    "    %c16 = arith.constant 16 : i64\n"
+    f"    %d, %t = pulse.get_drive_line %a : (!pulse.qudit) -> ({T})\n"
+    f"    %e, %u = pulse.get_drive_line %b : (!pulse.qudit) -> ({T})\n"
+    "    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform\n"
+    "    %x = pulse.square %c16, %amp, %zero : i64, f64, f64 -> !pulse.waveform\n"
+    + _STEP_OPS.format(d="%d", t="%t", e="%e", u="%u", k="1", T=T)
+    + _STEP_OPS.format(d="%s1#0", t="%t1b", e="%e1b", u="%u1b", k="2", T=T)
+    + "    return\n  }\n}\n"
+)
+
+
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_definition_whose_length_is_a_value_is_timed_for_each_number(calibrated, policy):
     """A gate definition stays timed at the number it is written with (40):
     for another number, what follows its pulse on its line, and the line
-    synced with it after it, moves by the difference."""
+    synced with it after it, moves by the difference. Each call is placed as
+    the definition written in its place is, for every number."""
     qudits = calibrated.qudits[:2]
 
-    def loaded(n: int, amplitude: float = 0.2) -> pulse.ScheduledKernel:
+    def loaded(n: int, amplitude: float = 0.2, text: str = SHOT) -> pulse.ScheduledKernel:
         return pulse.load(
-            SHOT,
+            text,
             entry="shot",
             qudits=qudits,
             schedule=policy,
             values={"q0.step_length": n, "q0.step_amplitude": amplitude},
         )
 
-    def written(n: int, at: int) -> list[tuple[str, int, int]]:
-        return [
-            ("drive", at, n),
-            ("drive", at + n, 16),
-            ("drive", at, 16),
-            ("drive", at + n + 16, 16),
-        ]
-
     for n in (8, 40, 64):
         program = loaded(n)
-        one = n + 32
-        assert sorted(starts(program)) == sorted(written(n, 0) + written(n, one)), n
+        events = sorted(program.schedule, key=lambda e: (e.line, e.start_cycles))
+        for pulse_, after in zip(events, events[1:], strict=False):
+            if pulse_.duration_cycles == n != 16:
+                assert after.line == pulse_.line, n
+                assert after.start_cycles == pulse_.start_cycles + n, n
+        got = sorted(starts(program))
+        written = sorted(starts(loaded(n, text=SHOT_IN_PLACE)))
+        assert got == written, (n, got, written)
     program = loaded(40)
     for n in (8, 64, 40, 1000):
         assert_same(program.rebind({"q0.step_length": n}), loaded(n))
@@ -302,6 +330,47 @@ def test_a_definition_whose_length_is_a_value_is_timed_for_each_number(calibrate
     # An i64 takes an int, as load takes it.
     with pytest.raises(pulse.CompilationError, match="is an i64, and values= gives it a float"):
         program.rebind({"q0.step_length": 64.0})
+
+
+# STEP as the copy load makes of it for 8 holds it: the number in, so the
+# argument that set the length is read by nothing, and re-timed.
+STEP_8 = (
+    STEP.replace(
+        "%w = pulse.square %n, %amp, %zero",
+        "%c8 = arith.constant 8 : i64\n    %w = pulse.square %c8, %amp, %zero",
+    )
+    .replace(
+        "duration_cycles = 40 : i64, start_cycles = 0 : i64}>",
+        "duration_cycles = 8 : i64, start_cycles = 0 : i64}>",
+        1,
+    )
+    .replace("start_cycles = 40 : i64", "start_cycles = 8 : i64")
+    .replace("start_cycles = 56 : i64", "start_cycles = 24 : i64")
+)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_calls_that_pass_a_number_their_function_does_not_read_are_placed_in_place(policy):
+    """Two calls of a function that takes a number it does not read (a copy
+    with the number in), both passing the same value: the second is placed
+    as written in place as the first is, though the first reads that value
+    before it."""
+    from cudaq_pulse._native import _cudaq_pulse_native as native
+
+    limits = {"max_drives": 4, "max_readouts": 1} if "rcp" in policy else {}
+
+    def events(text: str) -> list[tuple[str, int, int]]:
+        module = native.MLIRPipeline().parse_to_module(text)
+        module.schedule(policy, **limits)
+        module.run_passes(["pulse-verify", "pulse-expand-calls"])
+        return sorted((kind, start, cycles) for kind, _, _, start, cycles in module.events())
+
+    called = native.resolve_definitions(SHOT.encode(), {"step": STEP_8}).decode()
+    in_place = SHOT_IN_PLACE.replace(
+        "%w = pulse.square %n, %amp, %zero",
+        "%c8 = arith.constant 8 : i64\n    %w = pulse.square %c8, %amp, %zero",
+    )
+    assert events(called) == events(in_place)
 
 
 def _two_calls(text_gate: str) -> str:

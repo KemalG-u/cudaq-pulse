@@ -106,6 +106,12 @@ PyObject *coupledEventTree(const std::shared_ptr<mlir::MLIRContext> &context,
                            mlir::ModuleOp module, int64_t limit,
                            CoupledFailure &failure);
 
+/// PulseModule::callEventTree() of such a module, which holds calls: a new
+/// reference, or null with `failure` set, as coupledEventTree.
+PyObject *
+coupledCallEventTree(const std::shared_ptr<mlir::MLIRContext> &context,
+                     mlir::ModuleOp module, CoupledFailure &failure);
+
 /// PulseModule::controller_program() of such a module for the check of its
 /// controller's limits (PulseModule::coupled_controller_program), its walk
 /// knowing coupling lines, with `segments` and `rolled` as there; `runTime`

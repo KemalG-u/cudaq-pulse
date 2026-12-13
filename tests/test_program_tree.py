@@ -978,9 +978,11 @@ def test_a_module_with_calls_read_flat_is_its_event_tree(policy):
         assert as_event_tree(tree) == module.event_tree(-1)
         lines, nodes, definitions = tree
         text = module.print()
-        # A node per operation of the module's text, however often it runs.
+        # A node per operation of the module's text, however often it runs:
+        # a call that states op_starts has nodes of its own besides its
+        # function's (under the function's name and "#"), not counted here.
         kinds = ("drive", "readout", "wait", "sync", "shift_phase", "set_phase")
-        everything = [nodes, *definitions.values()]
+        everything = [nodes, *(d for name, d in definitions.items() if "#" not in name)]
         for kind in kinds:
             held = sum(count(part, (kind,)) for part in everything)
             assert held == text.count(f"= pulse.{kind} ")

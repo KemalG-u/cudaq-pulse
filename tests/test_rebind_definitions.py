@@ -480,16 +480,19 @@ def record(program):
     return kept if kept is not None else generic._loaded_from
 
 
-def swapped_by(schedules: list[int], program, definitions: dict[str, str], placed: int = 0):
+def swapped_by(
+    schedules: list[int], program, definitions: dict[str, str], placed: int = 0, read: int = 1
+):
     """``program.rebind_definitions(definitions)``, which schedules *placed*
-    times, or once where the context of the program's read of its module was
-    retired, so that the swap read it again."""
+    times, or *read* times where the context of the program's read of its
+    module was retired, so that the swap read it again (a program a limits
+    policy placed is scheduled by both policies again)."""
     state = getattr(record(program), "state", None)
     held = None if state is None else state.held
     before = schedules[0]
     swapped = program.rebind_definitions(definitions)
     read_again = held is not None and record(program).state.held is not held
-    assert schedules[0] - before == (1 if read_again else placed)
+    assert schedules[0] - before == (max(placed, read) if read_again else placed)
     return swapped
 
 
@@ -667,9 +670,9 @@ def test_a_program_placed_by_the_limits_policy_swaps_without_scheduling(
         for shape in (0.1, 0.2, 0.3)
     }
     # The first swap reads the module and schedules by both policies.
-    swapped_by(schedules, program, {"x": gate("x", 40, 0.1)}, placed=2)
+    swapped_by(schedules, program, {"x": gate("x", 40, 0.1)}, placed=2, read=2)
     for shape in (0.2, 0.3):
-        swapped = swapped_by(schedules, program, {"x": gate("x", 40, shape)})
+        swapped = swapped_by(schedules, program, {"x": gate("x", 40, shape)}, read=2)
         assert_same(swapped, fresh[shape])
         assert swapped.options.schedule == fresh[shape].options.schedule
         # Its rebinds and swaps load as the program was loaded: by the
@@ -752,9 +755,9 @@ def _cz(shape: float = 0.0, cycles: int = 24) -> str:
 @pytest.mark.parametrize("policy", ["asap", "rcp"])
 def test_a_reshaped_flux_cz_equals_a_fresh_load(machine, policy, schedules):
     # The CZ's coupler pulse and a phase correction change, then its length.
-    # Without delays a swap of the same timing schedules nothing; where a
-    # line the CZ plays on has a delay, the call runs the passes' copy of the
-    # CZ moved by the delays, and each swap schedules again.
+    # A swap of the same timing schedules nothing, the call placed as its
+    # operations written in place, except on the machine whose drive lines
+    # have delays too, where each swap schedules again.
     from tests import test_load_coupling_definitions as flux
 
     control = flux.control_system(**flux.MACHINES[machine])
@@ -780,7 +783,7 @@ def test_a_reshaped_flux_cz_equals_a_fresh_load(machine, policy, schedules):
     fresh = {shape: load_with(_cz(shape)) for shape in (0.5, 0.75)}
     longer = load_with(_cz(0.5, 32))
     program = load_with(_cz())
-    delayed = machine != "undelayed"
+    delayed = machine == "all_delayed"
     swapped_by(schedules, program, {"cz": _cz(0.25)}, placed=1)
     for shape in (0.5, 0.75):
         swapped = swapped_by(schedules, program, {"cz": _cz(shape)}, placed=int(delayed))

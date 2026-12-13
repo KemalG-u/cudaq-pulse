@@ -447,6 +447,20 @@ def machines(count: int, seed: int = 2) -> list[Machine]:
     return made
 
 
+def in_a_loop(printed: str) -> bool:
+    """Whether the kernel of the scheduled module *printed* keeps a call in
+    a loop: where only such a call may be placed as one unit."""
+    depth = 0
+    for line in printed[printed.index("func.func @kernel(") :].splitlines():
+        if "scf.for" in line:
+            depth += 1
+        elif line.lstrip().startswith("}") and depth:
+            depth -= 1
+        elif depth and "pulse.call @" in line:
+            return True
+    return False
+
+
 _TIMED = "pulse.schedule_state = #pulse.schedule_state<timed>"
 _DRIVE = f"{D}, {W}, {T} -> {D}, {T}"
 

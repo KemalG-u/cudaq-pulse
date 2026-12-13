@@ -12,9 +12,10 @@ gates' own schedules are written for a line that starts operations on every
 cycle, so they fit some lines and not others. The program is scheduled with
 its gates as calls and with their operations in place, under each policy,
 and the drives, readouts and waits of the two (by line, at every round of
-every loop) and the places of their tone changes are compared, where every
-gate's own timing is forced (``Program.rigid``). In every program each
-operation starts on its line's grid.
+every loop) and the places of their tone changes are compared: they are
+the same, but where a call in a loop is placed as one unit because its
+operations written in place move by different periods. In every program
+each operation starts on its line's grid.
 """
 
 from __future__ import annotations
@@ -34,19 +35,17 @@ from cudaq_pulse._loops import schedule_of
 from cudaq_pulse._native import _cudaq_pulse_native as native
 from cudaq_pulse.compiler import ScheduledEvent
 
-from tests._calls_kept_programs import Machine, Program, generate, machines
+from tests._calls_kept_programs import Machine, Program, generate, in_a_loop, machines
 
 PROGRAMS = generate(150)
 MACHINES = machines(len(PROGRAMS))
 POLICIES = ("asap", "alap", "rcp", "alap_rcp")
 LIMITS = {"max_drives": 2, "max_readouts": 1}
 
-# As in test_calls_kept: a phase change of a tone that follows a loop kept
-# rolled, on a tone whose line the loop does not drive, is placed too early
-# in the written-out form. These programs' drives, readouts and waits are compared,
-# and their tone changes must differ: when the written-out form is placed
-# right, this list goes.
-ROLLED_TONE_CHANGE = {25, 53}
+# The most programs, of the 150, with a call placed as one unit under each
+# policy: each has a call in a loop whose operations, written in place,
+# move by different periods.
+KEPT_WHOLE = {"asap": 1, "rcp": 1, "alap": 11, "alap_rcp": 8}
 
 _BUILD_DRIVER = Path(cudaq_pulse.__file__).parent.parent.parent / "bin" / "cudaq-pulse-opt"
 
@@ -78,7 +77,7 @@ def tone_changes(text: str) -> list[int]:
         elif loop := re.search(r"scf\.for \S+ = (%\S+) to (%\S+) step (%\S+) ", line):
             low, high, step = (constants[name] for name in loop.groups())
             trips.append(max(0, -(-(high - low) // step)))
-        elif line.strip() == "}" and trips:
+        elif line.lstrip().startswith("}") and trips:
             trips.pop()
         elif "= pulse.shift_phase " in line:
             start = re.search(r"start_cycles = (-?\d+)", line)
@@ -230,18 +229,6 @@ def test_a_tone_change_outside_its_gap_is_told_apart():
     assert tone_gaps(kernel(30)) != same  # every round at 30: from the second on, too early
 
 
-def one_grid_per_gate(program: Program, machine: Machine) -> bool:
-    """Whether the lines of each gate of *program* on two qudits share one
-    grid on *machine*: then no sync of a gate leaves room for one of its
-    operations to move apart from the others."""
-    return all(
-        len({machine.grid(q) for q in on}) == 1
-        for _, steps in program.runs
-        for key, on, _ in steps
-        if len(on) > 1
-    )
-
-
 def by_line(events: list) -> dict:
     """The operations of each line, in their order: kind and cycles."""
     lines: dict = {}
@@ -275,36 +262,23 @@ def compare(index: int, policy: str, machine: Machine | None = None) -> str:
             qudit,
             start,
         )
-    if not program.rigid:
-        return "not rigid"
     in_place_module = scheduled(program.text("in_place", machine), policy)
     in_place, changes_in_place = seen(in_place_module)
     # Each line plays the same operations in the same order.
     assert by_line(events) == by_line(in_place), (index, policy)
-    exact = policy == "asap" or one_grid_per_gate(program, machine)
-    if not exact:
-        return "same order" if events != in_place else "equal"
-    assert events == in_place, (index, policy)
-    assert len(changes) == len(changes_in_place), (index, policy)
-    if index in ROLLED_TONE_CHANGE:
+    if events == in_place and changes == changes_in_place:
         return "equal"
-    # Each tone change is in the same gap of its tone as written in place:
-    # after the same pulses of the tone, before the same next one. Where a
-    # call starts later than its tone and its line are free (a coarse grid,
-    # a line delay, a lane gap of controllers whose starts are not known
-    # exactly), a change it makes before its first pulse on the tone, or one
-    # written beside it, may be made at another time in that gap; it takes
-    # effect at the pulse that plays with it.
-    assert tone_gaps(written.print()) == tone_gaps(in_place_module.print()), (index, policy)
-    if policy != "asap" or machine.delays or machine.uncertainty:
-        return "equal"
-    # A change of a tone after a call waits for the call's lines to meet on
-    # their common grid; written in place it is placed where the tone's
-    # last pulse ended. Both are in the same gap of the tone.
-    step = math.lcm(*machine.grids)
-    for one, other in zip(changes, changes_in_place, strict=True):
-        assert 0 <= one - other < step, (index, policy, changes, changes_in_place)
-    return "equal"
+    if events == in_place:
+        # Each tone change is in the same gap of its tone as written in place:
+        # after the same pulses of the tone, before the same next one; it
+        # takes effect at the pulse that plays with it.
+        assert tone_gaps(written.print()) == tone_gaps(in_place_module.print()), (index, policy)
+    # A call in a loop whose operations, written in place, move by
+    # different periods is placed as one unit with its function's own
+    # timing: only those differ (a call of a function with a loop is
+    # refused).
+    assert in_a_loop(printed), (index, policy)
+    return "kept whole"
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -314,15 +288,17 @@ def test_a_program_on_several_controllers_schedules_as_its_gates_written_out(pol
         compare(index, policy)
 
 
-def test_the_comparisons_cover_what_they_are_for():
-    """Exact comparisons under every policy, and programs whose calls keep a
-    gate's own schedule where its operations written in place move apart."""
-    outcomes = {
-        (policy, compare(index, policy)) for index in range(0, 150, 2) for policy in POLICIES
-    }
-    for policy in POLICIES:
-        assert (policy, "equal") in outcomes
-    assert ("alap", "same order") in outcomes
+@pytest.mark.parametrize("policy", POLICIES)
+def test_few_calls_are_placed_as_one_unit(policy):
+    """Nearly every program schedules exactly as its gates written out; the
+    calls placed as one unit, where a loop moves their operations apart,
+    are in a few programs, and some there are."""
+    outcomes = {"equal": 0, "kept whole": 0}
+    for index in range(len(PROGRAMS)):
+        outcomes[compare(index, policy)] += 1
+    assert outcomes["kept whole"] <= KEPT_WHOLE[policy], outcomes
+    if policy.startswith("alap"):
+        assert outcomes["kept whole"] > 0, outcomes
 
 
 def uncertain(index: int) -> Machine:
@@ -339,18 +315,18 @@ def test_under_limits_a_call_keeps_each_controllers_lane_gap(policy):
     """On controllers whose starts are not known exactly, a drive or readout
     of a call takes a lane another controller held last only as long after
     as the two starts may be apart, as one written in place does: the
-    programs schedule as their gates written out, exactly where each gate's
-    lines share a grid. The gaps move calls in many of them."""
+    programs schedule as their gates written out. The gaps move calls in
+    many of them."""
+    outcomes = {"equal": 0, "kept whole": 0}
     moved = 0
     for index in range(len(PROGRAMS)):
-        outcome = compare(index, policy, uncertain(index))
-        if PROGRAMS[index].rigid and one_grid_per_gate(PROGRAMS[index], MACHINES[index]):
-            assert outcome == "equal", (index, policy)
+        outcomes[compare(index, policy, uncertain(index))] += 1
         text = PROGRAMS[index].text("kept", uncertain(index))
         known = PROGRAMS[index].text("kept", MACHINES[index])
         moved += seen(written_out(scheduled(text, policy))) != seen(
             written_out(scheduled(known, policy))
         )
+    assert outcomes["kept whole"] <= KEPT_WHOLE[policy] + 1, outcomes
     assert moved > 40, moved
 
 
@@ -471,32 +447,41 @@ def delayed(index: int) -> Machine:
     )
 
 
+def writes_changes_beside_calls(program: Program) -> bool:
+    """Whether *program* changes a tone outside its gates (rz)."""
+    return any(key == "rz" for _, steps in program.runs for key, _, _ in steps)
+
+
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_call_on_lines_with_a_delay_runs_its_function_moved_by_them(policy):
-    """On lines with a delay each call runs a copy of its function whose
-    operations on each line start that line's delay later, as those written
-    in place do: the programs schedule as their gates written out, exactly
-    under the policies and gates the comparison says, and one copy serves
-    every call with the same delays."""
-    outcomes = {"equal": 0, "same order": 0, "not rigid": 0}
-    copies = shared = 0
+    """On lines with a delay a call's operations start each line's delay
+    later, as those written in place do: the programs schedule as their
+    gates written out. A call placed as one unit runs a copy of its
+    function moved by the delays, named after them; no other call does."""
+    outcomes = {"equal": 0, "kept whole": 0}
+    copies = 0
     for index in range(len(PROGRAMS)):
         outcomes[compare(index, policy, delayed(index))] += 1
         program = PROGRAMS[index]
         if program.rigid:
             # Where the program schedules as its gates written out on
             # undelayed lines, it does on delayed lines too: its drives,
-            # readouts and waits, and each tone change in the same gap of
-            # its tone.
+            # readouts and waits, and the changes of its tones that its
+            # calls make; a change written beside the calls (rz), compared
+            # with the rest above (compare), in the same gap of its tone.
             plain = [
                 seen(written_out(scheduled(program.text("kept", MACHINES[index]), policy))),
                 seen(scheduled(program.text("in_place", MACHINES[index]), policy)),
             ]
-            if plain[0] == plain[1] and index not in ROLLED_TONE_CHANGE:
+            if plain[0] == plain[1]:
                 kept = written_out(scheduled(program.text("kept", delayed(index)), policy))
                 in_place = scheduled(program.text("in_place", delayed(index)), policy)
-                assert sorted(kept.events()) == sorted(in_place.events()), (index, policy)
-                assert tone_gaps(kept.print()) == tone_gaps(in_place.print()), (index, policy)
+                kept_seen, in_place_seen = seen(kept), seen(in_place)
+                assert kept_seen[0] == in_place_seen[0], (index, policy)
+                if writes_changes_beside_calls(program):
+                    assert tone_gaps(kept.print()) == tone_gaps(in_place.print()), (index, policy)
+                else:
+                    assert kept_seen[1] == in_place_seen[1], (index, policy)
         made = scheduled(PROGRAMS[index].text("kept", delayed(index)), policy)
         printed = made.print()
         for name, (_, stated) in made.scheduled_definitions().items():
@@ -505,10 +490,53 @@ def test_a_call_on_lines_with_a_delay_runs_its_function_moved_by_them(policy):
             copies += 1
             assert name.endswith(".delay" + ".".join(map(str, stated["line_delays"])))
             assert any(stated["line_delays"])
-            shared += printed.count(f"pulse.call @{name}(") > 1
-    assert outcomes["equal"] > {"asap": 65, "rcp": 60}.get(policy, 50), outcomes
-    assert copies > 400, copies
-    assert shared > 60, shared
+            assert in_a_loop(printed), (index, name)
+    assert outcomes["kept whole"] <= KEPT_WHOLE[policy], outcomes
+    if policy.startswith("alap"):
+        assert copies > 0, copies
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("delays", ((3, 0, 0, 0), (0, 5, 0, 0)))
+def test_a_change_written_beside_calls_in_a_loop_is_made_as_in_place(policy, delays):
+    """Tone changes written between calls in a loop (rz), on two
+    controllers whose lines have different delays: each is made where the
+    same change written in place is, round by round."""
+    machine = Machine((1, 1), (0, 1, 0, 1), delays=delays)
+    steps = [("x", (0,), 0), ("rz", (0,), 1), ("cx", (0, 1), 0), ("rz", (1,), 2), ("y", (1,), 0)]
+    program = Program(2, [(5, steps)])
+    kept = scheduled(program.text("kept", machine), policy)
+    assert "scf.for" in kept.print()
+    assert seen(written_out(kept)) == seen(scheduled(program.text("in_place", machine), policy))
+
+
+# The loops of the constant-time scale cases of test_perf_guard: their
+# rounds move the lines on one grid by other steps than those on the
+# others, and the schedule passes skip the rounds after the first that
+# repeat, under the policies listed with each.
+_SKIPPED_LOOPS = (
+    ([("y", (1,), 0), ("cx", (0, 2), 0), ("y", (2,), 0)], ("asap", "alap", "alap_rcp")),
+    ([("y", (1,), 0), ("cx", (0, 1), 0), ("y", (0,), 0)], POLICIES),
+)
+
+
+@pytest.mark.parametrize("rounds", (7, 60))
+@pytest.mark.parametrize("delays", ((), (1, 2, 3, 0)), ids=("undelayed", "delayed"))
+def test_a_kept_loop_whose_rounds_are_skipped_places_its_calls_as_in_place(rounds, delays):
+    """On three controllers whose lines start operations every 4, 3 and 5
+    cycles, undelayed and on lines of other delays, the loops whose repeated
+    rounds the schedule skips place each call as its gate written in place,
+    round by round: each call's lines move by one period a round, so none is
+    kept whole. Each call runs its copy for the grids, made from cycle 0 as
+    early as its lines allow, which already starts its operations where
+    they start written in place."""
+    machine = Machine((4, 3, 5), (0, 1, 2, 0), delays=delays)
+    for steps, policies in _SKIPPED_LOOPS:
+        program = Program(3, [(rounds, steps)])
+        for policy in policies:
+            kept = scheduled(program.text("kept", machine), policy)
+            in_place = scheduled(program.text("in_place", machine), policy)
+            assert seen(written_out(kept)) == seen(in_place), (steps, policy)
 
 
 def _starts(function: str) -> list[tuple[str, str]]:
@@ -586,7 +614,10 @@ def test_the_schedule_read_through_calls_holds_each_function_once(policy):
         nodes, definitions, qudits = tree = module.event_tree(10_000)
         called = set(re.findall(r"pulse\.call @([\w.]+)\(", text))
         copied = set(re.findall(r"pulse\.scheduled_from = @(\w+)", text))
-        assert set(definitions) == called | copied
+        # Besides each function, a call that states op_starts has nodes of
+        # its own, under its function's name and "#".
+        assert {name for name in definitions if "#" not in name} == called | copied
+        assert {name.split("#")[0] for name in definitions} <= called | copied
         timed = 0
         for name in called:
             body = text[text.index(f"func.func private @{name}(") :]
@@ -687,6 +718,9 @@ def test_a_kept_loop_of_calls_on_several_grids_stays_rolled(policy):
     assert shape(many) == shape(few)
     if policy in ("asap", "rcp"):
         assert many.replace(str(count), "3") == few
+
+
+def test_calls_of_one_copy_say_which_lines_they_are_on():
     """A copy made for a set of grids is not made for a controller: two
     calls of it may put the same line argument on two controllers with the
     same grid. Each call says which lines it is on."""
@@ -711,3 +745,76 @@ def test_a_kept_loop_of_calls_on_several_grids_stays_rolled(policy):
     # (event_tree's qudits) on the control system.
     assert all(len(node) == 5 for node in calls)
     assert [machine.owners[q] for q in qudits] == [0, 1, 2]
+
+
+_COUPLED_CALL = (
+    Path(__file__).parent.parent / "test" / "Dialect" / "Pulse" / "coupling_line_calls_placed.mlir"
+)
+
+
+def _through_calls(tree) -> list[tuple]:
+    """The nodes of a call form's ``event_tree()`` with each call's own
+    nodes put in its place: (kind, line, start, cycles), sorted."""
+    nodes, definitions, _ = tree
+    out = []
+    for node in nodes:
+        if node[0] == "call":
+            _, name, start, _, taken = node
+            for kind, place, _, at, cycles, _ in definitions[name]:
+                out.append((kind, taken[place], start + at, cycles))
+        else:
+            kind, line, _, start, cycles, _ = node
+            out.append((kind, line, start, cycles))
+    return sorted(out)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_the_event_tree_of_calls_on_coupling_lines_is_the_one_written_out(policy):
+    # A call that takes a coupling line states op_starts: its tree gives
+    # each operation the start its call gives it and lists the pulses on
+    # coupling lines, the call's and the caller's, as written out.
+    module = scheduled(_COUPLED_CALL.read_text(), policy)
+    assert "op_starts" in module.print() or policy != "asap"
+    flat = written_out(module).event_tree(10_000)
+    assert _through_calls(module.event_tree(10_000)) == sorted(
+        (kind, line, start, cycles) for kind, line, _, start, cycles in flat
+    )
+    assert sum(kind == "drive" for kind, *_ in _through_calls(module.event_tree(10_000))) == 3
+
+
+def _coupling_first() -> str:
+    """``_COUPLED_CALL`` with the caller's pulse on the coupling line (40
+    cycles) before the call and its drive 16 cycles: the call starts at its
+    wait (16) and places its pulse on the coupling line 24 cycles later,
+    where its function places it at its own start."""
+    text = _COUPLED_CALL.read_text().replace(
+        "%d1, %t1 = pulse.drive %d0, %w, %t0",
+        "%cw = pulse.drive_baseband %c0, %w : !pulse.coupling_line, !pulse.waveform"
+        " -> !pulse.coupling_line\n  %d1, %t1 = pulse.drive %d0, %v, %t0",
+    )
+    return text.replace(
+        "pulse.call @flux(%a, %d1, %t1, %c0)", "pulse.call @flux(%a, %d1, %t1, %cw)"
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_the_readers_of_coupling_lines_take_a_calls_op_starts(policy):
+    # The pulses on coupling lines (coupling_pulses) and the program without
+    # them (without_coupling_lines) of a call that states op_starts are
+    # those of the module with the call written out.
+    module = scheduled(_coupling_first(), policy)
+    flat = written_out(module)
+    assert "op_starts" in module.print()
+
+    def pulses(of):
+        return sorted(p[:3] for p in of.coupling_pulses()[1])
+
+    assert pulses(module) == pulses(flat)
+    assert (1, 40, 24) in pulses(module)
+    rest = module.without_coupling_lines()
+    written = flat.without_coupling_lines().event_tree(10_000)
+    if isinstance(written, tuple):
+        written = written[0]
+    assert _through_calls(rest.event_tree(10_000)) == sorted(
+        (kind, line, start, cycles) for kind, line, _, start, cycles in written
+    )

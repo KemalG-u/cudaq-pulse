@@ -323,6 +323,47 @@ mlir::LogicalResult pulse::checkCalls(mlir::ModuleOp module) {
     failed |= mlir::failed(checkCallee(mlir::cast<mlir::func::FuncOp>(callee)));
   if (failed)
     return mlir::failure();
+  // A call that gives its callee's operations their starts gives one to each
+  // operation the callee places, and lasts until the last of them ends.
+  module.walk([&](pulse::CallOp call) {
+    llvm::ArrayRef<int64_t> given = call.getOpStarts();
+    auto target = symbols.lookupNearestSymbolFrom<mlir::func::FuncOp>(
+        call, call.getCalleeAttr());
+    if (given.empty() || !target || target.isExternal() ||
+        !call.getDurationCycles())
+      return;
+    mlir::Block &body = target.getBody().front();
+    if (llvm::any_of(
+            body, [](mlir::Operation &op) { return op.getNumRegions() > 0; })) {
+      call.emitOpError("gives op_starts to @")
+          << call.getCallee() << ", which holds a region";
+      failed = true;
+      return;
+    }
+    size_t placed = 0;
+    int64_t end = 0;
+    for (mlir::Operation &op : body.without_terminator()) {
+      if (!pulse::calls::startCycles(&op))
+        continue;
+      if (placed < given.size())
+        end = std::max(end, given[placed] +
+                                pulse::calls::durationCycles(&op).value_or(0));
+      ++placed;
+    }
+    if (placed != given.size()) {
+      call.emitOpError("gives ")
+          << given.size() << " op_starts to @" << call.getCallee()
+          << ", which places another number of operations";
+      failed = true;
+    } else if (end > *call.getDurationCycles()) {
+      call.emitOpError("lasts ")
+          << *call.getDurationCycles()
+          << " cycles, but the operations it gives starts end at " << end;
+      failed = true;
+    }
+  });
+  if (failed)
+    return mlir::failure();
   // The copy is checked quietly first; only a copy that fails is written
   // out again with each op's location naming its call, to report.
   auto checkCopy = [&](bool report) {

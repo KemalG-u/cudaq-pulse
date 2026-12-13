@@ -74,8 +74,9 @@ them in full.
       on drives or readouts at once (``@cx.2fddadb8.limit1.1``), on
       controllers whose starts are not known exactly
       (``@mz2.limit2.1.spread0.2.0``) or for lines on a coarser grid
-      (``@late.5c90b2c8.grid4``), or with its operations on lines with a
-      delay moved that delay later (``@x.delay3.3``). Each line keeps its
+      (``@late.5c90b2c8.grid4``), or, for a call placed as one unit, with
+      its operations on lines with a delay moved that delay later
+      (``@x.delay3.3``). Each line keeps its
       operations in the function's order, and the function itself stays
       as written. See :doc:`architecture/calibration_database`.
 

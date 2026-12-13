@@ -510,10 +510,10 @@ def test_calls_on_a_grid_keep_the_switch_penalty_as_their_drives_do(drives, pena
 @pytest.mark.parametrize("outer", (3, 4, 40))
 def test_calls_in_rounds_of_rounds_load_under_resource_limits(outer, policy):
     """Rounds of rounds with a call of a function of two drives at once in
-    each, loaded on a control system that runs two drives at once. Placed
-    from the end, the first call would start before time zero; the program
-    fits, and loads under every policy with the schedule the pass on the
-    module gives, its calls written out."""
+    each, loaded on a control system that runs two drives at once. The
+    program starts no earlier than time zero (placed from the end under the
+    limits it may start a little later), and loads under every policy with
+    the schedule the pass on the module gives, its calls written out."""
     from cudaq_pulse._native import _cudaq_pulse_native as native
 
     system = pulse.quantum_system("transmon_surface17")
@@ -525,7 +525,7 @@ def test_calls_in_rounds_of_rounds_load_under_resource_limits(outer, policy):
     assert "pulse.call" not in loaded.mlir()
     listed = [(e.kind, e.start_cycles, e.duration_cycles) for e in loaded.schedule]
     assert len(listed) == outer * 5 * 5 + 11
-    assert min(start for _, start, _ in listed) == 0
+    assert min(start for _, start, _ in listed) >= 0
     # Past the lanes, asap and alap load as rcp and alap_rcp place the module.
     placed = loaded.options.schedule
     module = native.MLIRPipeline().parse_to_module(text)
@@ -743,3 +743,58 @@ def test_a_schedule_past_a_limit_is_refused_where_compile_holds_to_it(limited):
     ).lower(system.qudits[0], system.qudits[2])
     assert compiled.options.schedule == "rcp"
     assert [event.start_cycles for event in compiled.schedule] == [0, 16]
+
+
+def _called_for(duration: int) -> str:
+    """@g drives line d at 0 and 16 and line e at 0; the kernel's call
+    gives them the starts 0, 16 and 32 (ending at 48) and states
+    *duration*."""
+    timed = "duration_cycles = 16 : i64, start_cycles = {} : i64"
+    return f"""!d = !pulse.drive_line
+!t = !pulse.tone
+!w = !pulse.waveform
+func.func private @g(%d: !d, %t: !t, %e: !d, %u: !t) -> (!d, !t, !d, !t)
+    attributes {{pulse.length_cycles = 32 : i64,
+                pulse.schedule_state = #pulse.schedule_state<timed>}} {{
+  %c16 = arith.constant 16 : i64
+  %a = arith.constant 0.2 : f64
+  %z = arith.constant 0.0 : f64
+  %w = pulse.square %c16, %a, %z : i64, f64, f64 -> !w
+  %d1, %t1 = pulse.drive %d, %w, %t <{{{timed.format(0)}}}>
+      : !d, !w, !t -> !d, !t
+  %d2, %t2 = pulse.drive %d1, %w, %t1 <{{{timed.format(16)}}}>
+      : !d, !w, !t -> !d, !t
+  %e1, %u1 = pulse.drive %e, %w, %u <{{{timed.format(0)}}}>
+      : !d, !w, !t -> !d, !t
+  return %d2, %t2, %e1, %u1 : !d, !t, !d, !t
+}}
+func.func @kernel(%q0: !pulse.qudit, %q1: !pulse.qudit)
+    attributes {{pulse.schedule_state = #pulse.schedule_state<timed>}} {{
+  %d, %t = pulse.get_drive_line %q0 : (!pulse.qudit) -> (!d, !t)
+  %e, %u = pulse.get_drive_line %q1 : (!pulse.qudit) -> (!d, !t)
+  %c:4 = pulse.call @g(%d, %t, %e, %u)
+      <{{duration_cycles = {duration} : i64, op_starts = array<i64: 0, 16, 32>,
+        start_cycles = 0 : i64}}>
+      : (!d, !t, !d, !t) -> (!d, !t, !d, !t)
+  %c16 = arith.constant 16 : i64
+  %a = arith.constant 0.1 : f64
+  %z = arith.constant 0.0 : f64
+  %w = pulse.square %c16, %a, %z : i64, f64, f64 -> !w
+  %e2, %u2 = pulse.drive %c#2, %w, %c#3 <{{{timed.format(48)}}}>
+      : !d, !w, !t -> !d, !t
+  return
+}}
+"""
+
+
+def test_a_call_loaded_as_written_lasts_until_the_operations_it_places_end():
+    system = pulse.quantum_system("transmon_surface17")
+    qudits = system.qudits[:2]
+    loaded = pulse.load(_called_for(48), entry="kernel", qudits=qudits)
+    last = loaded.schedule[-1]
+    assert [e.start_cycles for e in loaded.schedule if e.line == last.line][-1] == 48
+    with pytest.raises(
+        Exception,
+        match=r"calls g for 40 cycles, but the operations it gives starts \(op_starts\) end at 48",
+    ):
+        pulse.load(_called_for(40), entry="kernel", qudits=qudits)

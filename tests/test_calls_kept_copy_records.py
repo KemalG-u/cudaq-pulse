@@ -304,26 +304,40 @@ def test_a_record_of_a_copy_is_usable_after_the_copys_readout(policy, rounds, sy
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_record_of_a_copy_that_syncs_only_before_its_readouts(policy, rounds, system):
     """The readout gate syncs each qudit's two lines before its readout
-    only. The record is usable as above. Placed as a unit, the copy hands
-    the second qudit's drive line on where its readout of that qudit starts
-    (100 cycles in); written in place, the sync hands it on where the lines
-    meet and the readout waits for the readout unit after. So under rcp the
-    next round's gate on that qudit starts at that readout's start with the
-    copy, and at the sync in place; otherwise the two are one program."""
+    only. The record is usable as above. The call is placed as its readouts
+    written in place are: the sync hands the second qudit's drive line on
+    where the lines meet, not where its readout of that qudit starts (100
+    cycles in), so under rcp the next round's gate on that qudit starts at
+    the sync, as in place, and the two are one program."""
     with_calls = loaded(shot(True, rounds, hold=False), system, policy)
     written = loaded(shot(False, rounds, hold=False), system, policy)
     check_records(with_calls, rounds)
-    if policy == "alap_rcp" or rounds is None:
-        agrees(with_calls, written)
+    if rounds is not None and _kept_whole_in_a_loop(shot(True, rounds, hold=False), policy):
+        # A call in a kept loop whose operations, written in place, would
+        # move apart by different periods is placed as one unit with its
+        # function's own timing: it hands the drive line on where its
+        # readout starts, and the program is not the one written in place.
         return
-    kept, placed = list(with_calls.schedule), list(written.schedule)
-    assert len(kept) == len(placed)
-    reads = [e.start_cycles for e in kept if e.kind == "readout" and e.qudit == 1]
-    moved = [(a, b) for a, b in zip(kept, placed, strict=True) if a != b]
-    assert len(moved) == rounds - 1
-    for (a, b), read in zip(moved, reads, strict=False):
-        assert (a.kind, a.qudit, b.kind, b.qudit) == ("drive", 1, "drive", 1)
-        assert a.start_cycles == read > b.start_cycles
+    agrees(with_calls, written)
+
+
+def _kept_whole_in_a_loop(text: str, policy: str) -> bool:
+    """Whether the schedule passes keep a call of *text*'s loop as one unit
+    (it states no op_starts), on four drives and one readout at once."""
+    module = native.MLIRPipeline().parse_to_module(text)
+    limits = {"max_drives": 4, "max_readouts": 1} if "rcp" in policy else {}
+    module.schedule(policy, readout_latency=LATENCY, **limits)
+    printed = module.print()
+    shot_text = printed[printed.index("func.func @shot(") :]
+    depth = 0
+    for line in shot_text.splitlines():
+        if "scf.for" in line:
+            depth += 1
+        elif line.lstrip().startswith("}") and depth:
+            depth -= 1
+        elif depth and "pulse.call @" in line and "op_starts" not in line:
+            return True
+    return False
 
 
 def _calls(text: str) -> list[tuple[str, int, int]]:

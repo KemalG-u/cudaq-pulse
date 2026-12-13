@@ -980,9 +980,10 @@ are refused as a compiled program's are; a backend reads its pulses on
 coupling lines through the walk of the scheduled program. A call may hand
 its function coupling lines, as it hands drive and readout lines: a
 calibration definition that gets coupling lines (a flux CZ) is called with
-the coupling lines of its qudits, and the call is placed, with and without
-``schedule=``, by the function's use of each of its lines
-(:doc:`../architecture/calibration_database`).
+the coupling lines of its qudits, and the call is placed as any call: with
+``schedule=`` as its function's operations written in place, its pulses on
+coupling lines among them, and as written by the function's use of each of
+its lines (:doc:`../architecture/calibration_database`).
 
 Assembly is the form to pass between different builds: it holds an
 operation's properties by name. Bytecode holds them by position, in the
@@ -1190,36 +1191,59 @@ definition serves every controller:
   reach each line's controller (the feedback and peer latencies), whether a
   readout written in place or a call that returns its record made them.
 
-A call is one unit: the operations of its definition keep their places
-relative to each other. Where the lines of a gate are on different grids,
-the operations written in place may move apart inside it under ``"alap"``,
-``"rcp"`` or ``"alap_rcp"``, and the two schedules differ there; each line
-plays the same operations in the same order. Under ``"rcp"`` or
-``"alap_rcp"`` on controllers whose starts are not known exactly (no shared
-reference clock, or a clock skew), each drive or readout of a call takes a
-lane another controller's pulse held last only as long after it as the two
-starts may be apart, as a pulse written in place does. A definition with
-more pulses at once than the lanes allow runs a copy scheduled under the
-limits on the controllers of the call's lines, named after how far apart
-the starts of each two of them may be (``@mz2.limit2.1.spread0.2.0``) and
-stating ``pulse.line_spreads``. Calls in a program with a longest duration are
-refused.
+A call is placed as its definition's operations written where it is are
+placed, under every policy: the program is the one with each gate written
+in place, its tone changes included. The call stays a call, at the start
+of its first operation, and where those places are not its definition's
+own it states them, ``op_starts = array<i64: ...>`` (one start per drive,
+pulse on a coupling line, readout, wait and tone change of the definition,
+in its order, relative to the call's start); a gap the definition's writer left without a wait is
+not kept, as it is not in place. A definition's copies stay shared where
+they are, and on lines with a delay the delays are in those starts.
+Two kinds of call are placed as one unit instead, their definition's
+operations keeping their places relative to each other: a call in a kept
+loop whose operations would move apart by periods of their own from round
+to round, and a call of a definition with a wait whose length comes from a
+value it takes, where the call passes no number for it (written in place,
+that wait has no length the schedule can tell). A call of a definition that
+holds a loop is refused, by the schedule passes and by ``pulse.load``. A call that passes the number of cycles the definition
+is timed at is placed as written in place; ``pulse.load`` with
+``schedule=`` gives a call a copy with its number in where the number sets
+another length, and that copy is placed as written in place. The tone
+changes of such a call are placed as written in place around its pulses.
+Where a call's tone changes would move apart from it by a period of their
+own in a kept loop, that call is written out (it is no call in the
+scheduled program), so that its changes are placed where they are written
+in place; a call that only changes tones takes the period its changes move
+by written in place, and every other call's changes are written into its
+``op_starts``. Under ``"rcp"`` or ``"alap_rcp"`` on controllers whose starts
+are not known exactly (no shared
+reference clock, or a clock skew), each drive or readout of such a call
+takes a lane another controller's pulse held last only as long after it as
+the two starts may be apart, as a pulse written in place does. A definition
+with more pulses at once than the lanes allow runs a copy scheduled under
+the limits on the controllers of the call's lines, named after how far
+apart the starts of each two of them may be (``@mz2.limit2.1.spread0.2.0``)
+and stating ``pulse.line_spreads``. Calls in a program with a longest
+duration are refused.
 
-On lines with a delay (a line's ``delay_ns``) the schedule passes, run on
-such a module, keep each call at the start they schedule it at and have it
-run a copy of its definition, placed, whose drives, readouts and waits on
-each line start that line's delay later, and whose tone changes each fall
-in the same gap of their tone as the same changes written in place: after
-the same drives and readouts of the tone, before the same next one. A
-change takes effect at the drive or readout that plays with it, so within
-that gap its time is free. Where a call starts later than its tone and its
-lines are free, a change it makes before its first drive or readout of the
-tone may be made at another time in that gap than in place, as may a change
-written beside the call; so do the same changes when a call starts on the
-common grid of its lines' controllers, or after a lane gap under ``"rcp"``
-or ``"alap_rcp"`` on controllers whose starts are not known exactly. A
-frequency change made at another time in its gap changes the phase its
-tone gathers before that next drive or readout. The copy is named after the
+On lines with a delay (a line's ``delay_ns``) a call placed as its
+definition's operations written in place states the delays in its
+``op_starts``. A call placed as one unit keeps the start the schedule
+passes, run on such a module, give it, and runs a copy of its definition,
+placed, whose drives, readouts and waits on each line start that line's
+delay later, and whose tone changes each fall in the same gap of their tone
+as the same changes written in place: after the same drives and readouts of
+the tone, before the same next one. A change takes effect at the drive or
+readout that plays with it, so within that gap its time is free. Where such
+a call starts later than its tone and its lines are free, a change it makes
+before its first drive or readout of the tone may be made at another time in
+that gap than in place, as may a change written beside the call; so do the
+same changes when a call starts on the common grid of its lines'
+controllers, or after a lane gap under ``"rcp"`` or ``"alap_rcp"`` on
+controllers whose starts are not known exactly. A frequency change made at
+another time in its gap changes the phase its tone gathers before that next
+drive or readout. The copy is named after the
 definition, with any grid and limits part, and the delay in program cycles
 of the line of each line and tone argument (``@x.delay3.3`` for a drive
 line and its tone 3 cycles late, ``@cx.grid12.5.delay3.3.0.0``), states

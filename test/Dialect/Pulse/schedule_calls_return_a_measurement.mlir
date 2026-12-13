@@ -396,11 +396,10 @@ func.func @a_measurement_returned_twice() {
   return
 }
 
-// Two readouts of one qudit, then a gate on it: the second readout starts
-// where it does in place (64, and 74 under the policies with resource
-// limits), the fine delay aside. Under alap_rcp the gate after the calls
-// ends with the last readout line's hold (108), where in place it ends with
-// the last pulse (98): a function with calls keeps its makespan.
+// Two readouts of one qudit, then a gate on it: each starts where it does
+// in place (the second readout at 64, and 74 under the policies with
+// resource limits; under alap_rcp the gate ends with the last pulse, 98),
+// the fine delay aside.
 // CHECK-LABEL: func.func @two_readouts_on_one_line(
 // CHECK: pulse.call @read({{.*}}<{duration_cycles = 64 : i64, start_cycles = 0 : i64}>
 // ASAP: pulse.call @read({{.*}}<{duration_cycles = 64 : i64, start_cycles = 64 : i64}>
@@ -410,7 +409,7 @@ func.func @a_measurement_returned_twice() {
 // RCP: pulse.call @read({{.*}}<{duration_cycles = 64 : i64, start_cycles = 74 : i64}>
 // RCP: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, start_cycles = 74 : i64}>
 // ALAPRCP: pulse.call @read({{.*}}<{duration_cycles = 64 : i64, start_cycles = 74 : i64}>
-// ALAPRCP: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, start_cycles = 108 : i64}>
+// ALAPRCP: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, start_cycles = 98 : i64}>
 func.func @two_readouts_on_one_line() {
   %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
   %d0, %dt0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> (!d, !t)

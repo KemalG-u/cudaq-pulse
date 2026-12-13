@@ -48,6 +48,23 @@ def Pulse_PeriodsProp : DefaultValuedProp<ArrayProp<I64Prop>,
   }];
 }
 
+// The starts of the operations of the function a pulse.call runs, written as
+// `array<i64: ...>`; none where they are the function's own.
+def Pulse_OpStartsProp : DefaultValuedProp<ArrayProp<I64Prop>,
+    "::llvm::ArrayRef<int64_t>{}", "::llvm::SmallVector<int64_t>{}"> {
+  let summary = "starts in clock cycles, one per placed operation of a callee";
+  let convertToAttribute = [{
+    return ::mlir::DenseI64ArrayAttr::get($_ctxt, $_storage);
+  }];
+  let convertFromAttribute = [{
+    auto starts = ::llvm::dyn_cast<::mlir::DenseI64ArrayAttr>($_attr);
+    if (!starts)
+      return $_diag() << "expected starts as array<i64: ...>";
+    $_storage.assign(starts.asArrayRef().begin(), starts.asArrayRef().end());
+    return ::mlir::success();
+  }];
+}
+
 // The schedule of a timed op, held in the op's properties as integers: its
 // start and length in clock cycles and, inside `scf.for` loops, one period per
 // enclosing loop, outermost first (see Analysis/Timing.h). Scheduling sets

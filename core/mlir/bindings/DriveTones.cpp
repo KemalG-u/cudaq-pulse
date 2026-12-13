@@ -54,6 +54,7 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
+#include "cudaq-pulse/Analysis/CallTiming.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
 #if PULSE_COUPLED
@@ -64,6 +65,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <utility>
 
 namespace nb = nanobind;
 
@@ -236,6 +238,30 @@ private:
     return definition;
   }
 
+  /// The definition of `function` as a call that states `starts`
+  /// (op_starts) runs it: the operations it places at those starts, after
+  /// the call's, in place of their own. Read for that call alone; a call
+  /// that states none runs the definition read once.
+  Definition *definitionAt(mlir::func::FuncOp function,
+                           llvm::ArrayRef<int64_t> starts) {
+    if (starts.empty()) [[likely]]
+      return definitionOf(function);
+    llvm::DenseMap<mlir::Operation *, int64_t> outer;
+    std::swap(outer, starting);
+    size_t next = 0;
+    for (mlir::Operation &op : function.getBody().front())
+      if (pulse::calls::hasStart(&op) && next < starts.size())
+        starting[&op] = starts[next++];
+    auto made = std::make_unique<Definition>();
+    Definition *definition = made.get();
+    placed.push_back(std::move(made));
+    Inside inside{function, definition};
+    for (mlir::Block &body : function.getBody())
+      read(body, inside);
+    std::swap(outer, starting);
+    return definition;
+  }
+
   /// The walk of a function's body into its definition.
   struct Inside {
     mlir::func::FuncOp function;
@@ -264,6 +290,9 @@ private:
         item.tones.push_back(placeOf(op.getOperand(2), in.function));
 #endif
         item.start = pulse::scheduledStart(&op, in.iteration);
+        if (!starting.empty()) [[unlikely]]
+          if (auto at = starting.find(&op); at != starting.end())
+            item.start = at->second;
         if (item.start)
           for (int64_t &k : in.iteration) {
             k = 1;
@@ -304,10 +333,13 @@ private:
         }
         if (auto at = call.getStartCycles())
           item.start = static_cast<int64_t>(*at);
+        if (!starting.empty()) [[unlikely]]
+          if (auto at = starting.find(&op); at != starting.end())
+            item.start = at->second;
         item.shifts = periodsOf(call, in.iteration.size());
         item.trips = in.trips;
         item.arms = in.arms;
-        item.callee = definitionOf(target);
+        item.callee = definitionAt(target, call.getOpStarts());
         in.definition->items.push_back(std::move(item));
       } else {
         for (mlir::Region &region : op.getRegions())
@@ -406,7 +438,8 @@ private:
           current = nb::make_tuple(nb::str(name.data(), name.size()), rank);
         }
 #endif
-        expand(*definitionOf(target), Given{lines, tones, base, outer});
+        expand(*definitionAt(target, call.getOpStarts()),
+               Given{lines, tones, base, outer});
 #if PULSE_COUPLED
         current = nb::none();
 #endif
@@ -610,6 +643,10 @@ private:
   llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
   llvm::DenseMap<mlir::Value, int64_t> places;
   llvm::DenseMap<mlir::Operation *, std::unique_ptr<Definition>> definitions;
+  /// The definitions read for a call that states op_starts, and while one
+  /// is read, the start it gives each operation of its function.
+  llvm::SmallVector<std::unique_ptr<Definition>, 0> placed;
+  llvm::DenseMap<mlir::Operation *, int64_t> starting;
   pulse::AllocationTracer trace;
   /// The loops and branches around the op being read, in the program and
   /// in the functions the calls being read run.

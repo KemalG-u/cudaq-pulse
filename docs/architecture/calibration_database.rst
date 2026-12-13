@@ -100,20 +100,31 @@ of other qudits is refused, naming both.
 Placing calls
 -------------
 
-A call that states no start is placed by the schedule pass on the module,
-by the function it runs, line by line: a line that
-function first uses at its cycle 40 is free for the caller until then, and
-the function's operations keep their places relative to each other
-wherever the call is placed. The call stays one operation, ``pulse.call``,
-and lasts the function's length. A measurement the call returns is usable
-where its readout's would be with the operations written in place: after
-the readout ends and the feedback latency. A loop whose rounds hold such
-calls stays a loop.
+A call that states no start is placed by the schedule pass on the module
+where its function's operations, written where the call is, are placed:
+the program is the one with each gate written in place, its tone changes
+included. The call stays one operation, ``pulse.call``, at the start of its
+first operation, and where those places are not the function's own it
+states them, ``op_starts = array<i64: ...>`` (one start per drive, readout,
+wait and tone change of the function, relative to the call's start); it
+lasts until they end. A measurement the call returns is usable where its
+readout's would be with the operations written in place: after the readout
+ends and the feedback latency. A loop whose rounds hold such calls stays a
+loop.
 
-Under the policies with resource limits (``"rcp"`` and ``"alap_rcp"``) a
-call takes a lane for every pulse of its function at one start, its syncs
-included. :doc:`../user_guide/compilation` shows where that places a
-readout call against the same readout written in place.
+Two kinds of call are placed as one unit instead, by the function they
+run, line by line: a call in a kept loop whose operations would move apart
+by periods of their own from round to round, and a call of a function with
+a wait whose length comes from a value it takes, where the call passes
+another value than the number of cycles the function is timed at (a call
+of a function that holds a loop is refused). A line such a function first uses at its cycle 40 is
+free for the caller until then, and the function's operations keep their
+places relative to each other wherever the call is placed; the call lasts
+the function's length. Under the policies with resource limits (``"rcp"``
+and ``"alap_rcp"``) such a call takes a lane for every pulse of its
+function at one start, its syncs included, where a call placed as its
+operations written in place takes the lanes they take.
+:doc:`../user_guide/compilation` shows both.
 
 Copies of a function
 --------------------
@@ -145,16 +156,19 @@ of another copy. Four things make one today:
   ``pulse.line_spreads``: how far apart, in program cycles, the starts of
   the controllers of each two of its line arguments may be, each line with
   itself and with each later one.
-- **Line delays.** On lines with a delay, the schedule passes keep each
-  call at the start they schedule it at, and the call runs a copy of the
-  function it runs whose drives, readouts and waits on each line start that
-  line's delay later, and whose tone changes each fall in the same gap of
-  their tone as the same changes written in place. The copy is made of the
+- **Line delays.** On lines with a delay, a call placed as its function's
+  operations written in place states the delays in its ``op_starts``. The
+  schedule passes keep a call placed as one unit at the start they schedule
+  it at, and it runs a copy of the function it runs whose drives, readouts
+  and waits on each line start that line's delay later, and whose tone
+  changes each fall in the same gap of their tone as the same changes
+  written in place. The copy is made of the
   function the call runs, a copy for grids or limits included, is marked
   ``placed`` (``pulse.schedule_state``), and states ``pulse.line_delays``:
   the delay of the line of each line and tone argument, in program cycles.
   ``pulse.load(..., schedule=)`` schedules the entry on such a control
-  system and writes each call out from its delay copy.
+  system and writes each call out, from its ``op_starts`` or from its
+  delay copy.
 
 The name of a function a call runs is the name of what it was made of,
 then these parts, in this order:
@@ -213,12 +227,13 @@ What a backend sees
 -------------------
 
 The module the schedule passes leave keeps its calls, each naming the
-function it runs. ``pulse-expand-calls`` writes each call out at its start
-from that function, and removes the functions the calls ran, the copies
+function it runs. ``pulse-expand-calls`` writes each call out from that
+function, at its start or, where the call states ``op_starts``, at the
+starts it gives each operation, and removes the functions the calls ran, the copies
 and the functions they were made of, once nothing else uses them.
 ``pulse.load`` writes the calls out the same way once it has
 placed them, so a loaded program, its export and its simulation hold each
-function's operations, each later by its call's start; a backend reads
+function's operations where its call placed them; a backend reads
 them as it reads any program (:doc:`../user_guide/backend_program`).
 
 ``pulse.load`` and ``pulse.compile``
@@ -274,10 +289,12 @@ program writes the kernels it calls in place, so it holds no
 The entry may hold coupling lines beside its calls and hand them to the
 calls (:doc:`../user_guide/compilation`, "Loading a scheduled function").
 A coupling line is a line of the call like any other: ``schedule=`` places
-the call by the function's first use of each of its lines, a delay copy
-starts its pulses on a coupling line that line's delay later, a call on a
-coupling line with a timestep of its own starts on that line's grid, and a
-pulse on a coupling line takes no lane under resource limits. A call that
+the call as its function's operations written in place, each pulse on a
+coupling line with that line's delay and on its timestep; a call placed as
+one unit, by the function's first use of each of its lines, runs a delay
+copy that starts its pulses on a coupling line that line's delay later,
+and on a coupling line with a timestep of its own starts on that line's
+grid. A pulse on a coupling line takes no lane under resource limits. A call that
 states its start is written out and each of its operations moves with its
 own line's delay, as for any call. A call that ``schedule=`` places and
 that is handed the drive tone of a qudit a coupling line's tone follows is

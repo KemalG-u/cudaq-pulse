@@ -45,6 +45,7 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
+#include "cudaq-pulse/Analysis/CallTiming.h"
 #include "cudaq-pulse/Analysis/LineDelay.h"
 #include "cudaq-pulse/Analysis/LineGrid.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
@@ -108,15 +109,32 @@ public:
   /// start: the first op of the function it runs on that argument (or on
   /// what an op made of it) starts, and the last ends. None where nothing
   /// timed plays on it there, or the function is not in the module.
+  /// Whether `call` was placed as its operations written in place (not as
+  /// a copy moved by its lines' delays): each operation at its own start,
+  /// or the one the call states (op_starts), plays on the line the call
+  /// takes there, that line's delay late, in a function the delays moved.
+  bool placedInPlace(CallOp call, mlir::func::FuncOp callee) {
+    return !call.getOpStarts().empty() ||
+           (lines && !callee->hasAttr(kLineDelaysAttr));
+  }
+  bool placedInPlace(CallOp call) {
+    auto callee = symbols.lookupNearestSymbolFrom<mlir::func::FuncOp>(
+        call, call.getCalleeAttr());
+    return callee && !callee.isExternal() && placedInPlace(call, callee);
+  }
+
   std::optional<std::pair<int64_t, int64_t>> callSpan(CallOp call,
                                                       size_t rank) {
     auto callee = symbols.lookupNearestSymbolFrom<mlir::func::FuncOp>(
         call, call.getCalleeAttr());
     if (!callee || callee.isExternal())
       return std::nullopt;
-    auto [found, made] = spans.try_emplace(callee);
+    mlir::Operation *key = placedInPlace(call, callee) ? call.getOperation()
+                                                       : callee.getOperation();
+    auto [found, made] = spans.try_emplace(key);
     if (made)
-      found->second = spansOf(callee);
+      found->second = key == callee.getOperation() ? spansOf(callee)
+                                                   : spansOf(callee, call);
     if (rank >= found->second.size())
       return std::nullopt;
     return found->second[rank];
@@ -134,17 +152,39 @@ private:
   /// Per line and tone argument of `callee`, in order, where its ops on it
   /// start first and end last, less the argument's delay in a copy made
   /// for delays.
-  static llvm::SmallVector<std::optional<std::pair<int64_t, int64_t>>, 4>
-  spansOf(mlir::func::FuncOp callee) {
+  /// With `call`, placed in place (placedInPlace): each operation at its
+  /// own start or the one the call states, less the delay of the line the
+  /// call takes there (a tone change no further back than cycle 0, as
+  /// delay() takes it).
+  llvm::SmallVector<std::optional<std::pair<int64_t, int64_t>>, 4>
+  spansOf(mlir::func::FuncOp callee, CallOp call = {}) {
     llvm::SmallVector<std::optional<std::pair<int64_t, int64_t>>, 4> out;
     auto delays =
         callee->getAttrOfType<mlir::DenseI64ArrayAttr>(kLineDelaysAttr);
+    llvm::DenseMap<mlir::Operation *, int64_t> given;
+    if (call) {
+      llvm::ArrayRef<int64_t> starts = call.getOpStarts();
+      for (mlir::Operation &op : callee.getBody().front().without_terminator())
+        if (std::optional<int64_t> own = calls::startCycles(&op)) {
+          size_t place = given.size();
+          given[&op] = place < starts.size() ? starts[place] : *own;
+        }
+    }
+    int64_t callStart = call ? call.getStartCycles().value_or(0) : 0;
     for (mlir::BlockArgument argument : callee.getArguments()) {
       if (!isLineOrTone(argument.getType()))
         continue;
       int64_t delay = delays && out.size() < delays.asArrayRef().size()
                           ? delays.asArrayRef()[out.size()]
                           : 0;
+      if (call) {
+        delay = 0;
+        mlir::Value taken = argument.getArgNumber() < call.getArgs().size()
+                                ? call.getArgs()[argument.getArgNumber()]
+                                : mlir::Value();
+        if (lines && taken)
+          delay = ofTone(taken);
+      }
       std::optional<std::pair<int64_t, int64_t>> span;
       llvm::SmallDenseSet<mlir::Value, 8> reached{argument};
       callee.walk([&](mlir::Operation *op) {
@@ -172,9 +212,19 @@ private:
             }
         }
         std::optional<int64_t> start = startCycles(op);
+        int64_t late = delay;
+        if (call) {
+          auto stated = given.find(op);
+          if (stated == given.end())
+            return;
+          start = stated->second;
+          if (mlir::isa<ShiftPhaseOp, SetPhaseOp, ShiftFrequencyOp,
+                        SetFrequencyOp>(op))
+            late = std::min(late, std::max<int64_t>(callStart + *start, 0));
+        }
         if (!start)
           return;
-        int64_t from = *start - delay;
+        int64_t from = *start - late;
         int64_t to = from + durationCycles(op).value_or(0);
         span = span ? std::pair(std::min(span->first, from),
                                 std::max(span->second, to))
@@ -238,6 +288,22 @@ Round readRound(mlir::scf::ForOp loop, int64_t stated, Undelay &undelay,
     }
     int64_t at = *start - (call ? 0 : undelay.delay(op));
     int64_t end = at + *cycles;
+    // A call placed in place: from its first operation, its line's delay
+    // less, to its last.
+    if (call && undelay.placedInPlace(call)) [[unlikely]] {
+      std::optional<int64_t> low, high;
+      size_t count = 0;
+      for (mlir::Value operand : op->getOperands())
+        if (isLineOrTone(operand.getType()))
+          if (auto span = undelay.callSpan(call, count++)) {
+            low = low ? std::min(*low, span->first) : span->first;
+            high = high ? std::max(*high, span->second) : span->second;
+          }
+      if (low) {
+        at = *start + *low;
+        end = *start + *high;
+      }
+    }
     auto loops = enclosingLoops(op);
     for (size_t inner = level + 1;
          inner < loops.size() && inner < periods.size(); ++inner)
@@ -253,8 +319,8 @@ Round readRound(mlir::scf::ForOp loop, int64_t stated, Undelay &undelay,
       int64_t from = at, done = end;
       if (call)
         if (auto span = undelay.callSpan(call, rank++)) {
-          from = at + span->first;
-          done = from - span->first + span->second;
+          from = *start + span->first;
+          done = *start + span->second;
         }
       mlir::Operation *line = trace(operand);
       if (!line)

@@ -187,6 +187,20 @@ def in_place(a, b):
     da, db = get_drive_line(a), get_drive_line(b)
     cab, ca = get_coupling_line(a, b), get_coupling_line(a)
     drive(da, square(16, 0.1))
+    drive(cab, square(24, 0.3))
+    drive(ca, square(24, -0.2))
+    shift_phase(da.tone, -0.1)
+    shift_phase(db.tone, -0.2)
+    wait(da, 24)
+    wait(db, 24)
+    drive(db, square(16, 0.1))
+
+
+@pulse.kernel
+def in_place_after_a_sync(a, b):
+    da, db = get_drive_line(a), get_drive_line(b)
+    cab, ca = get_coupling_line(a, b), get_coupling_line(a)
+    drive(da, square(16, 0.1))
     sync(da, db, cab, ca)
     drive(cab, square(24, 0.3))
     drive(ca, square(24, -0.2))
@@ -197,10 +211,10 @@ def in_place(a, b):
     drive(db, square(16, 0.1))
 
 
-def compiled(machine: ControlSystem, policy: str):
+def compiled(machine: ControlSystem, policy: str, kernel=in_place):
     system = quantum_system(machine)
     return pulse.compile(
-        in_place, quantum_system=system, control_system=machine, schedule=policy
+        kernel, quantum_system=system, control_system=machine, schedule=policy
     ).lower(*system.qudits)
 
 
@@ -249,39 +263,33 @@ def test_the_callee_takes_its_coupling_lines_after_the_qudits_lines():
     assert program.lines[2].role == "coupling" and program.lines[2].qudits == (0, 1)
     assert program.lines[3].role == "coupling" and program.lines[3].qudits == (0,)
     flux = [(e.line, e.start_cycles, e.duration_cycles) for e in program.schedule if e.line >= 2]
-    assert flux == [(2, 16, 24), (3, 16, 24)]
+    # In place, the gate's pulses on the coupling lines start at once: those
+    # lines are free while qudit 0's x plays.
+    assert flux == [(2, 0, 24), (3, 0, 24)]
 
 
 @pytest.mark.parametrize("machine", MACHINES)
-@pytest.mark.parametrize("policy", ("asap", "rcp"))
+@pytest.mark.parametrize("policy", POLICIES)
 def test_a_program_that_calls_a_flux_cz_is_the_kernel_with_it_in_place(policy, machine):
     """Placed by the schedule passes, the call of cz is the kernel with the
-    gate's operations in place after a sync of its four lines: each pulse
-    on a coupling line delayed by its own line, on its own grid."""
+    gate's operations in place, under every policy: each pulse on a coupling
+    line delayed by its own line, on its own grid, and starting where its
+    line is free (no line of the gate waits for another)."""
     control = control_system(**MACHINES[machine])
     assert seen(loaded(control, policy)) == seen(compiled(control, policy))
 
 
 @pytest.mark.parametrize("machine", MACHINES)
-@pytest.mark.parametrize("policy", ("alap", "alap_rcp"))
-def test_a_call_of_a_flux_cz_is_placed_late_as_one_block(policy, machine):
-    """As late as possible, the call keeps its operations where the
-    definition places them relative to each other: it ends where the x on
-    its second qudit starts, as it does as early as possible here, where
-    in place each line of the gate would move on its own."""
-    control = control_system(**MACHINES[machine])
-    late, early = loaded(control, policy), loaded(control, "asap")
-    assert list(late.schedule) == list(early.schedule)
-
-
-@pytest.mark.parametrize("machine", MACHINES)
 def test_a_flux_cz_as_written_is_the_kernel_with_it_in_place(machine):
-    """Each call states its start: the program is the kernel scheduled ASAP
-    with the gate in place."""
+    """Each call states its start, the call of cz at the end of the x before
+    it on qudit 0: the program is the kernel scheduled ASAP with the gate in
+    place after a sync of its four lines."""
     control = control_system(**MACHINES[machine])
     if MACHINES[machine].get("steps"):
         pytest.skip("starts as written are on the undelayed grid of every line")
-    assert seen(loaded(control, None, calling(starts=True))) == seen(compiled(control, "asap"))
+    assert seen(loaded(control, None, calling(starts=True))) == seen(
+        compiled(control, "asap", in_place_after_a_sync)
+    )
 
 
 @pytest.mark.parametrize("schedule", (None, "asap"))
@@ -321,7 +329,7 @@ def test_rebinding_the_length_of_a_flux_cz_places_it_again():
     flux = [(e.line, e.start_cycles, e.duration_cycles) for e in fresh.schedule if e.line >= 2]
     assert [d for _, _, d in flux] == [40, 40]
     last = max(e.start_cycles for e in fresh.schedule if e.line == 1)
-    assert last >= 16 + 40
+    assert last >= 40
 
 
 def test_a_definition_drives_a_coupling_line_at_baseband_only():
@@ -418,8 +426,8 @@ def test_a_backend_reads_the_flux_pulses_of_a_called_cz_through_the_walk():
     was loaded or rebound with; the exports keep refusing the program."""
     program = loaded(control_system(coupler_ns=1.5), "asap")
     assert flux_nodes(program) == [
-        (("coupling", (0, 1)), 19, 24, "square", 0.3),
-        (("coupling", (0,)), 16, 24, "square", -0.2),
+        (("coupling", (0, 1)), 3, 24, "square", 0.3),
+        (("coupling", (0,)), 0, 24, "square", -0.2),
     ]
     rebound = program.rebind({"coupler": 0.25, "tuning": -0.15})
     assert [n[4] for n in flux_nodes(rebound)] == [0.25, -0.15]
@@ -493,7 +501,8 @@ CZD_MAIN = f"""module attributes {{pulse.coupling_lines, pulse.param_names = ["a
 def test_a_coupling_definition_over_a_drive_limit_runs_its_copy_under_the_limit(policy):
     """One drive at a time: the call runs its definition scheduled again
     under the limit, its two drives one after the other, and its pulse on
-    the coupling line where the definition places it, taking no lane."""
+    the coupling line where it is placed written in place (as early, or as
+    late, as its line allows), taking no lane."""
     import dataclasses
 
     control = dataclasses.replace(control_system(), max_concurrent_drives=1)
@@ -507,7 +516,8 @@ def test_a_coupling_definition_over_a_drive_limit_runs_its_copy_under_the_limit(
         values={"amp": 0.1},
     )
     rows = sorted((e.line, e.start_cycles, e.duration_cycles) for e in program.schedule)
-    assert rows == [(0, 0, 16), (1, 16, 16), (2, 0, 16)]
+    coupling = 0 if policy == "rcp" else 16
+    assert rows == sorted([(0, 0, 16), (1, 16, 16), (2, coupling, 16)])
     assert program.lines[2].role == "coupling"
 
 

@@ -182,12 +182,14 @@ shot applies ``late`` to qudit 0, then ``x``:
 .. code-block:: text
    :class: output
 
-   drive 0 1 16
-   drive 0 17 40
+   drive 0 0 16
+   drive 0 16 40
 
-On a controller with the program's own clock, ``late`` runs as written,
-its drive at cycle 1, and ``x`` follows where it ends. On the 1 GHz
-controller cycle 1 is off the grid:
+On a controller with the program's own clock, the call is placed as
+``late``'s operations written in place, and a gap its writer left without
+a wait is not kept: its drive starts at cycle 0, not its own cycle 1, and
+``x`` follows where it ends. On the 1 GHz controller cycle 1 is also off
+the grid:
 
 .. code-block:: python
 
