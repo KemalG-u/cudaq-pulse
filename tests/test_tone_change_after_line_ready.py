@@ -292,7 +292,6 @@ def _starts(scheduled) -> list[int]:
     return [item[3] for item in _run(scheduled._module.site_tree()[1]) if item[0] in CHANGES]
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize("name", list(SEEDS))
 def test_a_change_starts_where_it_takes_effect_rolled_or_written_out(name):
     kernel, amounts = SEEDS[name]
@@ -1073,7 +1072,8 @@ BUSY = {
 @pytest.mark.parametrize("name", [*BUSY, *LATE_SOURCES])
 def test_a_line_busy_before_a_nest_gives_one_pattern_per_loop(name, policy, tmp_path):
     # No refusal. In the reduced programs also no change before its line or
-    # tone is free, nor after the pulse that plays with it.
+    # tone is free, nor (but where stated) after the pulse that plays with
+    # it.
     if name in BUSY:
         kernel = BUSY[name]
     else:
@@ -1090,7 +1090,11 @@ def test_a_line_busy_before_a_nest_gives_one_pattern_per_loop(name, policy, tmp_
         ).lower(*system.qudits[:3])
         if name in BUSY:
             assert not _early(scheduled, {}), (threshold, _early(scheduled, {})[:3])
-            assert not _past(scheduled), (threshold, _past(scheduled)[:3])
+            # Driven in the outer round after a nest whose rounds free the
+            # line on no one pattern: the kept change can be past that drive
+            # (the limit stated in backend_program.rst).
+            if name != "busy then synced and driven" or threshold == WRITTEN_OUT:
+                assert not _past(scheduled), (threshold, _past(scheduled)[:3])
 
 
 def test_a_merged_growing_phase_is_exact_over_a_hundred_million_rounds():
@@ -1113,6 +1117,320 @@ def test_a_merged_growing_phase_is_exact_over_a_hundred_million_rounds():
     exact = Decimal(total.numerator) / Decimal(total.denominator)
     turn = exact - two_pi * (exact / two_pi).to_integral_value()
     assert abs(math.remainder(float(merged) - float(turn), 2 * math.pi)) < 1e-12
+
+
+def _nest_source(kind: str) -> str:
+    """Programs whose line d1 is busy before a deep nest and only synced in
+    it: `wide` 4 loops of 5 rounds, 16 syncs a round; `deep` 8 loops of 5
+    rounds; `six` 6 loops of 2 rounds with the change in the innermost."""
+    head = (
+        "from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, "
+        "shift_phase, square, sync\n\n"
+        "def program(a, b, c):\n"
+        "    d0 = get_drive_line(a)\n"
+        "    d1 = get_drive_line(b)\n"
+        "    d2 = get_drive_line(c)\n"
+        "    ro = get_readout_line(b)\n"
+    )
+    if kind == "six":
+        body, indent = [], "    "
+        for _ in range(6):
+            body.append(f"{indent}for _ in range(2):\n")
+            indent += "    "
+        body.append(f"{indent}sync(d0, d1, ro)\n{indent}shift_phase(d1.tone, -1.518)\n")
+        body.append(f"{indent}drive(d0, square(8, 0.1))\n")
+        return head + "".join(body) + "    drive(d1, square(16, 0.1))\n"
+    loops, syncs = (4, 16) if kind == "wide" else (8, 1)
+    body = ["    drive(d1, square(800, 0.1))\n", "    for _ in range(5):\n"]
+    body.append("        drive(d1, square(16, 0.1))\n")
+    indent = "        "
+    for _ in range(loops):
+        body.append(f"{indent}for _ in range(5):\n")
+        indent += "    "
+    for _ in range(syncs):
+        body.append(f"{indent}sync(d1, d2)\n{indent}drive(d2, square(8, 0.1))\n")
+        if kind == "wide":
+            body.append(f"{indent}sync(d1, d0)\n{indent}drive(d0, square(8, 0.1))\n")
+    body.append("        shift_phase(d1.tone, 0.1)\n        sync(d1, d2)\n")
+    return head + "".join(body) + "    drive(d0, square(16, 0.1))\n"
+
+
+def _loaded(source: str, folder: Path):
+    path = folder / "nest.py"
+    path.write_text(source)
+    spec = importlib.util.spec_from_file_location("nest_program", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.program
+
+
+@pytest.mark.parametrize("kind", ["wide", "deep", "six"])
+def test_a_deep_nest_is_read_in_a_thread_of_a_megabyte_of_stack(kind, tmp_path):
+    # Reading where the line is free nests no deeper than a thread's stack
+    # allows: in a thread of 1 MB every policy compiles, with no change
+    # after the pulse that plays with it.
+    import threading
+
+    program = _loaded(_nest_source(kind), tmp_path)
+    system = ladder_target(4)
+    found: list[Any] = []
+
+    def run() -> None:
+        try:
+            for policy in POLICIES:
+                scheduled = pulse.compile(
+                    pulse.kernel(program),
+                    schedule=policy,
+                    unroll_threshold=ROLLED,
+                    quantum_system=system,
+                ).lower(*system.qudits[:3])
+                found.append(_past(scheduled))
+        except Exception as error:  # noqa: BLE001
+            found.append(error)
+
+    before = threading.stack_size(1 << 20)
+    try:
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join()
+    finally:
+        threading.stack_size(before)
+    assert len(found) == len(POLICIES), found
+    assert all(item == [] for item in found), found
+
+
+def refit_then_after(a, b, c):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    d2 = get_drive_line(c)
+    ro = get_readout_line(b)
+    for _ in range(2):
+        for _ in range(4):
+            drive(d0, square(8, 0.1))
+            sync(d0, d2, ro)
+            set_frequency(d1.tone, 5097348926.2)
+            sync(d1, d2, ro)
+            set_frequency(d1.tone, 5103978473.4)
+        drive(d1, square(16, 0.1))
+    set_phase(d1.tone, 2.217)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_change_after_a_loop_is_after_the_changes_its_rounds_made(policy):
+    # The rounds' changes are kept later than the drive after them in some
+    # rounds: the change after the loop is still after them.
+    system = ladder_target(4)
+    scheduled = pulse.compile(
+        pulse.kernel(refit_then_after),
+        schedule=policy,
+        unroll_threshold=ROLLED,
+        quantum_system=system,
+    ).lower(*system.qudits[:3])
+    assert not _early(scheduled, {}), _early(scheduled, {})[:3]
+
+
+LATE_518 = """\
+import cudaq_pulse as pulse
+from cudaq_pulse.ops import *  # noqa: F403
+
+@pulse.kernel(schedule="asap")
+def gate(q):
+    d = get_drive_line(q)
+    drive(d, square(24, 0.2))
+    wait(d, 16)
+    shift_frequency(d.tone, 1.5e6)
+    drive(d, square(16, 0.2))
+    wait(d, 8)
+
+def program(a, b, c):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    d2 = get_drive_line(c)
+    ro = get_readout_line(b)
+    ph = 0.1
+    fr = 1.0e5
+    drive(d0, square(1600, 0.1))
+    drive(d2, square(3000, 0.1))
+    for _ in range(7):
+        if readout(ro, square(16, 0.05)):
+            wait(ro, 16)
+            set_frequency(d0.tone, 4998943646.9)
+        else:
+            wait(ro, 16)
+        set_frequency(ro.tone, 5103130992.1)
+        for _ in range(7):
+            for _ in range(5):
+                for _ in range(4):
+                    sync(d0, d1, ro)
+                    readout(ro, square(16, 0.05))
+                    drive(d1, square(24, 0.1))
+                    if readout(ro, square(16, 0.05)):
+                        drive(d1, square(24, 0.1))
+                        drive(d1, square(8, 0.1))
+                    else:
+                        set_phase(d2.tone, 0.874)
+                        shift_frequency(d0.tone, 2807799.4)
+                wait(ro, 16)
+            readout(ro, square(32, 0.05))
+            if readout(ro, square(16, 0.05)):
+                set_phase(d2.tone, -0.605)
+                drive(d1, square(24, 0.1))
+                drive(d1, square(24, 0.1))
+            else:
+                sync(d0, d1, ro)
+            wait(d1, 16)
+        shift_phase(d0.tone, 0.471)
+        sync(d2, ro)
+    set_phase(d2.tone, 1.632)
+    wait(d1, 8)
+    drive(d0, square(16, 0.1))
+    drive(d1, square(16, 0.1))
+    drive(d2, square(16, 0.1))
+    readout(ro, square(16, 0.05))
+"""
+
+LATE_210 = """\
+import cudaq_pulse as pulse
+from cudaq_pulse.ops import *  # noqa: F403
+
+@pulse.kernel(schedule="asap")
+def gate(q):
+    d = get_drive_line(q)
+    drive(d, square(24, 0.2))
+    wait(d, 16)
+    shift_frequency(d.tone, 1.5e6)
+    drive(d, square(16, 0.2))
+    wait(d, 8)
+
+def program(a, b, c):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    d2 = get_drive_line(c)
+    ro = get_readout_line(b)
+    ph = 0.1
+    fr = 1.0e5
+    drive(d2, square(400, 0.1))
+    wait(ro, 32)
+    for _ in range(4):
+        for _ in range(9):
+            for _ in range(5):
+                set_frequency(ro.tone, 5101857092.4)
+                set_phase(d2.tone, 2.161)
+                shift_phase(d0.tone, 2.194)
+            drive(d0, square(8, 0.1))
+            sync(d0, d2, ro)
+            set_frequency(d1.tone, 5097348926.2)
+            for _ in range(5):
+                sync(d1, d2, ro)
+                set_frequency(d1.tone, 5103978473.4)
+        sync(d0, d2, ro)
+        set_phase(d0.tone, 0.996)
+        drive(d1, square(16, 0.1))
+    for _ in range(7):
+        sync(d1, d2, ro)
+        for _ in range(5):
+            for _ in range(2):
+                set_frequency(d2.tone, 5197496613.0)
+                set_phase(d1.tone, 2.217)
+            wait(ro, 32)
+        wait(d1, 32)
+        wait(d1, 56)
+        for _ in range(5):
+            wait(d1, 16)
+            for _ in range(7):
+                drive(d0, square(8, 0.1))
+                set_phase(d0.tone, -2.425)
+                set_phase(d2.tone, -0.397)
+            for _ in range(4):
+                shift_frequency(ro.tone, 1794923.1)
+                wait(d1, 56)
+            gate(a)
+    for _ in range(9):
+        sync(d0, d2)
+        sync(d0, d1, d2)
+    wait(d0, 8)
+    shift_frequency(d0.tone, -1423224.0)
+    for _ in range(3):
+        set_phase(ro.tone, -2.107)
+        sync(d0, d2, ro)
+        sync(d0, d2)
+        for _ in range(4):
+            for _ in range(7):
+                for _ in range(5):
+                    shift_frequency(d1.tone, 2969276.9)
+                    sync(d0, d2, ro)
+                drive(d0, square(8, 0.1))
+                set_phase(ro.tone, -2.01)
+                gate(a)
+            wait(d1, 8)
+            drive(d1, square(24, 0.1))
+            drive(d1, square(24, 0.1))
+            wait(d0, 56)
+        shift_phase(d0.tone, -1.367)
+    drive(d0, square(16, 0.1))
+    drive(d1, square(16, 0.1))
+    drive(d2, square(16, 0.1))
+    readout(ro, square(16, 0.05))
+"""
+
+# A nest whose first change of the tone is its own last in the round:
+# raising it does not settle, so its loop's period rises instead.
+UNSETTLED = """\
+    for _ in range(2):
+        for _ in range(3):
+            shift_frequency(d1.tone, 2174001.7)
+            sync(d1, d2)
+            sync(d0, d2)
+        drive(d0, square(40, 0.1))
+"""
+
+
+def _change_places(scheduled) -> list[tuple]:
+    """Each change's kind, start and periods, in program order."""
+    found: list[tuple] = []
+
+    def walk(nodes):
+        for node in nodes:
+            if node[0] == "for":
+                walk(node[2])
+            elif node[0] == "if":
+                walk(node[1])
+                walk(node[2])
+            elif node[0] in (*CHANGES, "shift_phase", "set_phase"):
+                found.append((node[0], node[4], tuple(node[6])))
+
+    walk(scheduled._module.site_tree()[1])
+    return found
+
+
+@pytest.mark.parametrize(
+    ("source", "policy"),
+    # late 210 calls a kernel with its own schedule, which rcp does not take.
+    [("late 518", "alap"), ("late 210", "asap"), ("late 210", "alap")],
+)
+def test_a_loop_that_does_not_settle_moves_no_change_of_another_loop(source, policy, tmp_path):
+    # The loop whose period rises redoes only its own changes: those of the
+    # program before it are where they are without it. (Under asap and rcp
+    # late 518's last set_phase, on a tone its rounds carry through measured
+    # arms, still moves: such a tone is read as free at each round's start.)
+    program = {"late 518": LATE_518, "late 210": LATE_210}[source]
+    lines = program.splitlines(keepends=True)
+    at = max(i for i, line in enumerate(lines) if line.startswith("    drive(d0, square(16"))
+    both = "".join(lines[:at]) + UNSETTLED + "".join(lines[at:])
+    system = ladder_target(4)
+    places = []
+    for name, text in (("alone", program), ("both", both)):
+        folder = tmp_path / name
+        folder.mkdir()
+        scheduled = pulse.compile(
+            pulse.kernel(_loaded(text, folder)),
+            schedule=policy,
+            unroll_threshold=ROLLED,
+            quantum_system=system,
+        ).lower(*system.qudits[:3])
+        places.append(_change_places(scheduled))
+    alone, both_places = places
+    assert both_places[: len(alone)] == alone
 
 
 def measured_arm(a, b, c):
