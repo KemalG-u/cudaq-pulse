@@ -3175,30 +3175,38 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   starts was then off by up to 18 rad. A change now starts after the waits,
   pulses and syncs before it on its line (each line its own delay late at a
   sync), after the changes of its tone before it, also those the round
-  before made in a kept loop (except a tone a kept loop carries through a
-  branch on a measurement, which is read as free at the start of each
-  round), under every policy and around kept calls. In a kept loop, where
-  its line or its tone is free is read at the first, the second and the
-  last round of each loop (for a line in two loops or more, in closed form:
-  where it is free in the first round of every loop and each loop's rise
-  in its rounds after), and the change takes the earliest start and
-  periods that no round is before, no earlier than the readouts a change
-  in a measured arm depends on. A reading that needs more stack than the
-  compiling thread can spare runs again on a thread of its own. Where the
-  line cannot be read (loops more than six deep, or a reading past its
-  steps), the change is at the drive or readout that plays with it: in its
-  round, the next round, or after its loops. Where raising a round's first
-  change of a tone to the round before's last change of it raises that
-  last change too, that loop's period rises instead, and no other loop's
-  changes move. Two limits remain: a drive on another line that plays with
-  the change before its own line is ready keeps it at that drive; and where
-  the rounds of a kept loop do not free the line on one start and period
-  per loop (its first round, most often), the change is later in some
-  rounds than written out, so the loop kept and written out give some
+  before made in a kept loop, and after those the last round of a loop or
+  the arms of a branch made, under every policy and around kept calls. In
+  a kept loop, where its line or its tone is free is read at the first four
+  rounds and the last round of each loop (for a line in two loops or more,
+  in closed form: where it is free in the first round of every loop and
+  each loop's rise in its rounds after), and the change takes a start and
+  periods that no round is before, that keep each round's change after the
+  round before's, and that are no earlier than the readouts a change in a
+  measured arm depends on; where the earliest such pattern is past the
+  drive or readout that plays with the change, another no earlier than the
+  line and the tone at the rounds read that is not past it, where there is
+  one. Where raising a round's first change of a tone to the round
+  before's last change of it raises that last change too, that loop's
+  period rises instead, and no other loop's changes move. Changes merged
+  once after a loop are checked against the rounds before them like any
+  other. A reading that needs more stack than the
+  compiling thread can spare runs again on a thread of its own, where LLVM
+  runs threads. Where the line cannot be read (loops more than six deep, or
+  a reading past its steps or its stack), the change is at the drive or
+  readout on its line that plays with it: in its round, the next round, or
+  after its loops; where no such pulse holds it, compiling stops with an
+  error. The limits: a change can start before its line is ready
+  where a drive on another line plays with it sooner (it is held at that
+  drive), or where a kept loop carries its tone through a branch on a
+  measurement (the tone is read as free at the start of each round); and
+  where the rounds of a kept loop do not free the line on one start and
+  period per loop (its first round, most often), the change is later in
+  some rounds than written out, so the loop kept and written out give some
   drives other phases, and the change can then be past the drive or
-  readout that plays with it. On random programs whose lines are busy
-  before a nest of loops, about 2.4% of programs place a change past that
-  pulse (before: about 33%). In a loop that states its period
+  readout that plays with it (and a later change of its tone before it). On random programs whose lines are busy
+  before a nest of loops, about 1.1% of programs place a change past
+  that pulse (before: about 33%). In a loop that states its period
   (`pulse.period_cycles`, `pulse.round_period`), a change repeats with that
   period. The changes a kept loop makes in every round at one cycle, or
   with the period it states, on a tone it does not play (on a line it only

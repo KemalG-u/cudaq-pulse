@@ -1338,3 +1338,56 @@ def test_a_retune_after_measured_arms_starts_after_them(kernel):
         for piece, start in zip(pieces, [0, place], strict=True):
             stitched += pulse_phases(piece.export_to_controller(), start)
         assert_same_phases(stitched, whole, place)
+
+
+_BRANCH_THEN_RETUNE = """\
+!d = !pulse.drive_line
+!r = !pulse.readout_line
+!t = !pulse.tone
+!w = !pulse.waveform
+!m = !pulse.measurement
+module {
+  func.func @main() attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {
+    %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
+    %q1 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit
+    %d0, %t0 = pulse.get_drive_line %q0 {frequency_hz = 5.0e9 : f64} : (!pulse.qudit) -> (!d, !t)
+    %r0, %u0 = pulse.get_readout_line %q1 {frequency_hz = 5.1e9 : f64} : (!pulse.qudit) -> (!r, !t)
+    %c4 = arith.constant 4 : i64
+    %c12 = arith.constant 12 : i64
+    %a = arith.constant 0.1 : f64
+    %z = arith.constant 0.0 : f64
+    %f = arith.constant 1.0e6 : f64
+    %x = pulse.square %c4, %a, %z : i64, f64, f64 -> !w
+    %r1, %u1, %m = pulse.readout %r0, %x, %u0, iq
+        <{duration_cycles = 4 : i64, start_cycles = 0 : i64}> : !r, !w, !t -> !r, !t, !m
+    %bit = pulse.is_set %m : !m -> i1
+    %y = pulse.square %c12, %a, %z : i64, f64, f64 -> !w
+    %e:2 = scf.if %bit -> (!d, !t) {
+      %d1, %t1 = pulse.drive %d0, %y, %t0
+          <{duration_cycles = 12 : i64, start_cycles = 4 : i64}> : !d, !w, !t -> !d, !t
+      scf.yield %d1, %t1 : !d, !t
+    } else {
+      scf.yield %d0, %t0 : !d, !t
+    }
+    %t2 = pulse.shift_frequency %e#1, %f
+        <{duration_cycles = 0 : i64, start_cycles = RETUNE : i64}> : !t, f64 -> !t
+    %d3, %t3 = pulse.drive %e#0, %y, %t2
+        <{duration_cycles = 12 : i64, start_cycles = 100 : i64}> : !d, !w, !t -> !d, !t
+    return
+  }
+}
+"""
+
+
+def test_a_cut_after_a_retune_that_starts_inside_a_measured_drive_is_refused():
+    # Starts set by hand: the retune after the branch starts at cycle 8,
+    # inside the drive of the branch (cycles 4 to 16). When it takes effect,
+    # and so the tone's phase at the cut, depends on the outcome.
+    from cudaq_pulse._native import _cudaq_pulse_native as native
+
+    inside = native.MLIRPipeline().parse_to_module(_BRANCH_THEN_RETUNE.replace("RETUNE", "8"))
+    with pytest.raises(Exception, match="depends on the branch's outcome"):
+        inside.program_window(50, 300, {}, math.nan)
+    # Started where the drive ends, the cut is made.
+    after = native.MLIRPipeline().parse_to_module(_BRANCH_THEN_RETUNE.replace("RETUNE", "16"))
+    assert after.program_window(50, 300, {}, math.nan) is not None
