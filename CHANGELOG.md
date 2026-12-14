@@ -3192,11 +3192,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   once after a loop are checked against the rounds before them like any
   other. A reading that needs more stack than the
   compiling thread can spare runs again on a thread of its own, where LLVM
-  runs threads. Where the line cannot be read (loops more than six deep, or
-  a reading past its steps or its stack), the change is at the drive or
-  readout on its line that plays with it: in its round, the next round, or
-  after its loops; where no such pulse holds it, compiling stops with an
-  error. The limits: a change can start before its line is ready
+  runs threads. Where the line is not read (loops more than six deep, a
+  nest whose reading would take more steps than it may, or a reading past
+  its steps or its stack), the change is at the drive or readout that plays
+  with it: in its round, the next round, or after its loops; where none
+  does, once the program has ended. The limits: a change can start before
+  its line is ready
   where a drive on another line plays with it sooner (it is held at that
   drive), or where a kept loop carries its tone through a branch on a
   measurement (the tone is read as free at the start of each round); and

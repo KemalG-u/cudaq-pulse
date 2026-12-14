@@ -266,10 +266,11 @@ iteration or its arms made). In a loop kept rolled, a change has one start
 and a period per loop (the period a loop states, if it states one): the
 earliest that no iteration is before, that keeps each iteration's change
 after the one before, and that is no earlier than the readouts it depends
-on. Where the line cannot be read (loops more than six deep, or a reading
-past its steps or its stack), the change is at the drive or readout on its
-line that plays with it, in its iteration, the next one or after its loops;
-where no such pulse holds it, compiling stops with an error. Where the
+on. Where the line is not read (loops more than six deep, a nest whose
+reading would take more steps than it may, or a reading past its steps or
+its stack), the change is at the drive or readout that plays with it, in its
+iteration, the next one or after its loops (as where the line is read and
+that pulse comes first); where none does, once the program has ended. Where the
 iterations free the line at times no one start and period give (the first
 one differing, typically), the change is later in some iterations than in
 the loop written out, and can then be past the drive or readout that plays

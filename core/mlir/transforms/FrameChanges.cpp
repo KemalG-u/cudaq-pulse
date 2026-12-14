@@ -84,6 +84,7 @@
 // frame changes, loops and branches carry, each change staying where it is
 // written.
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <deque>
@@ -141,10 +142,8 @@ namespace coupled {
 /// coupling line: this file compiled as the variant that knows its ops
 /// (Variant.h). Whether it changed the module. With `place` each change gets
 /// its place, an outcome usable `latency` cycles after its readout ends;
-/// either way the marks are set again from the code. `refused` is set where
-/// a change could not be placed (with an error).
-bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency,
-                      bool *refused = nullptr);
+/// either way the marks are set again from the code.
+bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency);
 } // namespace coupled
 } // namespace pulse
 #endif
@@ -876,8 +875,6 @@ public:
     // waits, pulses and syncs before it there: no round makes it earlier.
     mlir::Operation *by = nullptr;
     bool fallback = false, unread = false;
-    // The drive or readout an unread line puts the change at.
-    mlir::Operation *unreadAt = nullptr;
     std::optional<Time> time = freeAt(change->getOperand(0));
     // A tone a kept loop's rounds carry: where it is free read at the
     // rounds that bound it, as its line is.
@@ -893,9 +890,9 @@ public:
       if (!reached) {
         by = change;
         unread = true;
-        reached = nextPulse(change->getResult(0), depth, true, &unreadAt);
+        reached = nextPulse(change->getResult(0), depth);
         if (!reached && depth)
-          reached = pulseAfter(change, depth, &unreadAt);
+          reached = pulseAfter(change, depth);
         if (!reached)
           reached = Time{programEnd(change), {}};
         reached->periods.resize(depth, 0);
@@ -1042,27 +1039,58 @@ public:
         source = change;
       fallback = true;
     }
-    // Placed at a drive or readout where its line was not read: right only
-    // where that pulse is on the change's line (the line is free by then)
-    // and the change is made at it, not after it; else an error.
-    if (unread && unreadAt && !fallback) {
-      llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
-      if (tracer(lineOf(unreadAt)) != tracer(line) ||
-          !atOrAfter(*reached, *time, loops)) {
-        change->emitError(
-            "where the line of this change of a tone is free could not be "
-            "read in the steps or the stack a reading may take, and no "
-            "drive or readout on that line that plays with the change is "
-            "where it can be made");
-        unreadFailed = true;
-      }
-    }
     finish(change, std::move(*time), source, opener, depth, fallback, reached);
   }
 
-  /// Whether a change was left where its unread line would make it wrong
-  /// (place() emitted the error).
-  bool unreadFailed = false;
+  /// The most steps a reading may be expected to take, as stepsBefore
+  /// counts them.
+  static constexpr int64_t kReadingSteps = 1 << 14;
+
+  /// The steps a reading can take in the nest of `loop`: for each of up to
+  /// five of its rounds (the first four and the last), each op of its body
+  /// and the steps of each loop in it.
+  int64_t nestSteps(mlir::scf::ForOp loop) {
+    if (auto found = nestMemo.find(loop.getOperation());
+        found != nestMemo.end())
+      return found->second;
+    int64_t body = 0;
+    loop.getBody()->walk<mlir::WalkOrder::PreOrder>(
+        [&](mlir::Operation *op) {
+          if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+            body = std::min(body + nestSteps(inner), kReadingSteps + 1);
+            return mlir::WalkResult::skip();
+          }
+          ++body;
+          return mlir::WalkResult::advance();
+        });
+    int64_t own = std::clamp<int64_t>(tripsOf(loop).value_or(5), 1, 5);
+    int64_t steps = std::min(own * body, kReadingSteps + 1);
+    nestMemo[loop.getOperation()] = steps;
+    return steps;
+  }
+
+  /// An estimate, before reading, of the steps a reading for `change` can
+  /// take: the most of a nest of loops up to the outermost op around it, in
+  /// its function.
+  int64_t stepsBefore(mlir::Operation *change) {
+    mlir::Operation *top = change;
+    while (top->getParentOp() &&
+           !mlir::isa<mlir::func::FuncOp>(top->getParentOp()))
+      top = top->getParentOp();
+    if (auto found = prefixMemo.find(top); found != prefixMemo.end())
+      return found->second;
+    // Once per block: the most up to each op.
+    int64_t most = 0;
+    for (mlir::Operation &op : *top->getBlock()) {
+      op.walk<mlir::WalkOrder::PreOrder>([&](mlir::scf::ForOp loop) {
+        most = std::max(most, nestSteps(loop));
+        return mlir::WalkResult::skip();
+      });
+      prefixMemo[&op] = most;
+    }
+    return prefixMemo[top];
+  }
+  llvm::DenseMap<mlir::Operation *, int64_t> nestMemo, prefixMemo;
 
   /// For a change right after a loop or branch: `time` raised to no earlier
   /// than the changes of its tone the loop's last round or the branch's
@@ -1644,6 +1672,10 @@ private:
   /// three loops, or one whose trips are not known.
   std::optional<Time> sampledReady(mlir::Operation *change, mlir::Value line,
                                    size_t depth) {
+    // A reading expected to take more steps than kReadingSteps is not
+    // begun: the change is held as where the line is not read.
+    if (stepsBefore(change) > kReadingSteps)
+      return std::nullopt;
     outOfStack = false;
     std::optional<Time> found = readSampled(change, line, depth);
     // A reading that took more stack than a thread may have to spare is
@@ -5159,11 +5191,8 @@ private:
   /// through frame changes and, with `intoLoops`, into the loops the tone
   /// is passed to.
   std::optional<Time> nextPulse(mlir::Value tone, size_t depth,
-                                bool intoLoops = true,
-                                mlir::Operation **found = nullptr) {
+                                bool intoLoops = true) {
     mlir::Operation *first = firstPulse(tone, intoLoops);
-    if (found)
-      *found = first;
     if (!first)
       return std::nullopt;
     Time time = timeOf(first, 0);
@@ -5174,8 +5203,7 @@ private:
   /// Where no drive or readout after `change` in its round plays with it:
   /// the first that does, the next round's (a round later) or the first
   /// after the loops it leaves (in every round of those).
-  std::optional<Time> pulseAfter(mlir::Operation *change, size_t depth,
-                                 mlir::Operation **found = nullptr) {
+  std::optional<Time> pulseAfter(mlir::Operation *change, size_t depth) {
     mlir::Value tone = change->getResult(0);
     llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
     // A pulse in loops the change is not in: at their first rounds.
@@ -5190,11 +5218,8 @@ private:
       return time;
     };
     for (int hops = 0; tone && hops < 16; ++hops) {
-      if (mlir::Operation *first = firstPulse(tone, true)) {
-        if (found)
-          *found = first;
+      if (mlir::Operation *first = firstPulse(tone, true))
         return inRounds(first, timeOf(first, 0));
-      }
       // The end of the tone's changes, and where it is yielded.
       while (tone.hasOneUse() && isFrameChange(*tone.getUsers().begin()))
         tone = tone.getUsers().begin()->getResult(0);
@@ -5211,8 +5236,6 @@ private:
         // round later.
         if (mlir::Operation *first =
                 firstPulse(loop.getRegionIterArg(index), true)) {
-          if (found)
-            *found = first;
           size_t level = pulse::enclosingLoops(loop).size();
           Time time = timeOf(first, 0);
           if (time.periods.size() > level)
@@ -6289,12 +6312,12 @@ bool placeAndMark(mlir::ModuleOp module, int64_t latency,
                   bool *failed = nullptr,
                   llvm::DenseSet<mlir::Operation *> *holding = nullptr,
                   const llvm::DenseSet<mlir::Operation *> *only = nullptr,
-                  LineReadings *readings = nullptr, bool *refused = nullptr) {
+                  LineReadings *readings = nullptr) {
 #if PULSE_COUPLED == 0
   // A module that holds a coupling line is placed by the variant of this
   // file that knows its ops (Variant.h).
   if (pulse::saysCouplingLines(module)) [[unlikely]]
-    return pulse::coupled::placeToneChanges(module, Place, latency, refused);
+    return pulse::coupled::placeToneChanges(module, Place, latency);
 #endif
   mlir::MLIRContext *context = module.getContext();
   bool persistent = pulse::persistentFrames(module);
@@ -6434,8 +6457,6 @@ bool placeAndMark(mlir::ModuleOp module, int64_t latency,
       }
 #endif
     changed |= changes;
-    if (placement.unreadFailed && refused)
-      *refused = true;
     // Without a frame change, none is pending anywhere.
     if (persistent || !changes)
       continue;
@@ -6533,11 +6554,8 @@ struct PulseFrameChangesPass
     llvm::DenseSet<mlir::Operation *> holding, touched;
     // The lines read once for both placings: the merge moves only changes.
     LineReadings readings;
-    bool refused = false;
     bool changed = placeAndMark<true>(module, readoutLatency, &unsettled,
-                                      &holding, nullptr, &readings, &refused);
-    if (refused)
-      return signalPassFailure();
+                                      &holding, nullptr, &readings);
     // Last, once every change has its place: the changes a kept loop makes
     // at one cycle in every round made once after it, and the changes of
     // their tones placed again after them.
@@ -6548,9 +6566,7 @@ struct PulseFrameChangesPass
       unsettled = false;
       merged = true;
       placeAndMark<true>(module, readoutLatency, &unsettled, &holding, &touched,
-                         &readings, &refused);
-      if (refused)
-        return signalPassFailure();
+                         &readings);
     }
     if ((unsettled || merged) && unsettledFloors(module))
       return signalPassFailure();
@@ -6589,11 +6605,7 @@ struct PulseFrameChangesPass
     mlir::FailureOr<bool> stood = pulse::standInForCalls(*standing);
     if (mlir::failed(stood) || !*stood)
       return stood;
-    bool refused = false;
-    placeAndMark<true>(*standing, readoutLatency, &unsettled, nullptr, nullptr,
-                       nullptr, &refused);
-    if (refused)
-      return mlir::failure();
+    placeAndMark<true>(*standing, readoutLatency, &unsettled);
     for (auto copy : standing->getOps<mlir::func::FuncOp>()) {
       auto function =
           module.lookupSymbol<mlir::func::FuncOp>(copy.getSymName());
@@ -6657,10 +6669,8 @@ bool pulse::hasFrameChangeWork(mlir::Operation *op) {
 #else
 namespace pulse {
 inline namespace coupled {
-bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency,
-                      bool *refused) {
-  return place ? ::placeAndMark<true>(module, latency, nullptr, nullptr,
-                                      nullptr, nullptr, refused)
+bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency) {
+  return place ? ::placeAndMark<true>(module, latency)
                : ::placeAndMark<false>(module, latency);
 }
 } // namespace coupled

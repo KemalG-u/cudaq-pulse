@@ -1410,10 +1410,9 @@ def _change_places(scheduled) -> list[tuple]:
 )
 def test_a_loop_that_does_not_settle_moves_no_change_of_another_loop(source, policy, tmp_path):
     # The loop whose period rises redoes only its own changes: those of the
-    # program before it are where they are without it. (Late 518's last
-    # set_phase, on a tone its rounds carry through measured arms, still
-    # moves under every policy: such a tone is read as free at each round's
-    # start. It is not compared.)
+    # program before it are where they are without it. (Under alap late
+    # 518's last set_phase is held at the drive that plays it, which the
+    # inserted loop moves: it is at that drive's start in both.)
     program = {"late 518": LATE_518, "late 210": LATE_210}[source]
     lines = program.splitlines(keepends=True)
     at = max(i for i, line in enumerate(lines) if line.startswith("    drive(d0, square(16"))
@@ -1430,9 +1429,15 @@ def test_a_loop_that_does_not_settle_moves_no_change_of_another_loop(source, pol
             quantum_system=system,
         ).lower(*system.qudits[:3])
         places.append(_change_places(scheduled))
+        if source == "late 518":
+            top = scheduled._module.site_tree()[1]
+            last = max(i for i, node in enumerate(top) if node[0] == "set_phase")
+            drive = next(
+                node for node in top[last + 1 :] if node[0] == "drive" and node[3] == top[last][3]
+            )
+            assert top[last][4] == drive[4], (name, top[last][4], drive[4])
     alone, both_places = places
     if source == "late 518":
-        assert alone[-1][0] == "set_phase" and alone[-1][2] == ()
         alone = alone[:-1]
     assert both_places[: len(alone)] == alone
 
@@ -1664,17 +1669,30 @@ def test_a_change_is_after_the_changes_of_the_rounds_before(name, policy, tmp_pa
             assert not _past(scheduled), (threshold, _past(scheduled)[:3])
 
 
-def test_an_unread_line_with_no_pulse_on_it_to_hold_the_change_is_an_error(tmp_path):
-    # The nest is too deep to read where d1 is free, and the next pulse that
-    # plays with the change is on d0: the change could be made before d1 is
-    # free there, so compiling stops with an error.
+def test_an_unread_line_with_no_pulse_to_hold_the_change_puts_it_after_the_program(tmp_path):
+    # The nest is too deep to read where d1 is free, and no drive or readout
+    # plays with the change: it is made once every op of the program has
+    # ended, never before d1 is free.
+    source = _nest_source("deep").replace("        drive(d1, square(16, 0.1))\n", "")
+    program = _loaded(source, tmp_path)
+    system = ladder_target(4)
+    for policy in ("asap", "alap"):
+        scheduled = pulse.compile(
+            pulse.kernel(program), schedule=policy, unroll_threshold=ROLLED, quantum_system=system
+        ).lower(*system.qudits[:3])
+        assert not _early(scheduled, {}), (policy, _early(scheduled, {})[:3])
+
+
+def test_an_unread_line_holds_the_change_at_a_drive_on_another_line(tmp_path):
+    # As where the line is read: the drive on d0 that plays with the change
+    # holds it, without an error.
     source = _nest_source("deep").replace(
         "        drive(d1, square(16, 0.1))\n",
         "        drive(d0, square(16, 0.1), tone=d1.tone)\n",
     )
     program = _loaded(source, tmp_path)
     system = ladder_target(4)
-    with pytest.raises(Exception, match="could not be read"):
-        pulse.compile(
-            pulse.kernel(program), schedule="asap", unroll_threshold=ROLLED, quantum_system=system
-        ).lower(*system.qudits[:3])
+    scheduled = pulse.compile(
+        pulse.kernel(program), schedule="asap", unroll_threshold=ROLLED, quantum_system=system
+    ).lower(*system.qudits[:3])
+    assert not _past(scheduled), _past(scheduled)[:3]
