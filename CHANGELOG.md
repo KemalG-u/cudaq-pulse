@@ -3179,8 +3179,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the arms of a branch made, under every policy and around kept calls. In
   a kept loop, where its line or its tone is free is read at the first four
   rounds and the last round of each loop (for a line in two loops or more,
-  in closed form: where it is free in the first round of every loop and
-  each loop's rise in its rounds after), and the change takes a start and
+  each loop read once for where the lines or the tone it takes are free, as
+  the rounds around it move its ops by their periods), and the change takes
+  a start and
   periods that no round is before, that keep each round's change after the
   round before's, and that are no earlier than the readouts a change in a
   measured arm depends on; where the earliest such pattern is past the
