@@ -1550,3 +1550,103 @@ def test_a_load_names_the_call_whose_op_starts_it_refuses(
     with pytest.raises(pulse.CompilationError) as refused:
         pulse.load(_stated(op_starts, duration, after), entry="kernel", qudits=system.qudits[:2])
     assert str(refused.value).splitlines()[0].startswith("load: " + message)
+
+
+def _kept_and_in_place(program: Program, policy: str, machine=None) -> tuple:
+    """*program* kept and written in place, each scheduled under *policy*."""
+    out = []
+    for form in ("kept", "in_place"):
+        module = native.MLIRPipeline().parse_to_module(program.text(form, machine))
+        module.schedule(policy, **(LIMITS if "rcp" in policy else {}))
+        module.run_passes(["pulse-verify"])
+        out.append(module)
+    return tuple(out)
+
+
+# Nine rounds of y on q2, x on q0 and dz2 on q1 and q0, then h on q1, with
+# q0's lines 3 cycles late.
+_DELAYED_DZ2 = Program(
+    3, [(9, [("y", (2,), 2), ("x", (0,), 2), ("dz2", (1, 0), 0)]), (None, [("h", (1,), 0)])]
+)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_call_on_delayed_lines_lasts_until_its_operations_placed_end(policy, system):
+    # The copy of dz2 for q0's delay lasts 43 cycles, its change at the end;
+    # placed as written in place, the change is made as soon as q0's x is
+    # done, and the call ends with its drive: h on q1 then follows the call
+    # where the schedule placed it, as it follows dz2 written in place.
+    from cudaq_pulse import Controller, ControlSystem
+    from cudaq_pulse.controller import DriveLine
+
+    from tests._calls_kept_programs import Machine
+
+    machine = Machine((1, 1), (1, 0, 1, 0), (), (3, 0, 0, 0))
+    kept, in_place = _kept_and_in_place(_DELAYED_DZ2, policy, machine)
+    assert [r[:6] for r in kept.loop_timings()] == [r[:6] for r in in_place.loop_timings()]
+    for call in re.findall(r"pulse\.call @dz2\S* .*", kept.print()):
+        starts = re.search(r"op_starts = array<i64: (\d+), (\d+)>", call)
+        if starts:
+            drive, change = int(starts.group(1)), int(starts.group(2))
+            assert f"duration_cycles = {max(drive + 40, change)} :" in call
+    clock = system.clock_ghz
+    control = ControlSystem(
+        controllers=[
+            Controller(
+                clock_ghz=clock,
+                drive_lines=[DriveLine(q, delay_ns=3 / clock if q == 0 else 0) for q in range(17)],
+                readout_lines=list(range(17)),
+            )
+        ],
+        max_concurrent_drives=2,
+        max_concurrent_readouts=1,
+    )
+    loaded = {}
+    for form in ("kept", "in_place"):
+        program = pulse.load(
+            _DELAYED_DZ2.text(form),
+            entry="kernel",
+            qudits=system.qudits[:3],
+            schedule=policy,
+            control_system=control,
+        )
+        loaded[form] = sorted(
+            (e["kind"], e["qudit"], e["start_cycles"], e["duration_cycles"])
+            for e in program.export_to_controller()["events"]
+        )
+    assert loaded["kept"] == loaded["in_place"]
+
+
+# A loop of calls that only change tones, after gates that leave those tones
+# busy: each call starts where its change is placed.
+_TONES_ONLY = Program(
+    3,
+    [
+        (None, [("pz2", (2, 1), 0), ("cx", (0, 2), 0), ("pz2", (0, 2), 0)]),
+        (None, [("h", (1,), 0), ("zc", (1,), 2), ("pz2", (2, 1), 0)]),
+        (3, [("fc", (0,), 0), ("pz2", (1, 0), 0), ("fc", (1,), 0)]),
+    ],
+)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_call_that_only_changes_tones_starts_at_its_change(policy):
+    kept, in_place = _kept_and_in_place(_TONES_ONLY, policy)
+    printed = kept.print()
+    for name in ("fc", "zc", "pz2"):
+        for call in re.findall(rf"pulse\.call @{name}\(.*", printed):
+            assert "op_starts" not in call and "duration_cycles = 0 :" in call
+    assert [r[:6] for r in kept.loop_timings()] == [r[:6] for r in in_place.loop_timings()]
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_tone_change_on_a_delayed_line_is_read_as_written_in_place(policy):
+    # Two rounds of zc on q1 and on q2, whose lines are 3 cycles late: no
+    # pulse moves, so the changes are read where they are placed, in the
+    # loop's timings, kept as written in place.
+    from tests._calls_kept_programs import Machine
+
+    machine = Machine((1, 4), (1, 0, 0, 1), (), (5, 3, 3, 0))
+    program = Program(3, [(2, [("zc", (1,), 2), ("zc", (2,), 2)])])
+    kept, in_place = _kept_and_in_place(program, policy, machine)
+    assert [r[:6] for r in kept.loop_timings()] == [r[:6] for r in in_place.loop_timings()]

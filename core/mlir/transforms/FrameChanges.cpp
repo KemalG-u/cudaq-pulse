@@ -3969,23 +3969,30 @@ struct PulseFrameChangesPass
         starts.assign(call.getOpStarts().begin(), call.getOpStarts().end());
       }
       int64_t start = *call.getStartCycles();
+      // Where the call's operations ended before their changes moved: a
+      // call that lasts longer was given that length by its schedule.
+      int64_t before = 0;
+      for (auto [op, at] : llvm::zip(ops, starts))
+        before =
+            std::max(before, at + pulse::calls::durationCycles(op).value_or(0));
       for (auto [place, at] : changes) {
         if (place < 0 || place >= static_cast<int64_t>(starts.size()))
           return false;
         starts[place] = at - start;
       }
-      // A change before the call's first operation starts the call there.
+      // A call starts at its first operation: a change placed before it
+      // starts the call earlier, and a call whose operations all moved later
+      // (one that only changes tones) starts later.
       int64_t earliest = *llvm::min_element(starts);
-      if (earliest < 0) {
-        start += earliest;
-        for (int64_t &at : starts)
-          at -= earliest;
-      }
-      // A call that only changes tones lasts as its changes placed do.
+      start += earliest;
+      for (int64_t &at : starts)
+        at -= earliest;
+      // A call lasts as its operations placed do, where its schedule did not
+      // make it longer: an operation that moved earlier does not hold the
+      // lines the call takes (a change at the end of a copy for delays).
       bool alone = periodOf.contains(number);
-      int64_t end = alone ? 0
-                          : call.getDurationCycles().value_or(0) -
-                                std::min<int64_t>(earliest, 0);
+      int64_t duration = call.getDurationCycles().value_or(0);
+      int64_t end = alone || duration <= before ? 0 : duration - earliest;
       for (auto [op, at] : llvm::zip(ops, starts))
         end = std::max(end, at + pulse::calls::durationCycles(op).value_or(0));
       bool own = alone || earliest >= 0;

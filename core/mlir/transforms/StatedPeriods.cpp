@@ -85,11 +85,14 @@ public:
     seen = function;
     lines.reset();
     clocks.reset();
+    changesLate = false;
     if (!function || scheduleStateOf(function) != ScheduleState::Placed)
       return;
     clocks.emplace(function->getParentOfType<mlir::ModuleOp>());
-    if (clocks->delayed())
+    if (clocks->delayed()) {
       lines.emplace(*clocks);
+      changesLate = movesAPulse(function);
+    }
   }
 
   int64_t delay(mlir::Operation *op) {
@@ -98,10 +101,8 @@ public:
     // A change the tone-changes pass placed before its line's delay is
     // over (nothing on the line before it) is not that late: no further
     // back than cycle 0.
-    if (mlir::isa<ShiftPhaseOp, SetPhaseOp, ShiftFrequencyOp, SetFrequencyOp>(
-            op))
-      return std::min(ofTone(op->getOperand(0)),
-                      std::max<int64_t>(startCycles(op).value_or(0), 0));
+    if (isChange(op))
+      return changeDelay(op->getOperand(0), startCycles(op).value_or(0));
     return lines->of(op);
   }
 
@@ -123,6 +124,13 @@ public:
     return callee && !callee.isExternal() && placedInPlace(call, callee);
   }
 
+  /// Whether the function `call` runs is defined in the module.
+  bool defined(CallOp call) {
+    auto callee = symbols.lookupNearestSymbolFrom<mlir::func::FuncOp>(
+        call, call.getCalleeAttr());
+    return callee && !callee.isExternal();
+  }
+
   std::optional<std::pair<int64_t, int64_t>> callSpan(CallOp call,
                                                       size_t rank) {
     auto callee = symbols.lookupNearestSymbolFrom<mlir::func::FuncOp>(
@@ -141,6 +149,99 @@ public:
   }
 
 private:
+  static bool isChange(mlir::Operation *op) {
+    return mlir::isa<ShiftPhaseOp, SetPhaseOp, ShiftFrequencyOp,
+                     SetFrequencyOp>(op);
+  }
+
+  /// How late a change of `tone` at `start` is read: its line's delay, no
+  /// further back than cycle 0, in a function the delays moved a pulse of.
+  /// Where they moved none (only changes stand on delayed lines), the
+  /// function is read as one they did not place, as the same operations
+  /// written in place are.
+  int64_t changeDelay(mlir::Value tone, int64_t start) {
+    if (!changesLate)
+      return 0;
+    return std::min(ofTone(tone), std::max<int64_t>(start, 0));
+  }
+
+  /// Whether the delays moved an operation of `function` other than a
+  /// change: its own, or one of a copy for delays a call of it runs.
+  bool movesAPulse(mlir::func::FuncOp function) {
+    bool moved = false;
+    function.walk([&](mlir::Operation *op) {
+      if (auto call = mlir::dyn_cast<CallOp>(op)) {
+        auto callee = symbols.lookupNearestSymbolFrom<mlir::func::FuncOp>(
+            call, call.getCalleeAttr());
+        moved = callee && !callee.isExternal() &&
+                (placedInPlace(call, callee) ? callMoves(call, callee)
+                                             : copyMoves(callee));
+      } else {
+        moved = lines->of(op) != 0;
+      }
+      return moved ? mlir::WalkResult::interrupt()
+                   : mlir::WalkResult::advance();
+    });
+    return moved;
+  }
+
+  /// Whether `call`, placed in place, plays an operation other than a
+  /// change on a line it takes with a delay.
+  bool callMoves(CallOp call, mlir::func::FuncOp callee) {
+    llvm::DenseMap<mlir::Value, int64_t> late;
+    for (mlir::BlockArgument argument : callee.getArguments())
+      if (isLineOrTone(argument.getType()) &&
+          argument.getArgNumber() < call.getArgs().size())
+        late[argument] = ofTone(call.getArgs()[argument.getArgNumber()]);
+    for (mlir::Operation &op : callee.getBody().front().without_terminator()) {
+      if (!isChange(&op) && calls::startCycles(&op) &&
+          op.getNumOperands() > 0 && late.lookup(op.getOperand(0)) != 0 &&
+          isOneOf<DriveOp, ReadoutOp, ProbeOp, WaitOp>(&op))
+        return true;
+      // The n-th line or tone of a type an op gives is the version of the
+      // n-th it takes of that type.
+      llvm::DenseMap<mlir::Type, unsigned> given;
+      for (mlir::Value result : op.getResults()) {
+        if (!isLineOrTone(result.getType()))
+          continue;
+        unsigned nth = given[result.getType()]++;
+        for (mlir::Value operand : op.getOperands())
+          if (operand.getType() == result.getType() && nth-- == 0) {
+            if (auto found = late.find(operand); found != late.end())
+              late[result] = found->second;
+            break;
+          }
+      }
+    }
+    return false;
+  }
+
+  /// Whether the copy for delays `callee` starts an operation other than a
+  /// change later than the function it was made from.
+  bool copyMoves(mlir::func::FuncOp callee) {
+    auto [found, made] = moves.try_emplace(callee, false);
+    if (!made || !callee->hasAttr(kLineDelaysAttr))
+      return found->second;
+    auto from =
+        callee->getAttrOfType<mlir::FlatSymbolRefAttr>(kScheduledFromAttr);
+    auto source =
+        from ? symbols.lookupNearestSymbolFrom<mlir::func::FuncOp>(callee, from)
+             : mlir::func::FuncOp();
+    auto starts = [](mlir::func::FuncOp function) {
+      llvm::SmallVector<int64_t> out;
+      if (function && !function.isExternal())
+        for (mlir::Operation &op :
+             function.getBody().front().without_terminator())
+          if (!isChange(&op))
+            if (std::optional<int64_t> at = calls::startCycles(&op))
+              out.push_back(*at);
+      return out;
+    };
+    // Without the function it was made from, a copy is taken to move one.
+    found->second = !source || starts(callee) != starts(source);
+    return found->second;
+  }
+
   /// The delay of the line `tone` was fetched with.
   int64_t ofTone(mlir::Value tone) {
     mlir::Operation *allocation = trace(tone);
@@ -218,9 +319,11 @@ private:
           if (stated == given.end())
             return;
           start = stated->second;
-          if (mlir::isa<ShiftPhaseOp, SetPhaseOp, ShiftFrequencyOp,
-                        SetFrequencyOp>(op))
-            late = std::min(late, std::max<int64_t>(callStart + *start, 0));
+          if (isChange(op))
+            late =
+                changesLate
+                    ? std::min(late, std::max<int64_t>(callStart + *start, 0))
+                    : 0;
         }
         if (!start)
           return;
@@ -244,6 +347,9 @@ private:
   mlir::func::FuncOp seen;
   std::optional<ClockAttributes> clocks;
   std::optional<LineDelays> lines;
+  /// Whether a change of the function is read its line's delay late.
+  bool changesLate = false;
+  llvm::DenseMap<mlir::Operation *, bool> moves;
 };
 
 /// One round of a scheduled loop: where its first op starts and its last
@@ -317,11 +423,16 @@ Round readRound(mlir::scf::ForOp loop, int64_t stated, Undelay &undelay,
       if (!isLineOrTone(operand.getType()))
         continue;
       int64_t from = at, done = end;
-      if (call)
+      if (call) {
         if (auto span = undelay.callSpan(call, rank++)) {
           from = *start + span->first;
           done = *start + span->second;
+        } else if (undelay.defined(call)) {
+          // Nothing the call runs plays on it: as written in place, the
+          // call does not hold it.
+          continue;
         }
+      }
       mlir::Operation *line = trace(operand);
       if (!line)
         continue;

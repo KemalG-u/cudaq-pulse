@@ -111,6 +111,18 @@ class Emitter:
         )
         return on[0], tone
 
+    def set_phase(self, on: Line, phase: float, start: int = 0) -> Line:
+        value, tone = self.number(phase), self.name()
+        self.op(f"{tone} = pulse.set_phase {on[1]}, {value}{self._at(start, 0)} : {T}, f64 -> {T}")
+        return on[0], tone
+
+    def shift_frequency(self, on: Line, hertz: float, start: int = 0) -> Line:
+        value, tone = self.number(hertz), self.name()
+        self.op(
+            f"{tone} = pulse.shift_frequency {on[1]}, {value}{self._at(start, 0)} : {T}, f64 -> {T}"
+        )
+        return on[0], tone
+
 
 # What a gate does: the emitter, its amplitude's name, the lines of its
 # qudits; the lines it leaves. The starts are a gate's own schedule, which
@@ -151,6 +163,27 @@ def _late(e: Emitter, amplitude: str, lines: Sequence[Line]) -> list[Line]:
     control, target = e.sync(lines[0], target)
     control = e.drive(control, 24, amplitude, 40)
     return [control, target]
+
+
+def _zc(e: Emitter, amplitude: str, lines: Sequence[Line]) -> list[Line]:
+    # Only changes a tone.
+    return [e.shift_phase(lines[0], 0.3, 0)]
+
+
+def _fc(e: Emitter, amplitude: str, lines: Sequence[Line]) -> list[Line]:
+    # Only changes a tone's frequency.
+    return [e.shift_frequency(lines[0], 0.001, 0)]
+
+
+def _dz2(e: Emitter, amplitude: str, lines: Sequence[Line]) -> list[Line]:
+    # Drives the first qudit, then changes the frequency of the second's
+    # tone: on lines of other delays, its copy for them ends after its drive.
+    return [e.drive(lines[0], 40, amplitude, 0), e.shift_frequency(lines[1], 0.001, 40)]
+
+
+def _pz2(e: Emitter, amplitude: str, lines: Sequence[Line]) -> list[Line]:
+    # Only sets the phase of the second qudit's tone.
+    return [lines[0], e.set_phase(lines[1], 0.5, 0)]
 
 
 def _mz(e: Emitter, amplitude: str, lines: Sequence[Line]) -> list[Line]:
@@ -209,6 +242,10 @@ GATES = {
     "cx_tuned": Gate("cx_tuned", _cx(120), 0.21, qudits=2),
     "cz": Gate("late", _late, 0.15, qudits=2),
     "mz": Gate("mz", _mz, 0.1, readout=True),
+    "zc": Gate("zc", _zc, 0.1),
+    "fc": Gate("fc", _fc, 0.1),
+    "dz2": Gate("dz2", _dz2, 0.15, qudits=2),
+    "pz2": Gate("pz2", _pz2, 0.1, qudits=2),
 }
 # The pairs whose two-qudit gate has a definition of its own.
 TUNED = {(1, 0), (2, 1)}
