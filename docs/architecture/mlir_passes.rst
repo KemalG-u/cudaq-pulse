@@ -199,7 +199,16 @@ argument was fetched with where that is not the one just before it), and
 states ``pulse.line_delays``; the call lasts until the copy's last operation
 ends.
 
-Every call of a function without a loop is first written in place, each
+In a function that holds no loop or branch, on no grid, controllers or
+delayed line, without classical values, whose calls each run a function
+that places a drive, readout or wait of its own and takes only lines,
+tones and ``f64`` numbers (and, under resource limits, fits them), each
+call is one node of the schedule: the scheduler places its function's
+operations where the call is, in one pass, each by the rule of an
+operation written there, and keeps their starts by the call. The call then
+states them as below; nothing is written in place or scheduled again.
+
+Every other call of a function without a loop is first written in place, each
 operation noted with the call and its place in the function, and the
 function is scheduled as those operations written there are (line delays
 included). Each call is then made again where its operations were placed,

@@ -104,4 +104,22 @@ void handNotesOn(mlir::scf::ForOp loop);
 llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
                                              CallsInPlace &written);
 
+/// Whether the schedule passes place each call of `function` as one node of
+/// its schedule, its function's operations placed in one pass where the call
+/// is (ScheduleAlap.cpp): `function` holds no region, and each call would be
+/// written in place (writeCallsInPlace) with no copy under `limits`, of a
+/// function that takes lines, tones and f64 numbers and times a pulse or a
+/// wait of its own.
+bool callsPlacedAsNodes(mlir::func::FuncOp function,
+                        llvm::ArrayRef<int64_t> limits);
+
+/// A call placed as one node (callsPlacedAsNodes): `placed` has the start of
+/// each operation of `callee`'s body that the passes placed, else -1, and
+/// `lengths` the cycles of each. The call starts with its first operation
+/// and states their starts (op_starts) where they are not the callee's own,
+/// as foldCallsInPlace makes a call again from its operations in place.
+void writeCallNode(mlir::Operation *call, mlir::func::FuncOp callee,
+                   llvm::ArrayRef<int64_t> placed,
+                   llvm::ArrayRef<int64_t> lengths);
+
 } // namespace pulse

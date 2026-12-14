@@ -3024,4 +3024,123 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
   return {};
 }
 
+namespace {
+
+/// Whether a call of `callee` is placed as one node by the schedule passes
+/// (callsPlacedAsNodes): as writeCallsInPlace would write it in place, with
+/// no copy under `limits`, and with a drive, readout, probe or wait of its
+/// own, whose lengths it states without the values the call passes.
+bool placedAsNode(CallOp call, mlir::func::FuncOp callee,
+                  llvm::ArrayRef<int64_t> limits) {
+  if (!callee || callee.isExternal())
+    return false;
+  {
+    mlir::ScopedDiagnosticHandler quiet(
+        call.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
+    if (mlir::failed(checkPlaceable(call, callee)))
+      return false;
+  }
+  for (mlir::Type type : callee.getArgumentTypes())
+    if (!isLineOrTone(type) && !type.isF64())
+      return false;
+  mlir::Block &body = callee.getBody().front();
+  bool timed = false;
+  for (mlir::Operation &op : body) {
+    if (op.getNumRegions() > 0 || op.hasAttr(kReadoutNumberAttr) ||
+        op.hasAttr(kReadoutIterationAttr) || op.hasAttr(kCallThroughAttr))
+      return false;
+    if (auto wait = mlir::dyn_cast<WaitOp>(op))
+      if (op.hasAttr("classical.variable") || !waitCycles(wait))
+        return false;
+    timed |= isTimedOnLine(op);
+  }
+  return timed && (limits.empty() || fitsLimits(pulsesOf(callee), limits));
+}
+
+} // namespace
+
+bool callsPlacedAsNodes(mlir::func::FuncOp function,
+                        llvm::ArrayRef<int64_t> limits) {
+  auto module = function->getParentOfType<mlir::ModuleOp>();
+  if (!module || !function.getBody().hasOneBlock())
+    return false;
+  for (mlir::Operation &op : function.getBody().front())
+    if (op.getNumRegions() > 0)
+      return false;
+  llvm::DenseMap<mlir::Attribute, bool> named;
+  return !function
+              .walk([&](CallOp call) {
+                if (call.getStartCycles())
+                  return mlir::WalkResult::interrupt();
+                auto [entry, first] =
+                    named.try_emplace(call.getCalleeAttr(), false);
+                if (first)
+                  entry->second =
+                      placedAsNode(call,
+                                   module.lookupSymbol<mlir::func::FuncOp>(
+                                       call.getCalleeAttr()),
+                                   limits);
+                return entry->second ? mlir::WalkResult::advance()
+                                     : mlir::WalkResult::interrupt();
+              })
+              .wasInterrupted();
+}
+
+void writeCallNode(mlir::Operation *op, mlir::func::FuncOp callee,
+                   llvm::ArrayRef<int64_t> placed,
+                   llvm::ArrayRef<int64_t> lengths) {
+  auto call = mlir::cast<CallOp>(op);
+  mlir::Block &body = callee.getBody().front();
+  // As foldCallsInPlace makes a call again from its operations in place.
+  llvm::SmallVector<int64_t> places, at, ownAt;
+  int64_t first = std::numeric_limits<int64_t>::max();
+  int64_t ownFirst = std::numeric_limits<int64_t>::max();
+  for (auto [place, own] : llvm::enumerate(body.without_terminator())) {
+    std::optional<int64_t> stated = calls::startCycles(&own);
+    if (!stated)
+      continue;
+    places.push_back(static_cast<int64_t>(place));
+    ownAt.push_back(*stated);
+    at.push_back(placed[place]);
+    if (placed[place] < 0)
+      continue;
+    first = std::min(first, placed[place]);
+    ownFirst = std::min(ownFirst, *stated);
+  }
+  bool same = ownFirst == 0;
+  for (auto [i, place] : llvm::enumerate(places))
+    if (at[i] >= 0) {
+      at[i] -= first;
+      same = same && at[i] == ownAt[i];
+    }
+  int64_t end = 0;
+  if (same) {
+    if (auto length =
+            callee->getAttrOfType<mlir::IntegerAttr>(kLengthCyclesAttr))
+      end = length.getInt();
+    at.clear();
+  } else {
+    llvm::DenseMap<mlir::Operation *, int64_t> placeOf;
+    for (auto [place, own] : llvm::enumerate(body.without_terminator()))
+      placeOf[&own] = static_cast<int64_t>(place);
+    for (auto [i, place] : llvm::enumerate(places)) {
+      if (at[i] >= 0)
+        continue;
+      auto [beside, after] = besideOf(body, place, placeOf);
+      int64_t value = 0;
+      if (beside >= 0)
+        for (auto [j, other] : llvm::enumerate(places))
+          if (other == beside && at[j] >= 0)
+            value = after ? at[j] : at[j] + lengths[beside];
+      at[i] = value;
+    }
+    for (auto [i, place] : llvm::enumerate(places))
+      end = std::max(end, at[i] + lengths[place]);
+  }
+  call.setStartCycles(first);
+  call.setDurationCycles(end);
+  call.setPeriodCycles({});
+  call.setOpStarts(at);
+}
+
 } // namespace pulse
