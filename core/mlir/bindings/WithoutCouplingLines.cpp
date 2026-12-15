@@ -353,7 +353,13 @@ private:
           });
         })) [[likely]]
       return;
-    llvm::DenseSet<Operation *> going(alone_.begin(), alone_.end());
+    keepStatedStarts();
+  }
+
+  /// keepStarts where some call states op_starts: out of line, and with a
+  /// set type of its own, so that cut() keeps its set code inline.
+  [[gnu::noinline]] __attribute__((cold)) void keepStatedStarts() {
+    llvm::SmallPtrSet<Operation *, 16> going(alone_.begin(), alone_.end());
     for (auto &[op, operands, results] : rebuilt_)
       if (mlir::isa<pulse::SyncOp>(op) &&
           kept(op->getOperands(), operands).size() < 2)
