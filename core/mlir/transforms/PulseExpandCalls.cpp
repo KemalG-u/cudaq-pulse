@@ -173,7 +173,8 @@ static mlir::LogicalResult expandCall(pulse::CallOp call,
   }
   // Written out for the pass that places tone changes, each copy of a
   // placed operation says whose and which it is.
-  auto ordinal = call->getAttrOfType<mlir::IntegerAttr>("pulse.call_ordinal");
+  auto ordinal = mlir::dyn_cast_or_null<mlir::IntegerAttr>(
+      call->getDiscardableAttr("pulse.call_ordinal"));
   int64_t nth = 0;
   mlir::IRMapping mapping;
   mapping.map(body.getArguments(), call.getArgs());
@@ -189,9 +190,13 @@ static mlir::LogicalResult expandCall(pulse::CallOp call,
   };
   for (mlir::Operation &op : body.without_terminator()) {
     mlir::Operation *copy = builder.clone(op, mapping);
-    if (auto placed = places.find(&op); placed != places.end()) {
+    auto placed = places.empty() ? places.end() : places.find(&op);
+    if (placed != places.end()) [[unlikely]] {
       pulse::calls::setStartCycles(copy, *start + placed->second);
       pulse::calls::setPeriodCycles(copy, outer);
+    } else if (copy->getNumRegions() == 0) {
+      // An op without regions is all a walk of it visits.
+      shift(copy);
     } else {
       copy->walk(shift);
     }

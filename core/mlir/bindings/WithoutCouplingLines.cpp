@@ -346,6 +346,13 @@ private:
   /// operations erased below: the ones on coupling values alone, and a sync
   /// left with one line.
   void keepStarts() {
+    // Most calls state none: then nothing is looked up.
+    if (llvm::none_of(callsOf_, [](const auto &entry) {
+          return llvm::any_of(entry.second, [](pulse::CallOp call) {
+            return !call.getOpStarts().empty();
+          });
+        })) [[likely]]
+      return;
     llvm::DenseSet<Operation *> going(alone_.begin(), alone_.end());
     for (auto &[op, operands, results] : rebuilt_)
       if (mlir::isa<pulse::SyncOp>(op) &&
