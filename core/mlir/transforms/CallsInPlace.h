@@ -122,4 +122,28 @@ void writeCallNode(mlir::Operation *call, mlir::func::FuncOp callee,
                    llvm::ArrayRef<int64_t> placed,
                    llvm::ArrayRef<int64_t> lengths);
 
+/// Whether one call, `call`, would be placed as a node (callsPlacedAsNodes)
+/// under `limits`.
+bool callPlacedAsNode(mlir::Operation *call, llvm::ArrayRef<int64_t> limits);
+
+/// On a call in a loop placed as one unit (ScheduleAlap.cpp): before its
+/// first placement, that it has none yet; after it, the starts of its
+/// function's operations there (kCallUnitStartsAttr: by their place in the
+/// body, from the first, -1 for one not placed). Every round of the loop
+/// then places the call as one unit with those offsets. Neither is left on
+/// the call once it is placed (unwrapCall).
+constexpr llvm::StringLiteral kCallUnitAttr = "pulse.call_unit";
+constexpr llvm::StringLiteral kCallUnitStartsAttr = "pulse.call_unit_starts";
+/// On a call placed as one unit whose rounds came apart: it is placed with
+/// offsets common to them, as one unit, in every round.
+constexpr llvm::StringLiteral kCallUnitFixedAttr = "pulse.call_unit_fixed";
+
+/// The wrapper `block` of a call placed as one unit states, as its
+/// footprint, its function's operations at `placed` (kCallUnitStartsAttr)
+/// rather than at their own starts, measured with `writeShape` as wrapCalls
+/// measures a footprint; where those are the function's own, the footprint
+/// wrapCalls stated stays.
+void shapeCallUnit(mlir::Operation *block, llvm::ArrayRef<int64_t> placed,
+                   llvm::function_ref<void(mlir::Operation *)> writeShape);
+
 } // namespace pulse

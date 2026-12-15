@@ -960,6 +960,27 @@ wrapCalls(mlir::func::FuncOp function,
   return mlir::success();
 }
 
+namespace {
+
+/// Where the operations of `callee`'s body start in a call placed as a node
+/// or unit (`placed`, by place, -1 for one not placed; `lengths` the cycles
+/// of each), as foldCallsInPlace makes a call again from its operations in
+/// place: the places of those that state a start in the function, the start
+/// of each from the call's first, and the call's first start and length.
+/// `same` where every start is the function's own (`at` is then empty).
+struct NodeStarts {
+  llvm::SmallVector<int64_t> places, at;
+  int64_t first = std::numeric_limits<int64_t>::max();
+  int64_t end = 0;
+  bool same = false;
+};
+
+NodeStarts nodeStarts(mlir::func::FuncOp callee, llvm::ArrayRef<int64_t> placed,
+                      llvm::ArrayRef<int64_t> lengths);
+llvm::SmallVector<int64_t> lengthsOf(mlir::func::FuncOp callee);
+
+} // namespace
+
 /// Takes the wrapper `block` away: its call stays where the block was
 /// placed, for as long as its definition lasts.
 void unwrapCall(ScheduleBlockOp block) {
@@ -972,7 +993,22 @@ void unwrapCall(ScheduleBlockOp block) {
     call.setStartCycles(*start);
     call.setDurationCycles(length.getInt());
     call.setPeriodCycles(calls::periodCycles(block));
+    // A call placed as one unit states where its operations start in it
+    // (op_starts) where that is not where its function has them.
+    if (auto placed = call->getAttrOfType<mlir::DenseI64ArrayAttr>(
+            kCallUnitStartsAttr)) [[unlikely]] {
+      auto module = block->getParentOfType<mlir::ModuleOp>();
+      auto callee =
+          module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr());
+      NodeStarts found =
+          nodeStarts(callee, placed.asArrayRef(), lengthsOf(callee));
+      call.setDurationCycles(found.end);
+      call.setOpStarts(found.at);
+    }
   }
+  call->removeAttr(kCallUnitAttr);
+  call->removeAttr(kCallUnitStartsAttr);
+  call->removeAttr(kCallUnitFixedAttr);
   mlir::Operation *yield = body.getTerminator();
   llvm::SmallVector<mlir::Value> results(yield->getOperands());
   yield->erase();
@@ -3086,61 +3122,145 @@ bool callsPlacedAsNodes(mlir::func::FuncOp function,
               .wasInterrupted();
 }
 
-void writeCallNode(mlir::Operation *op, mlir::func::FuncOp callee,
-                   llvm::ArrayRef<int64_t> placed,
-                   llvm::ArrayRef<int64_t> lengths) {
-  auto call = mlir::cast<CallOp>(op);
+namespace {
+
+NodeStarts nodeStarts(mlir::func::FuncOp callee, llvm::ArrayRef<int64_t> placed,
+                      llvm::ArrayRef<int64_t> lengths) {
   mlir::Block &body = callee.getBody().front();
-  // As foldCallsInPlace makes a call again from its operations in place.
-  llvm::SmallVector<int64_t> places, at, ownAt;
-  int64_t first = std::numeric_limits<int64_t>::max();
+  NodeStarts found;
+  llvm::SmallVector<int64_t> ownAt;
   int64_t ownFirst = std::numeric_limits<int64_t>::max();
   for (auto [place, own] : llvm::enumerate(body.without_terminator())) {
     std::optional<int64_t> stated = calls::startCycles(&own);
     if (!stated)
       continue;
-    places.push_back(static_cast<int64_t>(place));
+    found.places.push_back(static_cast<int64_t>(place));
     ownAt.push_back(*stated);
-    at.push_back(placed[place]);
+    found.at.push_back(placed[place]);
     if (placed[place] < 0)
       continue;
-    first = std::min(first, placed[place]);
+    found.first = std::min(found.first, placed[place]);
     ownFirst = std::min(ownFirst, *stated);
   }
   bool same = ownFirst == 0;
-  for (auto [i, place] : llvm::enumerate(places))
-    if (at[i] >= 0) {
-      at[i] -= first;
-      same = same && at[i] == ownAt[i];
+  for (auto [i, place] : llvm::enumerate(found.places))
+    if (found.at[i] >= 0) {
+      found.at[i] -= found.first;
+      same = same && found.at[i] == ownAt[i];
     }
-  int64_t end = 0;
+  found.same = same;
   if (same) {
     if (auto length =
             callee->getAttrOfType<mlir::IntegerAttr>(kLengthCyclesAttr))
-      end = length.getInt();
-    at.clear();
-  } else {
-    llvm::DenseMap<mlir::Operation *, int64_t> placeOf;
-    for (auto [place, own] : llvm::enumerate(body.without_terminator()))
-      placeOf[&own] = static_cast<int64_t>(place);
-    for (auto [i, place] : llvm::enumerate(places)) {
-      if (at[i] >= 0)
-        continue;
-      auto [beside, after] = besideOf(body, place, placeOf);
-      int64_t value = 0;
-      if (beside >= 0)
-        for (auto [j, other] : llvm::enumerate(places))
-          if (other == beside && at[j] >= 0)
-            value = after ? at[j] : at[j] + lengths[beside];
-      at[i] = value;
-    }
-    for (auto [i, place] : llvm::enumerate(places))
-      end = std::max(end, at[i] + lengths[place]);
+      found.end = length.getInt();
+    found.at.clear();
+    return found;
   }
-  call.setStartCycles(first);
-  call.setDurationCycles(end);
+  llvm::DenseMap<mlir::Operation *, int64_t> placeOf;
+  for (auto [place, own] : llvm::enumerate(body.without_terminator()))
+    placeOf[&own] = static_cast<int64_t>(place);
+  for (auto [i, place] : llvm::enumerate(found.places)) {
+    if (found.at[i] >= 0)
+      continue;
+    auto [beside, after] = besideOf(body, place, placeOf);
+    int64_t value = 0;
+    if (beside >= 0)
+      for (auto [j, other] : llvm::enumerate(found.places))
+        if (other == beside && found.at[j] >= 0)
+          value = after ? found.at[j] : found.at[j] + lengths[beside];
+    found.at[i] = value;
+  }
+  for (auto [i, place] : llvm::enumerate(found.places))
+    found.end = std::max(found.end, found.at[i] + lengths[place]);
+  return found;
+}
+
+/// The cycles of each operation of `callee`'s body, by place, as it states
+/// them (0 for one that states none).
+llvm::SmallVector<int64_t> lengthsOf(mlir::func::FuncOp callee) {
+  llvm::SmallVector<int64_t> lengths;
+  for (mlir::Operation &op : callee.getBody().front())
+    lengths.push_back(calls::durationCycles(&op).value_or(0));
+  return lengths;
+}
+
+} // namespace
+
+void writeCallNode(mlir::Operation *op, mlir::func::FuncOp callee,
+                   llvm::ArrayRef<int64_t> placed,
+                   llvm::ArrayRef<int64_t> lengths) {
+  auto call = mlir::cast<CallOp>(op);
+  NodeStarts found = nodeStarts(callee, placed, lengths);
+  call.setStartCycles(found.first);
+  call.setDurationCycles(found.end);
   call.setPeriodCycles({});
-  call.setOpStarts(at);
+  call.setOpStarts(found.at);
+}
+
+bool callPlacedAsNode(mlir::Operation *op, llvm::ArrayRef<int64_t> limits) {
+  auto call = mlir::dyn_cast<CallOp>(op);
+  auto module = op->getParentOfType<mlir::ModuleOp>();
+  if (!call || !module || call.getStartCycles())
+    return false;
+  return placedAsNode(
+      call, module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr()),
+      limits);
+}
+
+void shapeCallUnit(mlir::Operation *op, llvm::ArrayRef<int64_t> placed,
+                   llvm::function_ref<void(mlir::Operation *)> writeShape) {
+  auto block = mlir::cast<ScheduleBlockOp>(op);
+  auto call = mlir::cast<CallOp>(block.getBody().front().front());
+  auto module = op->getParentOfType<mlir::ModuleOp>();
+  auto callee = module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr());
+  NodeStarts found = nodeStarts(callee, placed, lengthsOf(callee));
+  if (found.same)
+    return;
+  // As footprintOf measures one, on a copy of the function's operations at
+  // these starts.
+  mlir::Location loc = call.getLoc();
+  mlir::OpBuilder builder(block);
+  mlir::Block &body = callee.getBody().front();
+  auto measured = ScheduleBlockOp::create(
+      builder, loc, callee.getResultTypes(), SchedulePolicy::ASAP,
+      block.getInputs(), mlir::StringAttr(), /*start_cycles=*/{},
+      /*duration_cycles=*/{}, /*period_cycles=*/{});
+  auto *inner = new mlir::Block;
+  measured.getBody().push_back(inner);
+  mlir::IRMapping mapping;
+  mlir::Block &wrapped = block.getBody().front();
+  for (auto [parameter, argument] :
+       llvm::zip(body.getArguments(), call.getArgs())) {
+    auto given = mlir::dyn_cast<mlir::BlockArgument>(argument);
+    mapping.map(parameter,
+                given && given.getOwner() == &wrapped
+                    ? mlir::Value(inner->addArgument(argument.getType(), loc))
+                    : argument);
+  }
+  mlir::OpBuilder inside = mlir::OpBuilder::atBlockEnd(inner);
+  llvm::DenseMap<int64_t, int64_t> startOf;
+  for (auto [i, place] : llvm::enumerate(found.places))
+    startOf[place] = found.at[i];
+  for (auto [place, own] : llvm::enumerate(body.without_terminator())) {
+    mlir::Operation *copy = inside.clone(own, mapping);
+    if (auto it = startOf.find(static_cast<int64_t>(place));
+        it != startOf.end()) {
+      llvm::SmallVector<int64_t, 2> periods(calls::periodCycles(copy));
+      calls::setTiming(copy, it->second, calls::durationCycles(copy), periods);
+    }
+  }
+  llvm::SmallVector<mlir::Value> results;
+  for (mlir::Value value : body.getTerminator()->getOperands())
+    results.push_back(mapping.lookupOrDefault(value));
+  YieldOp::create(inside, loc, results);
+  Footprint footprint =
+      read(measured, inner, [&](ScheduleBlockOp b) { writeShape(b); });
+  measured->erase();
+  block->setAttr("length_cycles", footprint.length);
+  block->setAttr("in_offset_cycles", footprint.in);
+  block->setAttr("out_offset_cycles", footprint.out);
+  block->setAttr("out_source", footprint.source);
+  block->setAttr(kCallPulsesAttr, footprint.pulses);
 }
 
 } // namespace pulse

@@ -199,14 +199,38 @@ argument was fetched with where that is not the one just before it), and
 states ``pulse.line_delays``; the call lasts until the copy's last operation
 ends.
 
-In a function that holds no loop or branch, on no grid, controllers or
-delayed line, without classical values, whose calls each run a function
-that places a drive, readout or wait of its own and takes only lines,
-tones and ``f64`` numbers (and, under resource limits, fits them), each
-call is one node of the schedule: the scheduler places its function's
+Each call is one node of the schedule where all of these hold: the
+function holds no loop, branch or other op with a region; it is placed on
+no grid, controllers or delayed line (no readout delays either), without
+classical values or values a measurement selects; the module states no
+longest program duration and no ``blocks_on_calls``; no call states its
+start; and each call runs a function with a body that takes only lines,
+tones and ``f64`` numbers, holds no op with a region, no wait whose length
+is not a constant, and no op noted with a readout number, a readout
+iteration or a value a call hands through, places a drive, readout, probe,
+baseband drive or wait of its own, passes ``checkPlaceable``, and, under
+resource limits, fits them. The scheduler then places the function's
 operations where the call is, in one pass, each by the rule of an
 operation written there, and keeps their starts by the call. The call then
 states them as below; nothing is written in place or scheduled again.
+
+In any other function placed under the same conditions on the placement
+and the module, with no loop that states its period, two kinds of call are
+kept whole from the start rather than written in place: a call of a
+function that times no operation of its own (it changes tones only), and a
+call in a loop whose function's operations, written in place, would fall in
+more than one of the loop's groups of carried lines; each is placed with
+its function's own timing (the footprint above). Every other call in a loop
+and in no branch, whose function would be one node as above, is placed as
+one unit: in each round its function's operations are placed where the
+call is, by the rule of an operation written there, and all of them move
+with one period. Where every round gives each operation the same offset
+from the call's first, the call states those offsets in ``op_starts``.
+Where the rounds give different offsets, the call takes, for each
+operation, the latest offset any round gave it (the ASAP pass) or the
+earliest from the call's last end (the ALAP pass), so that every round fits;
+its footprint is measured at those offsets and the region is scheduled once
+more with the call placed whole there.
 
 Every other call of a function without a loop is first written in place, each
 operation noted with the call and its place in the function, and the
@@ -226,7 +250,12 @@ written out; a call that only changes tones takes the period its changes
 move by there, and the other calls' are written into their ``op_starts``.
 ``pulse-frame-changes`` places tone changes on a copy of the module with
 its calls written out, as in a program without calls, and writes those of
-each call into its ``op_starts``; ``pulse-expand-calls`` and
+each call into its ``op_starts``. A call that a stand-in models exactly is
+not written out on that copy: one that states its start and no
+``op_starts``, in a function no call runs, whose function only drives and
+waits, with no tone change or sync, each line held without a pause at one
+tone and each tone on one line. Where every call is of that kind, the
+changes are placed around stand-ins on a copy of the module as it is; ``pulse-expand-calls`` and
 ``event_tree()`` read the call's starts.
 
 pulse-schedule-asap, pulse-schedule-alap

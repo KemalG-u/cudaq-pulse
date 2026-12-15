@@ -958,7 +958,20 @@ static bool readsAnswerFromBefore(mlir::scf::ForOp loop) {
 /// line value that does not reach the loop's yield through timed ops and
 /// syncs. In a body with a loop of its own, a branch joins the groups it
 /// relates.
-static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
+/// For the rule that keeps a call whole from the start (callsKeptUpFront):
+/// loopGroups with each call `writes` takes read as its function's
+/// operations written in its place, and `spread` the calls whose operations
+/// that leaves in more than one group.
+struct CallTrace {
+  llvm::function_ref<mlir::Block *(mlir::Operation *)> writes;
+  /// By call, what each of its function's timed operations reads.
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<llvm::SmallBitVector, 4>>
+      reads;
+  llvm::SmallPtrSet<mlir::Operation *, 4> spread;
+};
+
+static std::shared_ptr<const LoopGroups>
+loopGroups(mlir::scf::ForOp loop, CallTrace *trace = nullptr) {
   unsigned n = loop.getNumRegionIterArgs();
   for (mlir::Value arg : loop.getRegionIterArgs()) {
     mlir::Type type = arg.getType();
@@ -998,10 +1011,13 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
   auto inside = [&](mlir::Value value) {
     return loop->isAncestor(value.getParentRegion()->getParentOp());
   };
-  auto reachesYield = [](mlir::Value line) {
+  auto reachesYield = [trace](mlir::Value line) {
     if (line.use_empty())
       return false;
-    return llvm::all_of(line.getUsers(), [](mlir::Operation *user) {
+    return llvm::all_of(line.getUsers(), [trace](mlir::Operation *user) {
+      // Traced, a call takes a line as its operations written in place do.
+      if (trace && trace->writes(user)) [[unlikely]]
+        return true;
       return pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
                             pulse::WaitOp, pulse::SyncOp, mlir::scf::YieldOp,
                             mlir::scf::ForOp, pulse::MoveOp>(
@@ -1148,6 +1164,38 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
             }
             continue;
           }
+          if (trace) [[unlikely]]
+            if (mlir::Block *body = trace->writes(&op)) {
+              // The call's function's operations, as if written here.
+              llvm::DenseMap<mlir::Value, llvm::SmallBitVector> local;
+              for (auto [parameter, operand] :
+                   llvm::zip(body->getArguments(), op.getOperands()))
+                local[parameter] =
+                    directed ? rootsOf(operand) : readsOf(operand);
+              auto &reads = trace->reads[&op];
+              reads.clear();
+              for (mlir::Operation &inner : body->without_terminator()) {
+                llvm::SmallBitVector bits =
+                    directed ? llvm::SmallBitVector(n) : ambient;
+                for (mlir::Value operand : inner.getOperands())
+                  if (auto it = local.find(operand); it != local.end())
+                    bits |= it->second;
+                for (mlir::Value result : inner.getResults())
+                  local[result] = bits;
+                if (isTimedOp(&inner) || mlir::isa<pulse::SyncOp>(inner)) {
+                  if (isTimedOp(&inner))
+                    reads.push_back(bits);
+                  related.emplace_back(&op, std::move(bits));
+                }
+              }
+              for (auto [result, value] : llvm::zip(
+                       op.getResults(), body->getTerminator()->getOperands())) {
+                auto it = local.find(value);
+                roots[result] =
+                    it != local.end() ? it->second : llvm::SmallBitVector(n);
+              }
+              continue;
+            }
           if (op.getNumRegions()) {
             if (!op.hasAttr(pulse::kCallProxyAttr)) {
               ok = false;
@@ -1245,6 +1293,17 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
     if (isTimedOp(op))
       groups->ofOp[op] =
           index.lookup(find(static_cast<unsigned>(bits.find_first())));
+  if (trace) [[unlikely]]
+    for (auto &[call, reads] : trace->reads) {
+      std::optional<unsigned> only;
+      for (const llvm::SmallBitVector &bits : reads) {
+        unsigned group =
+            index.lookup(find(static_cast<unsigned>(bits.find_first())));
+        if (only && *only != group)
+          trace->spread.insert(call);
+        only = group;
+      }
+    }
   if (!wrappers.empty()) [[unlikely]]
     for (auto &[op, bits] : related)
       if (llvm::is_contained(wrappers, op))
@@ -1466,6 +1525,9 @@ struct CallShape {
 struct CallNodes {
   mlir::ModuleOp module;
   llvm::DenseMap<mlir::Attribute, CallShape> shapes;
+  /// Where calls in loops are placed as units (callsKeptUpFront): how the
+  /// wrapper of one is measured once placed (pulse::shapeCallUnit).
+  std::function<void(mlir::Operation *)> writeShape;
 
   const CallShape &of(mlir::Operation *call) {
     auto name = call->getAttrOfType<mlir::FlatSymbolRefAttr>("callee");
@@ -1492,6 +1554,14 @@ constexpr int64_t kUnplaced = std::numeric_limits<int64_t>::min();
 
 /// The calls this thread's schedule places as nodes, while it does.
 static thread_local CallNodes *callNodes = nullptr;
+
+/// Whether `block` wraps a call in a loop placed as one unit
+/// (pulse::kCallUnitAttr), its operations placed in each round.
+static bool isUnit(pulse::ScheduleBlockOp block) {
+  mlir::Region &body = block.getBody();
+  return !body.empty() && !body.front().empty() &&
+         body.front().front().hasAttr(pulse::kCallUnitAttr);
+}
 
 /// Schedules one region: a function body, or a schedule block's body with
 /// every block argument available at time 0. `Gridded` when some line is on
@@ -1561,6 +1631,10 @@ public:
     lastEnd = kNever;
     if (tailNoted && !uncapped && tailMayPassOps())
       noteLastEnd();
+    if (!unitRounds.empty()) [[unlikely]]
+      forwardUnitRounds = std::move(unitRounds);
+    unitRounds.clear();
+    backwardRan = true;
     samples.clear();
     extrapolations.clear();
     covers.clear();
@@ -1637,6 +1711,29 @@ public:
     forEachPart([&](int64_t start, int64_t cycles, int64_t) {
       latest = std::max(latest, start + cycles);
     });
+    // A unit's last round, from its start there, as it ends in the last
+    // round placed.
+    for (const auto &[block, rounds] : unitRounds) {
+      if (rounds.empty())
+        continue;
+      auto loops = pulse::enclosingLoops(block, region->getParentOp());
+      llvm::SmallVector<int64_t, 2> last;
+      for (mlir::scf::ForOp loop : loops) {
+        std::optional<int64_t> trips = pulse::constantTripCount(loop);
+        if (!trips)
+          return makespan;
+        last.push_back(*trips - 1);
+      }
+      const CallShape &shape = nodes->of(
+          &mlir::cast<pulse::ScheduleBlockOp>(block).getBody().front().front());
+      const UnitRound &round = rounds.back();
+      int64_t first = unitFirst(shape, round.starts);
+      int64_t start = forwardStartAt(block, last, loops);
+      for (auto [place, op] : llvm::enumerate(*shape.body))
+        if (round.starts[place] != kUnplaced && isTimedOp(&op))
+          latest = std::max(latest, start + round.starts[place] - first +
+                                        durationOf(&op));
+    }
     return std::min(latest, makespan);
   }
 
@@ -1645,8 +1742,10 @@ public:
     return mlir::isa_and_nonnull<pulse::ScheduleBlockOp>(
                region->getParentOp()) ||
            region
-               ->walk([](pulse::ScheduleBlockOp) {
-                 return mlir::WalkResult::interrupt();
+               ->walk([](pulse::ScheduleBlockOp block) {
+                 // A call placed as a unit is placed as its operations.
+                 return isUnit(block) ? mlir::WalkResult::advance()
+                                      : mlir::WalkResult::interrupt();
                })
                .wasInterrupted();
   }
@@ -1686,7 +1785,7 @@ public:
                               entry.second,
                               [](const Sample &s) { return s.start >= 0; });
                         }) &&
-           (callStarts.empty() || partsFit());
+           ((callStarts.empty() && unitRounds.empty()) || partsFit());
   }
 
   /// backwardFits of the operations of calls placed as nodes.
@@ -1724,7 +1823,7 @@ public:
       }
     }
     bool holds = true;
-    if (!callStarts.empty()) [[unlikely]]
+    if (!callStarts.empty() || !unitRounds.empty()) [[unlikely]]
       forEachPart([&](int64_t start, int64_t cycles, int64_t before) {
         holds &=
             start + cycles <= lastEnd && !(resources.enabled && start < before);
@@ -1770,8 +1869,59 @@ public:
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int64_t, 8>>
       forwardCallStarts;
 
+  /// Calls in loops placed as units (kCallUnitAttr), by their wrapper: in
+  /// each round placed, the starts of the function's operations (as
+  /// callStarts) and the round's iteration; and those the forward pass
+  /// placed, for the backward one (backward).
+  struct UnitRound {
+    llvm::SmallVector<int64_t, 2> iteration;
+    llvm::SmallVector<int64_t, 8> starts;
+  };
+  using UnitRounds =
+      llvm::DenseMap<mlir::Operation *, llvm::SmallVector<UnitRound, 1>>;
+  UnitRounds unitRounds, forwardUnitRounds;
+  /// The wrapper of the unit whose operations are placed now.
+  mlir::Operation *placingBlock = nullptr;
+  /// Whether this scheduler's samples are of a backward pass.
+  bool backwardRan = false;
+
+  /// The first start of a unit's round `starts` of a call of `shape`.
+  static int64_t unitFirst(const CallShape &shape,
+                           llvm::ArrayRef<int64_t> starts) {
+    int64_t first = kNever;
+    for (auto [place, op] : llvm::enumerate(*shape.body))
+      if (starts[place] != kUnplaced && isTimedOp(&op))
+        first = std::min(first, starts[place]);
+    return first;
+  }
+
+  /// The forward start, in the round at `at`, of the operation at `place`
+  /// of the unit `block`: as placed in that round, else where the round
+  /// the forward pass reached last has it from the unit's start, from the
+  /// unit's forward start there (forwardStartAt). 0 without one.
+  int64_t forwardUnitPartStart(mlir::Operation *block, size_t place,
+                               llvm::ArrayRef<int64_t> at) const {
+    auto it = forwardUnitRounds.find(block);
+    if (it == forwardUnitRounds.end() || it->second.empty())
+      return 0;
+    for (const UnitRound &round : it->second)
+      if (llvm::ArrayRef(round.iteration) == at)
+        return round.starts[place] == kUnplaced ? 0 : round.starts[place];
+    const UnitRound &last = it->second.back();
+    if (last.starts[place] == kUnplaced)
+      return 0;
+    const CallShape &shape = nodes->of(
+        &mlir::cast<pulse::ScheduleBlockOp>(block).getBody().front().front());
+    auto loops = pulse::enclosingLoops(block, region->getParentOp());
+    return forwardStartAt(block, at, loops) + last.starts[place] -
+           unitFirst(shape, last.starts);
+  }
+
   /// The forward start of `op`, an operation of the call placed now.
   int64_t forwardPartStart(mlir::Operation *op) const {
+    if (placingBlock) [[unlikely]]
+      return forwardUnitPartStart(placingBlock, placingShape->place.lookup(op),
+                                  iteration);
     auto it = forwardCallStarts.find(placingCall);
     if (it == forwardCallStarts.end())
       return 0;
@@ -1795,6 +1945,17 @@ public:
           before = forward->second[place];
         fn(starts[place], durationOf(&op), before);
       }
+    }
+    for (const auto &[block, rounds] : unitRounds) {
+      const CallShape &shape = nodes->of(
+          &mlir::cast<pulse::ScheduleBlockOp>(block).getBody().front().front());
+      for (const UnitRound &round : rounds)
+        for (auto [place, op] : llvm::enumerate(*shape.body)) {
+          if (round.starts[place] == kUnplaced || !isTimedOp(&op))
+            continue;
+          fn(round.starts[place], durationOf(&op),
+             forwardUnitPartStart(block, place, round.iteration));
+        }
     }
   }
   llvm::SmallVector<Extrapolation> extrapolations;
@@ -6124,28 +6285,96 @@ private:
   /// its results as what the function returns.
   LLVM_ATTRIBUTE_NOINLINE mlir::LogicalResult
   forwardCall(mlir::Operation *call) {
+    return placeCall(call, callStarts[call]);
+  }
+
+  /// forwardCall, the starts of the function's operations into `starts`.
+  mlir::LogicalResult placeCall(mlir::Operation *call,
+                                llvm::SmallVector<int64_t, 8> &starts) {
     const CallShape &shape = nodes->of(call);
-    for (auto [argument, value] :
-         llvm::zip(shape.body->getArguments(), call->getOperands()))
-      readyAt[argument] = ready(value);
-    llvm::SmallVector<int64_t, 8> &starts = callStarts[call];
-    starts.assign(shape.place.size(), kUnplaced);
-    placing = &starts;
-    placingShape = &shape;
-    placingCall = call;
+    // The function's values are the call's alone, placed or not.
     auto done = llvm::make_scope_exit([&] {
       placing = nullptr;
       placingShape = nullptr;
       placingCall = nullptr;
+      for (mlir::Value value : shape.values)
+        readyAt.erase(value);
     });
+    for (auto [argument, value] :
+         llvm::zip(shape.body->getArguments(), call->getOperands()))
+      readyAt[argument] = ready(value);
+    starts.assign(shape.place.size(), kUnplaced);
+    placing = &starts;
+    placingShape = &shape;
+    placingCall = call;
     for (mlir::Operation &op : shape.body->without_terminator())
       if (mlir::failed(forwardOpOf<false>(&op)))
         return mlir::failure();
     for (auto [result, value] : llvm::zip(
              call->getResults(), shape.body->getTerminator()->getOperands()))
       readyAt[result] = ready(value);
-    for (mlir::Value value : shape.values)
-      readyAt.erase(value);
+    return mlir::success();
+  }
+
+  /// A call in a loop placed as one unit (kCallUnitAttr), by its wrapper
+  /// `block`: in each round its function's operations are placed where the
+  /// call is, as a call placed as a node (forwardCall), and the round is
+  /// noted (unitRounds). Once placed, the call keeps one offset for each
+  /// of its operations in every round (checkUnits).
+  [[gnu::cold, gnu::noinline]] mlir::LogicalResult
+  forwardUnit(pulse::ScheduleBlockOp block) {
+    mlir::Block &body = block.getBody().front();
+    mlir::Operation *call = &body.front();
+    auto done = llvm::make_scope_exit([&] {
+      for (mlir::Value argument : body.getArguments())
+        readyAt.erase(argument);
+      for (mlir::Value result : call->getResults())
+        readyAt.erase(result);
+    });
+    for (auto [argument, input] :
+         llvm::zip(body.getArguments(), block.getInputs()))
+      readyAt[argument] = ready(input);
+    UnitRound round;
+    round.iteration.assign(iteration.begin(), iteration.end());
+    if (mlir::failed(placeCall(call, round.starts)))
+      return mlir::failure();
+    int64_t first = unitFirst(nodes->of(call), round.starts);
+    record(block, first == kNever ? floorOf(timelineOf(block)) : first);
+    for (auto [result, value] :
+         llvm::zip(block.getOutputs(), body.getTerminator()->getOperands()))
+      readyAt[result] = ready(value);
+    unitRounds[block].push_back(std::move(round));
+    return mlir::success();
+  }
+
+  /// forwardUnit backward, as backwardCall places a call placed as a node.
+  [[gnu::cold, gnu::noinline]] mlir::LogicalResult
+  backwardUnit(pulse::ScheduleBlockOp block) {
+    mlir::Block &body = block.getBody().front();
+    mlir::Operation *call = &body.front();
+    for (auto [result, value] :
+         llvm::zip(block.getOutputs(), body.getTerminator()->getOperands()))
+      if (auto it = lateAt.find(result); it != lateAt.end())
+        bound(value, it->second);
+    UnitRound round;
+    round.iteration.assign(iteration.begin(), iteration.end());
+    placingBlock = block;
+    auto done = llvm::make_scope_exit([&] {
+      placingBlock = nullptr;
+      for (mlir::Value argument : body.getArguments())
+        lateAt.erase(argument);
+      for (mlir::Value result : call->getResults())
+        lateAt.erase(result);
+    });
+    if (mlir::failed(backwardPlaceCall(call, round.starts)))
+      return mlir::failure();
+    for (auto [argument, input] :
+         llvm::zip(body.getArguments(), block.getInputs()))
+      if (auto it = lateAt.find(argument); it != lateAt.end())
+        bound(input, it->second);
+    int64_t first = unitFirst(nodes->of(call), round.starts);
+    record(block, first == kNever ? endOf(timelineOf(block)) : first);
+    unitRounds[block].push_back(std::move(round));
     return mlir::success();
   }
 
@@ -6153,23 +6382,31 @@ private:
   /// ready by is that of the call's for this call alone.
   LLVM_ATTRIBUTE_NOINLINE mlir::LogicalResult
   backwardCall(mlir::Operation *call) {
+    return backwardPlaceCall(call, callStarts[call]);
+  }
+
+  /// backwardCall, the starts of the function's operations into `starts`.
+  mlir::LogicalResult backwardPlaceCall(mlir::Operation *call,
+                                        llvm::SmallVector<int64_t, 8> &starts) {
     const CallShape &shape = nodes->of(call);
     for (mlir::Value value : shape.values)
       lateAt.erase(value);
-    for (auto [result, value] : llvm::zip(
-             call->getResults(), shape.body->getTerminator()->getOperands()))
-      if (auto it = lateAt.find(result); it != lateAt.end())
-        bound(value, it->second);
-    llvm::SmallVector<int64_t, 8> &starts = callStarts[call];
-    starts.assign(shape.place.size(), kUnplaced);
-    placing = &starts;
-    placingShape = &shape;
-    placingCall = call;
+    // The function's values are the call's alone, placed or not.
     auto done = llvm::make_scope_exit([&] {
       placing = nullptr;
       placingShape = nullptr;
       placingCall = nullptr;
+      for (mlir::Value value : shape.values)
+        lateAt.erase(value);
     });
+    for (auto [result, value] : llvm::zip(
+             call->getResults(), shape.body->getTerminator()->getOperands()))
+      if (auto it = lateAt.find(result); it != lateAt.end())
+        bound(value, it->second);
+    starts.assign(shape.place.size(), kUnplaced);
+    placing = &starts;
+    placingShape = &shape;
+    placingCall = call;
     for (mlir::Operation &op : llvm::reverse(shape.body->without_terminator()))
       if (mlir::failed(backwardOp(&op)))
         return mlir::failure();
@@ -6177,8 +6414,6 @@ private:
          llvm::zip(shape.body->getArguments(), call->getOperands()))
       if (auto it = lateAt.find(argument); it != lateAt.end())
         bound(value, it->second);
-    for (mlir::Value value : shape.values)
-      lateAt.erase(value);
     return mlir::success();
   }
 
@@ -6608,6 +6843,9 @@ private:
   template <bool InRound>
   [[gnu::always_inline]] inline mlir::LogicalResult
   forwardScheduleBlockOf(pulse::ScheduleBlockOp block) {
+    if constexpr (!Gridded && !InRound)
+      if (nodes && isUnit(block)) [[unlikely]]
+        return forwardUnit(block);
     BlockShape shape = shapeOf(block);
     auto inputs = block.getInputs();
     int64_t t = timelineOf(block);
@@ -7945,6 +8183,9 @@ private:
       return mlir::success();
     }
     if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
+      if constexpr (!Gridded)
+        if (nodes && isUnit(block)) [[unlikely]]
+          return backwardUnit(block);
       backwardScheduleBlock(block);
       return mlir::success();
     }
@@ -10427,6 +10668,124 @@ constexpr int64_t kRegroupRounds = 4;
   return mlir::success();
 }
 
+/// After a round of scheduleRounds, each call placed as a unit
+/// (kCallUnitAttr) that it placed, by its wrapper, with `rounds` (and
+/// `forward`, the forward pass's, where `backward` stands): each of its
+/// function's operations is timed as written in place would be, its starts
+/// those of the call's start in each round and its offset there, by
+/// `consider` (which peels or unrolls the loops around it as for any
+/// operation); the call's own samples (`samples`) are timed last again.
+/// Where every round gives each operation one offset, the call states them
+/// (kCallUnitStartsAttr). Where the operations repeat but the offsets do
+/// not (they move by periods of their own), the call is placed as one unit
+/// with offsets common to every round: each operation as late, from the
+/// call's first, as the latest any round placed it (the forward pass), or
+/// as early from the call's last end (the backward pass); every round then
+/// keeps the call as one unit (kCallUnitFixedAttr) and the region is
+/// scheduled again. Whether it is.
+template <typename Rounds, typename Consider>
+[[gnu::cold, gnu::noinline]] static bool
+checkUnits(const Rounds &rounds, const Rounds &forward,
+           const llvm::DenseMap<mlir::Operation *, llvm::SmallVector<Sample, 1>>
+               &samples,
+           bool backward, Consider &&consider) {
+  (void)forward;
+  bool refit = false;
+  llvm::SmallVector<Sample, 8> parts;
+  for (const auto &[block, list] : rounds) {
+    if (list.empty())
+      continue;
+    mlir::Operation *call =
+        &mlir::cast<pulse::ScheduleBlockOp>(block).getBody().front().front();
+    const CallShape &shape = callNodes->of(call);
+    size_t places = list.front().starts.size();
+    // The offsets of each round, from its first start.
+    auto offsets = [&](const auto &round) {
+      int64_t first = kNever;
+      for (auto [place, op] : llvm::enumerate(*shape.body))
+        if (round.starts[place] != kUnplaced && isTimedOp(&op))
+          first = std::min(first, round.starts[place]);
+      llvm::SmallVector<int64_t, 8> at;
+      for (int64_t start : round.starts)
+        at.push_back(start == kUnplaced ? -1 : start - first);
+      return at;
+    };
+    llvm::SmallVector<int64_t, 8> one = offsets(list.front());
+    bool same = true;
+    for (const auto &round : llvm::drop_begin(list))
+      same = same && offsets(round) == one;
+    if (same) {
+      call->setAttr(pulse::kCallUnitStartsAttr,
+                    mlir::DenseI64ArrayAttr::get(call->getContext(), one));
+      continue;
+    }
+    bool timed = true;
+    for (auto [place, op] : llvm::enumerate(*shape.body)) {
+      if (!isTimedOp(&op) || one[place] < 0)
+        continue;
+      parts.clear();
+      for (const auto &round : list)
+        if (round.starts[place] != kUnplaced)
+          parts.push_back({round.iteration, round.starts[place]});
+      timed = !consider(block, parts) && timed;
+    }
+    auto it = samples.find(block);
+    consider(block, it == samples.end() ? llvm::ArrayRef<Sample>()
+                                        : llvm::ArrayRef<Sample>(it->second));
+    // Rounds that the loops around peel or unroll are placed again first.
+    if (!timed)
+      continue;
+    // Offsets common to every round.
+    llvm::SmallVector<int64_t, 8> common(places, -1);
+    if (!backward) {
+      for (const auto &round : list) {
+        llvm::SmallVector<int64_t, 8> at = offsets(round);
+        for (size_t place = 0; place < places; ++place)
+          common[place] = std::max(common[place], at[place]);
+      }
+    } else {
+      // From the last end of each round: the most any round leaves after
+      // each operation.
+      llvm::SmallVector<int64_t, 8> after(places, -1);
+      llvm::SmallVector<int64_t, 8> lengths(places, 0);
+      for (auto [place, op] : llvm::enumerate(*shape.body))
+        lengths[place] = isTimedOp(&op) ? durationOf(&op) : 0;
+      for (const auto &round : list) {
+        int64_t end = 0;
+        for (size_t place = 0; place < places; ++place)
+          if (round.starts[place] != kUnplaced)
+            end = std::max(end, round.starts[place] + lengths[place]);
+        for (size_t place = 0; place < places; ++place)
+          if (round.starts[place] != kUnplaced)
+            after[place] = std::max(after[place],
+                                    end - round.starts[place] - lengths[place]);
+      }
+      int64_t length = 0;
+      for (size_t place = 0; place < places; ++place)
+        if (after[place] >= 0)
+          length = std::max(length, after[place] + lengths[place]);
+      for (size_t place = 0; place < places; ++place)
+        if (after[place] >= 0)
+          common[place] = length - after[place] - lengths[place];
+      int64_t first = kNever;
+      for (auto [place, op] : llvm::enumerate(*shape.body))
+        if (common[place] >= 0 && isTimedOp(&op))
+          first = std::min(first, common[place]);
+      for (int64_t &at : common)
+        if (at >= 0)
+          at -= first;
+    }
+    call->removeAttr(pulse::kCallUnitAttr);
+    call->setAttr(pulse::kCallUnitFixedAttr,
+                  mlir::UnitAttr::get(call->getContext()));
+    call->setAttr(pulse::kCallUnitStartsAttr,
+                  mlir::DenseI64ArrayAttr::get(call->getContext(), common));
+    pulse::shapeCallUnit(block, common, callNodes->writeShape);
+    refit = true;
+  }
+  return refit;
+}
+
 template <bool Gridded, bool Stated>
 static mlir::LogicalResult
 scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
@@ -10650,28 +11009,41 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     };
     mlir::Operation *beforeZero = nullptr;
     ExtrapolationsByLoop extrapolationsByLoop(scheduler.extrapolations);
-    forEachScheduled(region, [&](mlir::Operation *op) {
-      auto it = scheduler.samples.find(op);
-      llvm::ArrayRef<Sample> samples;
-      if (it != scheduler.samples.end())
-        samples = it->second;
+    auto consider = [&](mlir::Operation *op, llvm::ArrayRef<Sample> samples) {
       auto problem = writeTiming(op, root, samples, scheduler.extrapolations,
                                  extrapolationsByLoop, scheduler.covers);
       if (!problem)
-        return;
+        return false;
       if (!problem->loop) [[unlikely]] {
         if (!beforeZero)
           beforeZero = op;
-        return;
+        return true;
       }
       if (!apart(problem->loop))
-        return;
+        return true;
       problems.push_back(*problem);
       problemLoops.insert(problem->loop);
       mlir::Operation *around = problem->loop;
       while (around && aroundProblems.insert(around).second)
         around = around->getParentOp();
+      return true;
+    };
+    forEachScheduled(region, [&](mlir::Operation *op) {
+      auto it = scheduler.samples.find(op);
+      llvm::ArrayRef<Sample> samples;
+      if (it != scheduler.samples.end())
+        samples = it->second;
+      consider(op, samples);
     });
+    // Each call placed as a unit: its operations' starts are timed as
+    // they would be written in place, and where they repeat with one
+    // offset each from the call's start in every round, the call states
+    // those (checkUnits).
+    bool refit = false;
+    if constexpr (!Gridded)
+      if (!scheduler.unitRounds.empty()) [[unlikely]]
+        refit = checkUnits(scheduler.unitRounds, scheduler.forwardUnitRounds,
+                           scheduler.samples, scheduler.backwardRan, consider);
     // An expectation stands where the passes placed it, though it plays
     // nothing. The passes take one only at the top level of the function
     // (schedule() refuses any other), so it is placed once.
@@ -10721,6 +11093,10 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       if (callNodes) [[unlikely]]
         if (mlir::failed(writeCallNodes(scheduler.callStarts)))
           return mlir::failure();
+      // A call placed as a unit whose rounds came out apart is placed
+      // again, with offsets common to them (checkUnits).
+      if (refit) [[unlikely]]
+        continue;
       break;
     }
     // Each round schedules the whole region again: a few may peel several
@@ -10921,6 +11297,117 @@ static bool placesCallsAsNodes(mlir::func::FuncOp function,
 #endif
 }
 
+/// Whether the calls of `function` in its loops are placed as units
+/// (callsKeptUpFront): it is placed on no grid, no controllers and no
+/// delayed line, with no classical values, no longest duration and no loop
+/// that states its period. Elsewhere its calls in loops are written in
+/// place and folded back, as its other calls are (startCalling,
+/// endCalling).
+static bool placesCallUnits(mlir::func::FuncOp function,
+                            const Resources &resources, bool data,
+                            const pulse::ClockAttributes &clocks) {
+#if PULSE_COUPLED
+  (void)function, (void)resources, (void)data, (void)clocks;
+  return false;
+#else
+  if (data || clocks.delayed() || resources.longestDelay != 0 ||
+      !resources.readoutDelays.empty())
+    return false;
+  const pulse::Controllers controllers(clocks);
+  if (controllers.enabled() || pulse::LineGrid(clocks).enabled())
+    return false;
+  auto module = function->getParentOfType<mlir::ModuleOp>();
+  if (!module || pulse::programBudget(module) ||
+      module->hasAttr(kProgramLimitsAttr) || pulse::blocksOnCalls(module))
+    return false;
+  return !function
+              .walk([](mlir::scf::ForOp loop) {
+                return loop->hasAttr(kStatedPeriodAttr)
+                           ? mlir::WalkResult::interrupt()
+                           : mlir::WalkResult::advance();
+              })
+              .wasInterrupted();
+#endif
+}
+
+/// The calls of `function`, by their number in a walk (as
+/// writeCallsInPlace numbers them), that are not written in place:
+/// - a call of a function that times no operation of its own (it changes
+///   tones only), and a call in a loop whose function's operations, were
+///   they written in place, would take part in more than one of the loop's
+///   groups (loopGroups): each is placed whole with its function's own
+///   timing (wrapCalls);
+/// - every other call in a loop and in no branch whose function is placed
+///   as a node (pulse::callPlacedAsNode under `limits`): placed as one unit
+///   (kCallUnitAttr), every round with the offsets of its operations where
+///   the first round placed them.
+[[gnu::cold, gnu::noinline]] static void
+callsKeptUpFront(mlir::func::FuncOp function, llvm::ArrayRef<int64_t> limits,
+                 llvm::DenseSet<unsigned> &kept) {
+  auto module = function->getParentOfType<mlir::ModuleOp>();
+  if (!module)
+    return;
+  llvm::SmallVector<mlir::Operation *> calls;
+  function.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+    if (op->getName().getStringRef() == "pulse.call")
+      calls.push_back(op);
+  });
+  // Each function a call names: its body where the call is written in
+  // place as a node would be (else null), and whether it times an op.
+  struct Named {
+    mlir::Block *body = nullptr;
+    bool timed = false;
+  };
+  llvm::DenseMap<mlir::Attribute, Named> named;
+  llvm::DenseMap<mlir::Operation *, mlir::Block *> bodies;
+  auto nameOf = [](mlir::Operation *call) -> mlir::Attribute {
+    return call->getAttr("callee");
+  };
+  for (mlir::Operation *call : calls) {
+    auto [it, fresh] = named.try_emplace(nameOf(call));
+    if (fresh) {
+      auto callee = module.lookupSymbol<mlir::func::FuncOp>(
+          mlir::cast<mlir::FlatSymbolRefAttr>(nameOf(call)));
+      if (callee && !callee.isExternal()) {
+        it->second.timed =
+            llvm::any_of(callee.getBody().front(),
+                         [](mlir::Operation &op) { return isTimedOp(&op); });
+        if (pulse::callPlacedAsNode(call, limits))
+          it->second.body = &callee.getBody().front();
+      } else {
+        it->second.timed = true;
+      }
+    }
+    if (it->second.body)
+      bodies[call] = it->second.body;
+  }
+  auto writes = [&](mlir::Operation *op) { return bodies.lookup(op); };
+  CallTrace trace;
+  trace.writes = writes;
+  function.walk([&](mlir::scf::ForOp loop) {
+    trace.reads.clear();
+    std::shared_ptr<const LoopGroups> groups = loopGroups(loop, &trace);
+    if (!groups || groups->count < 2)
+      trace.reads.clear();
+  });
+  for (auto [number, call] : llvm::enumerate(calls)) {
+    bool whole =
+        !named.lookup(nameOf(call)).timed || trace.spread.contains(call);
+    bool inLoop = false, inBranch = false;
+    for (mlir::Operation *at = call->getParentOp(); at && at != function;
+         at = at->getParentOp()) {
+      inLoop |= mlir::isa<mlir::scf::ForOp>(at);
+      inBranch |= mlir::isa<mlir::scf::IfOp>(at);
+    }
+    if (!whole && (!inLoop || inBranch || !bodies.count(call)))
+      continue;
+    kept.insert(static_cast<unsigned>(number));
+    if (!whole)
+      call->setAttr(pulse::kCallUnitAttr,
+                    mlir::UnitAttr::get(call->getContext()));
+  }
+}
+
 /// What scheduleFunction keeps from one round to the next for a function
 /// that holds a pulse.call. Each call of a function without a loop is
 /// written in place and the function scheduled as its operations written
@@ -10944,6 +11431,9 @@ struct Calling {
   mlir::OwningOpRef<mlir::func::FuncOp> before;
   std::optional<pulse::CallsInPlace> written;
   bool wrote = false;
+  /// Whether every call is kept from being written in place
+  /// (callsKeptUpFront): nothing is then copied to schedule again from.
+  bool allKept = false;
 };
 
 /// The start of a round of scheduleFunction for a function that holds a
@@ -10952,7 +11442,8 @@ struct Calling {
 [[gnu::cold, gnu::noinline]] static mlir::FailureOr<bool>
 startCalling(std::unique_ptr<Calling> &calling, mlir::func::FuncOp function,
              Resources &resources, bool classical, bool data,
-             Timelines &timelines, const pulse::ClockAttributes &clocks) {
+             Timelines &timelines, const pulse::ClockAttributes &clocks,
+             bool units) {
   if (!calling) {
     auto module = function->getParentOfType<mlir::ModuleOp>();
     if (module &&
@@ -10983,9 +11474,19 @@ startCalling(std::unique_ptr<Calling> &calling, mlir::func::FuncOp function,
     if (mlir::failed(
             pulse::copiesForGrids(function, made.limited, made.uncertain)))
       return mlir::failure();
+    // Calls kept whole or placed as units from the start, once.
+    if (units) [[unlikely]] {
+      callsKeptUpFront(function, made.limited, made.kept);
+      size_t count = 0;
+      function.walk([&](mlir::Operation *op) {
+        count += op->getName().getStringRef() == "pulse.call";
+      });
+      made.allKept = made.kept.size() == count;
+    }
   }
   Calling &state = *calling;
-  state.before = function.clone();
+  if (!state.allKept)
+    state.before = function.clone();
   state.written.emplace();
   mlir::FailureOr<bool> wrote = pulse::writeCallsInPlace(
       function, state.limited, state.kept, *state.written, state.uncertain);
@@ -11198,12 +11699,26 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
   // Calls placed as nodes: the function is scheduled once, as one without
   // calls is, each call placed where it is.
   std::optional<CallNodes> nodes;
+  bool units = false;
   if (calls && placesCallsAsNodes(function, resources, data, clocks))
       [[unlikely]] {
     nodes.emplace();
     nodes->module = function->getParentOfType<mlir::ModuleOp>();
     callNodes = &*nodes;
     calls = false;
+  } else if (calls && placesCallUnits(function, resources, data, clocks))
+      [[unlikely]] {
+    // Calls in loops placed as units: each measured, once placed, as
+    // wrapCalls measures a call's footprint (startCalling).
+    units = true;
+    nodes.emplace();
+    nodes->module = function->getParentOfType<mlir::ModuleOp>();
+    Readiness readiness = readinessOf(resources, pulse::Controllers(clocks));
+    readiness.holdsLines = resources.enabled;
+    nodes->writeShape = [readiness, data](mlir::Operation *block) {
+      writeShape(mlir::cast<pulse::ScheduleBlockOp>(block), data, readiness);
+    };
+    callNodes = &*nodes;
   }
   auto placedNodes = llvm::make_scope_exit([&] {
     if (nodes)
@@ -11211,8 +11726,9 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
   });
   while (true) {
     if (calls) [[unlikely]] {
-      mlir::FailureOr<bool> holds = startCalling(
-          calling, function, resources, classical, data, timelines, clocks);
+      mlir::FailureOr<bool> holds =
+          startCalling(calling, function, resources, classical, data, timelines,
+                       clocks, units);
       if (mlir::failed(holds))
         return mlir::failure();
       calls = *holds;
