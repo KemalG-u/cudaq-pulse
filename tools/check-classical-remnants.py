@@ -123,9 +123,28 @@ def _stub_raises(lines: list[str], start: int, indent: int) -> int:
     return 0
 
 
+def _command_line(args: list[str]) -> int | None:
+    """Answer ``--help`` and refuse an option or a missing path; None to go on checking."""
+    if any(arg in ("-h", "--help") for arg in args):
+        print(__doc__)
+        return 0
+    for arg in args:
+        if arg.startswith("-"):
+            print(f"error: unrecognized option {arg!r}", file=sys.stderr)
+            return 2
+    missing = [arg for arg in args if not Path(arg).exists()]
+    for arg in missing:
+        print(f"error: {arg}: no such file", file=sys.stderr)
+    return 2 if missing else None
+
+
 def main() -> int:
-    if sys.argv[1:]:
-        paths = [Path(p) for p in sys.argv[1:]]
+    args = sys.argv[1:]
+    answered = _command_line(args)
+    if answered is not None:
+        return answered
+    if args:
+        paths = [Path(p) for p in args]
     else:
         listed = subprocess.run(
             ["git", "ls-files", "-z"], capture_output=True, check=True, text=True

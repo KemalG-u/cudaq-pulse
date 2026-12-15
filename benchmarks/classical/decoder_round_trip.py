@@ -162,10 +162,27 @@ def _non_negative_int(raw: str) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--decoder", choices=("qec", "table"), default="qec")
-    parser.add_argument("--rounds", type=_positive_int, default=2000)
-    parser.add_argument("--warmup", type=_non_negative_int, default=200)
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
+    parser.add_argument(
+        "--decoder",
+        choices=("qec", "table"),
+        default="qec",
+        help="Decoder served over the UDP loopback.",
+    )
+    parser.add_argument(
+        "--rounds",
+        type=_positive_int,
+        default=2000,
+        help="Number of timed rounds after the warm-up rounds.",
+    )
+    parser.add_argument(
+        "--warmup",
+        type=_non_negative_int,
+        default=200,
+        help="Number of warm-up rounds run first and left out of the timings.",
+    )
     parser.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.serve:

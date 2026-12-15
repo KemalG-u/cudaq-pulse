@@ -13,6 +13,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **A simulation scaling benchmark, `benchmarks/simulation/simulate_scaling.py`.**
+  It times `pulse.simulate` on the CPU backend against the number of qudits,
+  the levels per qudit, the program's rounds and the shots, at one pinned
+  integration step, and prints a table per sweep or one JSON object with
+  `--json`. A change that makes a simulation slower is now measurable;
+  nothing is gated (#870).
 - **Kernel ops for the derivative, complex factors and acquisitions, and
   operators on waveforms.** `derivative(w)`, `probe(readout_line, w)` and
   `acquire(probe, offset, weights, levels)` trace to `pulse.derivative`,
@@ -178,6 +184,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Pauli errors and how they relate, two maps composed, a map applied to a
   state, and what a map costs and refuses. `tests/test_simulation_page.py`
   runs the section and checks what it prints (#868).
+- **A flux CZ for `transmon_surface17`, kept in the calibration database:
+  `cudaq_pulse.quantum_systems.transmon.transmon_surface17_flux_cz()`.** It
+  returns the Pulse MLIR text of one definition `@cz`: a net-zero flux pulse
+  on the data qubit's coupling line and a park of the auxiliary on its own,
+  each ramped up and down smoothly, both drive lines held, and a phase
+  correction of each drive tone. Every amplitude, length and phase is a
+  value the call passes. A quantum system has it only when given it,
+  `qs.replace(mlir_definitions={"cz": transmon_surface17_flux_cz()})`, and
+  the text is read only when the function is called. The example
+  `examples/transmon/transmon_surface17_flux_cz.py` and the transmon tutorial
+  "A Flux CZ in the Calibration Database" call it by name on X2 and D4 from a
+  shot loaded with `pulse.load`, with values named `X2__D4.cz.<name>`, set
+  its phase corrections, and assert its error as a CZ from
+  `pulse.simulate_map`: below 1e-3 without the qubits' decay, and what the
+  qubits' coherence leaves with it. `rebind` gives it new values or lengths.
+  The transmon target page lists the lines a kernel takes, the flux line as
+  a coupling line among them. The system's calibrated `FluxCZ` is unchanged.
+
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as
   `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
@@ -2119,6 +2143,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **One `cudaq-pulse` wheel per CPython version: 3.12, 3.13, 3.14 and 3.15.**
+  They replace the one abi3 wheel per platform, so the extension is built
+  against the full C API and reads lists and tuples in place, which a
+  kernel's call guard does on every warm call. The free-threaded 3.14t
+  wheels are unchanged.
+- **`Link` and `Processor` print only what is not a default.** A `Link` with
+  one field set printed all seven, and a `Processor` with two fields set
+  printed all fifteen, again inside every `controller.usage(...)`. A `Link`
+  now reads `Link(fixed_ns=4)` and a `Processor`
+  `Processor(links=('controller',), clock_ghz=0.25)`: the fields whose value
+  differs from the default (or from what the field's `default_factory`
+  makes), in field order, and for a `Processor` always `links`. It is built
+  from the dataclass fields when called, as the `Controller` and
+  `ControlSystem` reprs are, so a field added later is covered, and
+  `eval(repr(x)) == x` holds where the fields' own reprs allow. Equality,
+  hashing and pickling are unchanged (#892).
 - **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
   transmon_surface17>` (`<0 qudits>` for a system with none), one line for any
   number of qudits, in place of Python's default `object at` text.
@@ -2806,8 +2846,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Schedule plots look different.** `viz.plot_schedule`, `viz.save_schedule`
   and `timeline()` draw in the style of the documentation's figures: drives
   green, readouts rose, waits hatched grey and classical calls teal (colors
-  that stay apart under the common color-vision deficiencies), no box or
-  bar outlines, light gridlines, line 0 at the top, and the legend in one
+  that stay apart under the common color-vision deficiencies), no box,
+  a thin white edge between bars, light gridlines, line 0 at the top, and
+  the legend in one
   row above the plot. The rows, bars, labels and axis limits, and the
   functions' arguments, are as before, and matplotlib is still imported only
   when a plot is drawn.
@@ -3082,9 +3123,99 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   raise an `InvalidTypeError` (still a `TypeError`) that names the decorator
   and the fix, or the unknown option, the closest option name and the
   options there are (#780).
+- **Every option of the benchmark scripts has a help line and shows its
+  default.** `--help` of the scripts under `benchmarks/classical/`,
+  `benchmarks/compiler/` and `benchmarks/simulation/` says what each option
+  sets and what its default is, and the description of `classical_calls.py` is
+  a whole sentence instead of stopping mid-sentence.
+  `tests/test_benchmark_scripts.py` checks this for every script (#903).
+- **`detail().lines` gives each line its native frequency in a program with
+  runtime qudits.** `ScheduledKernel.detail()` left `native_frequency_hz` out
+  of the lines of a program whose qudits are bound per call (a `pulse.Qudit`
+  argument), so a controller backend could not reset each tone at the start of
+  a shot from `detail()` alone. Each line now has the frequency of its tone, as
+  the plain kernel on that qudit gives it. `export_to_controller()` is
+  unchanged: it still names the frequency as a symbol (#959).
 
 ### Fixed
 
+- **A classical function declared again reads the alias its string type hint
+  names as it is bound then.** Under `from __future__ import annotations`, a
+  hint's value was cached per module and annotation text for the life of the
+  process, so a notebook cell or a reloaded module that rebound an alias such
+  as `Syndrome = pulse.Length[pulse.Bits, 8]` and declared the function again
+  kept the old wire types, with no error.
+
+- **A pinned compile of a kernel with a `Qudit` or `Register` parameter says
+  why `.schedule`, `.metrics` and `.mlir()` need a call.** It said the kernel
+  had no quantum system and to pin one with `compile(k, quantum_system=qs)`,
+  which the user had done. It now says the kernel is built for the qudits and
+  list lengths each call passes. The `CompiledKernel` and `compile` docstrings
+  say, as the compilation guide does, that only a pinned kernel whose
+  parameters are all `float` is built when it is compiled.
+
+- **The `max_concurrent_drives` check counts each copy of a rolled loop
+  once.** Where nearby edges reached the same copies, it charged them
+  against its budget of 65536 once per edge, so nested rolled loops of
+  about 6,400 copies failed to compile with "would play more than 65536
+  copies of rolled loops one by one", at any limit.
+
+- **A kernel call refuses a `bool` for a `float` argument.** `k(q, True)` was
+  taken as an amplitude of 1.0, while `bind()` refuses a `bool`. A `bool` or
+  a NumPy bool is now an `InvalidTypeError` naming the argument, as a `str`
+  is.
+- **Calling a `cudaq_pulse.compile()` result in a kernel names the kernel to
+  call.** The tracer inlined `CompiledKernel.__call__` and the library code
+  under it, and failed with an error from that code: that the call had no
+  qudit handles, or, for a pinned compile, that `try` statements are not
+  supported. It is now a `CompilationError` at the call that says to call
+  the kernel itself.
+
+- **A compiled kernel is retraced when a global it read changes from `0.0`
+  to `-0.0`.** Its call guard compared values with `==`, and `0.0 == -0.0`,
+  so a kernel that used `math.copysign(1, AMP)` kept the sign it was traced
+  with. A float, a complex number, a `Decimal`, or a tuple or frozenset of
+  them, is now compared with its signs of zero (and a zero `0` that becomes
+  `0.0` is a change), and so is a list, dict or set that holds one at any
+  depth (as items, values, members or keys); a float or complex NumPy array
+  is compared by its bytes, read in place, at any strides. Warm calls cost
+  no more than they did: a container without a zero is still compared by
+  `==`, one with some by the objects it holds, read natively (#676).
+- **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
+  operation to use.** These names from other pulse-programming tools
+  got a "did you mean" for the closest name in scope, often the kernel
+  itself. The fix now names `drive(line, waveform)`, `wait(line, duration)`,
+  `sync(line, ...)` or `readout(line, waveform)`; the code stays
+  `unknown_name` (#777).
+
+- **`controller.evaluate_expression` refuses a malformed leaf or term with
+  the documented error.** An answer leaf without `"result"`, a readout,
+  answer or result index that is not an int, or a term with the wrong number
+  of operands for its op (one for `add`, two for `select`) raised
+  `KeyError`, `TypeError` or `ValueError` from inside the evaluator, and a
+  readout index of `'0'` was reported as event `0`. Each is now an
+  `InvalidValueError` naming the leaf or the op, how many operands it takes
+  and how many it got; a value that is neither an expression nor a number is
+  an `InvalidTypeError`.
+
+- **A system file's missing or misspelled qudit key is one problem.** The
+  reader leaves such a qudit out, and each coupling, residual ZZ entry, and
+  drive or readout line or detector of the control system that named it was
+  reported as naming no qudit of the system, so one missing `t1_us` of a
+  qudit with four couplings gave five problems. `QuantumSystem.from_dict`
+  and the file readers now report only the qudit's key; an entry or line
+  that names a qudit the file never declares is reported as before.
+
+- **`result()` outside a kernel gives the in-time flag of a function
+  declared with `latency_mode="timeout"`.** In a kernel,
+  `fn.submit(...).result()` of such a function gives `(in_time, *answer)`;
+  outside one it gave the answer alone, so between-shot code that unpacked
+  it as the kernel does took the first answer value as the flag. It now
+  gives `(True, *answer)`, as it did already with `result(timeout=...)`.
+- **The `cudaq_pulse.classical.loop` module example waits the nanoseconds
+  it stores.** It kept `wait_ns=2000.0` and passed the reader's answer to
+  `wait()` as clock cycles, a 1 µs wait at 2 GHz. It now multiplies the
+  answer by `pulse.ns`, as the user guide's closed loop does.
 - **A waveform on a coupling line is sampled at the line's own rate.** A
   `CouplingLine` that states its own `sample_rate_ghz` (a coupler output at
   0.5 GHz on a controller whose drive lines run at 8 GHz, say) had it read

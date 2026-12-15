@@ -51,6 +51,17 @@ protects a qubit while a neighbour is read out.
 
          Transmons
 
+   .. grid-item-card:: A Flux CZ in the Calibration Database
+      :link: ../../targets/transmons/tutorials/flux_cz
+      :link-type: doc
+      :link-alt: A Flux CZ in the Calibration Database
+
+      Write a transmon pair's flux CZ as one definition, call it by name, and read its error as a CZ from the simulator
+
+      .. card-footer::
+
+         Transmons
+
 A card whose last line names one target leads to a tutorial of that
 target. A
 card that names several leads to a tutorial with a tab for each: pick the
@@ -63,3 +74,4 @@ All the groups are on :doc:`../index`.
    ../../targets/transmons/tutorials/coherence
    ../../targets/transmons/tutorials/idle_replacement
    ../../targets/transmons/tutorials/adaptive_calibration
+   ../../targets/transmons/tutorials/flux_cz

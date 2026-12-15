@@ -47,8 +47,9 @@ One transmon is one qudit of the quantum system:
 - its **flux line** moves its frequency, which is how the chip makes a
   ``CZ``. A kernel drives it as the qudit's coupling line
   (``get_coupling_line(q)``), and the CPU simulation moves the qudit's
-  frequency with the pulse; the calibrated ``CZ`` sends no pulse yet and
-  holds its slot in a schedule.
+  frequency with the pulse. The calibrated ``CZ`` sends no pulse and holds
+  its slot in a schedule; a ``CZ`` kept as a calibration definition drives
+  the flux lines (below).
 
 ``pulse.quantum_system`` loads the shipped system, and its model says how
 each qudit is simulated:
@@ -143,8 +144,9 @@ The gates, and how each is driven
      - On the chip, a flux pulse on one qudit of a coupled pair. Here a slot
        of |t-cz-ns|, its buffers of |t-cz-buffer-ns| included, that both
        qudits wait through: no pulse is sent, so the slot has the right
-       length and does not entangle.
-     - ``FluxCZ``
+       length and does not entangle. A definition that drives the flux
+       lines entangles them (below).
+     - ``FluxCZ``; ``transmon_surface17_flux_cz()``
 
 Each line gives the calibrated pulses of its own qudit, and a coupling
 gives its ``CZ``. This kernel drives a coupled pair through the gate set:
@@ -197,6 +199,58 @@ kernel out as the figure shows:
    :width: 100%
 
    The gate kernel as the compiler schedules it: |t-gates-ns| in all.
+
+The lines a kernel takes
+------------------------
+
+A kernel reaches a transmon through three lines of
+:doc:`../../user_guide/quantum_systems`:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 40 26
+
+   * - Line
+     - What a pulse on it does
+     - Today
+   * - ``get_drive_line(q)``, its drive line
+     - Turns the qudit at its 0-1 or 1-2 transition; a phase change of its
+       tone is a ``Z`` gate
+     - Built
+   * - ``get_readout_line(q)``, its readout line
+     - Reads its level through the resonator
+     - Built
+   * - ``get_coupling_line(q)``, its flux line
+     - Moves its frequency, through its ``tuning``: a real waveform at
+       baseband, in flux quanta, with no tone
+     - Built, simulated on the CPU
+
+A flux CZ on the coupling lines
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The calibrated ``CZ`` holds a slot. A ``CZ`` that drives the flux lines is a
+definition of the calibration database: Pulse MLIR the quantum system keeps
+by name, and a shot calls. ``transmon_surface17_flux_cz()`` gives the
+chip's: the data qudit's coupling line ramps it smoothly to the pair's
+interaction frequency and back, with a net-zero pulse, and the auxiliary's
+parks it so that its 1-2 transition is there too. Every amplitude, length
+and phase correction of it is a named value of the pair:
+
+.. code-block:: python
+
+   from cudaq_pulse.quantum_systems.transmon import transmon_surface17_flux_cz
+
+   with_cz = system.replace(mlir_definitions={"cz": transmon_surface17_flux_cz()})
+   print(sorted(with_cz.mlir_definitions))
+
+.. code-block:: text
+   :class: output
+
+   ['cz']
+
+:doc:`tutorials/flux_cz` loads it on X2 and D4, sets its phase
+corrections, and reads its error as a ``CZ`` from ``pulse.simulate_map``,
+with the qudits' decay and without it.
 
 One check of the surface code
 -----------------------------
@@ -306,7 +360,8 @@ How it maps onto the library
      - Built
    * - The flux line
      - ``tuning`` of the qudit (a ``FluxTuning`` from the calibration);
-       ``get_coupling_line(q)``; a ``CZ`` is still a wait of its slot
+       ``get_coupling_line(q)``; the calibrated ``CZ`` a wait of its slot,
+       ``transmon_surface17_flux_cz()`` a definition that drives the line
      - Built, simulated on the CPU
    * - The shipped systems
      - ``pulse.quantum_system("transmon_surface17")``, and

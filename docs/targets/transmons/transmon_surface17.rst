@@ -226,7 +226,9 @@ What the simulator models, and what it does not:
   does not do that yet: it holds the gate's duration, |s17-cz-ns| with its
   buffers of |s17-cz-buffer-ns|, and a kernel waits for that time on both
   qudits. So a schedule has the right length, and a simulation of the
-  calibrated gate has no entangling gate.
+  calibrated gate has no entangling gate. A CZ written as a calibration
+  definition that drives each qudit's own coupling line does entangle them:
+  :doc:`tutorials/flux_cz` simulates it on X2 and D4.
 
 One round of error correction
 -----------------------------

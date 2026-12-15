@@ -63,10 +63,23 @@ def _median_us(calls) -> float:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--values", type=int, default=1000)
-    parser.add_argument("--simulated", type=int, default=20)
-    parser.add_argument("--json", action="store_true")
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
+    parser.add_argument(
+        "--values", type=int, default=1000, help="Number of wait durations to sweep over."
+    )
+    parser.add_argument(
+        "--simulated",
+        type=int,
+        default=20,
+        help="Number of simulations to time at new wait lengths near 400 and at the repeated length 400.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the result as one JSON object instead of one line per value.",
+    )
     args = parser.parse_args()
     warnings.simplefilter("ignore", RuntimeWarning)
     taus = [float(4 * i + 1) for i in range(args.values)]

@@ -327,6 +327,8 @@ Shipped quantum systems
 .. autodata:: cudaq_pulse.quantum_systems.transmon.CZ_LAYERS
    :no-value:
 
+.. autofunction:: cudaq_pulse.quantum_systems.transmon.transmon_surface17_flux_cz
+
 .. autofunction:: cudaq_pulse.quantum_systems.transmon_lattice
 
 Registering quantum systems

@@ -1257,6 +1257,66 @@ def test_a_system_file_reports_a_missing_qudit_key_once():
     assert "microseconds" in found.value.problems[0].fix
 
 
+def _coupled_key_example():
+    from cudaq_pulse.quantum_systems import ResidualZZ
+
+    system = pulse.quantum_system(
+        name="pair",
+        qudits={
+            i: PhysicalQudit(i, (5.0 + i / 10) * 1e9, 30.0, 20.0, anharmonicity_hz=-3e8)
+            for i in (0, 1)
+        },
+        couplings=[Coupling((0, 1), 3e6)],
+        residual_zz=[ResidualZZ((0, 1), 50e3)],
+    )
+    return json.loads(json.dumps(system.as_dict()))
+
+
+@pytest.mark.level1
+def test_a_missing_qudit_key_is_not_reported_again_for_its_couplings():
+    data = _coupled_key_example()
+    del data["qudits"][0]["t1_us"]
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    assert [p.path for p in found.value.problems] == ["qudits[0].t1_us"]
+    assert str(found.value).startswith("1 problem in the quantum system data:")
+
+
+@pytest.mark.level1
+def test_a_missing_qudit_key_is_not_reported_again_for_its_lines():
+    system = pulse.quantum_system(
+        name="wired",
+        qudits={
+            i: PhysicalQudit(i, (5.0 + i / 10) * 1e9, 30.0, 20.0, anharmonicity_hz=-3e8)
+            for i in (0, 1)
+        },
+        control_system=ControlSystem(controllers=[Controller(drive_lines=[0, 1])]),
+    )
+    data = json.loads(json.dumps(system.as_dict()))
+    del data["qudits"][0]["t1_us"]
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    assert [p.path for p in found.value.problems] == ["qudits[0].t1_us"]
+
+
+@pytest.mark.level1
+def test_a_coupling_of_a_qudit_the_file_never_declares_is_still_reported():
+    data = _coupled_key_example()
+    del data["qudits"][0]["t1_us"]
+    data["couplings"][0]["qudits"] = [1, 7]
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    problems = found.value.problems
+    assert [p.path for p in problems] == ["qudits[0].t1_us", "couplings[0].qudits[1]"]
+    assert problems[1].value == 7 and "7 is not a qudit" in problems[1].message
+
+
 def test_line_delays_and_a_reference_clock_round_trip_through_the_system_file():
     a, b = _two_boxes()
     a = dataclasses.replace(a, drive_lines=[DriveLine(0, delay_ns=1.5), *a.drive_lines[1:]])

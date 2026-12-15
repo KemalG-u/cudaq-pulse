@@ -280,10 +280,25 @@ def _positive_int(raw: str) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="QEC compile-time scaling benchmark")
-    parser.add_argument("--code", choices=("surface", "gross"), default="surface")
-    parser.add_argument("--distances", type=int, nargs="+")
-    parser.add_argument("--repeats", type=_positive_int, default=3)
+    parser = argparse.ArgumentParser(
+        description="QEC compile-time scaling benchmark",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument(
+        "--code", choices=("surface", "gross"), default="surface", help="Code family to benchmark."
+    )
+    parser.add_argument(
+        "--distances",
+        type=int,
+        nargs="+",
+        help="Odd code distances of at least 3 to benchmark with the surface code; if not given, runs 3, 5, 7, 9, 11, 15 and 21. Not allowed with --code gross.",
+    )
+    parser.add_argument(
+        "--repeats",
+        type=_positive_int,
+        default=3,
+        help="Number of timed repeats of each measurement.",
+    )
     args = parser.parse_args()
 
     if args.code == "gross":

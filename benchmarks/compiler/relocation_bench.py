@@ -69,9 +69,21 @@ def _positive_int(raw: str) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--iterations", type=_positive_int, default=10)
-    parser.add_argument("--min-speedup", type=float, default=2.0)
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
+    parser.add_argument(
+        "--iterations",
+        type=_positive_int,
+        default=10,
+        help="Number of timed iterations of each measurement.",
+    )
+    parser.add_argument(
+        "--min-speedup",
+        type=float,
+        default=2.0,
+        help="Smallest speedup of a runtime qudit sweep over a static one; the script exits 1 if any drive count falls below it.",
+    )
     options = parser.parse_args()
 
     n = len(_HANDLES)

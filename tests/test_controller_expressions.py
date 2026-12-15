@@ -16,7 +16,12 @@ import warnings
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import Controller, ControlSystem, _validation
-from cudaq_pulse._errors import ExecutionError, InvalidValueError, UnsupportedError
+from cudaq_pulse._errors import (
+    ExecutionError,
+    InvalidTypeError,
+    InvalidValueError,
+    UnsupportedError,
+)
 from cudaq_pulse._native._cudaq_pulse_native import MLIRPipeline
 from cudaq_pulse.controller import (
     _AMPLITUDES,
@@ -1113,6 +1118,33 @@ def test_an_expression_outside_the_vocabulary_or_its_inputs_is_refused():
         evaluate_expression({"readout": 4})
     with pytest.raises(InvalidValueError, match="result 1 given for answer event 2"):
         evaluate_expression({"answer": 2, "result": 1}, answers={2: [0.5]})
+
+
+@pytest.mark.parametrize(
+    ("expression", "error", "message"),
+    [
+        ({"answer": 3}, InvalidValueError, "{'answer': 3} has no \"result\""),
+        (
+            {"answer": 3, "result": "0"},
+            InvalidValueError,
+            "an answer leaf's event and result indices are ints",
+        ),
+        ({"readout": "0"}, InvalidValueError, "a readout event index is an int"),
+        (
+            {"op": "add", "type": "float", "of": [1.0]},
+            InvalidValueError,
+            "add takes 2 operands, got 1",
+        ),
+        ("readout 0", InvalidTypeError, "not an expression: 'readout 0'"),
+        (None, InvalidTypeError, "not an expression: None"),
+    ],
+    ids=["answer-no-result", "result-not-int", "readout-not-int", "add-of-one", "str", "none"],
+)
+def test_a_malformed_leaf_or_term_is_refused_as_a_pulse_error(expression, error, message):
+    """A leaf or term of the wrong shape, or a value that is no expression,
+    raises the documented PulseError, not whatever fails inside."""
+    with pytest.raises(error, match=re.escape(message)):
+        evaluate_expression(expression, {0: 1}, {3: [1.5]})
 
 
 _TYPES_ARE = "; the types are int, float, bool"

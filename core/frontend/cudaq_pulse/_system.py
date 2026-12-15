@@ -29,7 +29,7 @@ import numbers
 import os
 import re
 import warnings
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import MISSING, dataclass, field, fields
 from functools import partial
@@ -974,6 +974,11 @@ class Processor:
     fixed_cost_only: bool = False
     dispatch_keys: Mapping[str, int] = field(default_factory=dict)
 
+    def __repr__(self) -> str:
+        # The fields that are not at their defaults, and ``links``, which says
+        # what the processor serves and is always named.
+        return _non_default_repr(self, always=("links",))
+
     def __post_init__(self) -> None:
         if isinstance(self.links, (str, bytes)) or not isinstance(self.links, Iterable):
             raise InvalidTypeError(
@@ -1081,9 +1086,10 @@ class Processor:
         return data
 
 
-def _non_default_repr(obj: Any, cls: type | None = None) -> str:
+def _non_default_repr(obj: Any, cls: type | None = None, *, always: Collection[str] = ()) -> str:
     """Repr naming only fields whose values differ from their defaults, in field order:
-    the fields of *cls*, by default the class of *obj*."""
+    the fields of *cls*, by default the class of *obj*. A field named in *always*
+    is named at its default too."""
     cls = type(obj) if cls is None else cls
     parts: list[str] = []
     for f in fields(cls):
@@ -1100,6 +1106,7 @@ def _non_default_repr(obj: Any, cls: type | None = None) -> str:
             has_default = False
         if (
             has_default
+            and f.name not in always
             and isinstance(value, bool) == isinstance(default, bool)
             and value == default
         ):
@@ -4205,7 +4212,14 @@ def _config_systems(
         control = None
     problems.extend(reader.problems)
     if control is not None and target is not None:
-        problems.extend(_wiring_problems(control, target))
+        # A line or detector of a qudit the reader left out for a problem of
+        # its own is not a second problem.
+        rejected = reader.rejected_qudit_indices
+        problems.extend(
+            p
+            for p in _wiring_problems(control, target)
+            if not (p.value.__class__ is int and p.value in rejected)
+        )
     return target, control, reader.rejected_qudit_indices
 
 
@@ -4416,6 +4430,21 @@ class _Reader:
                     return entry_path
                 return f"{kind}[{entries[kind][int(index)][0]}]{tail}"
 
+            # An entry that names a qudit left out for a problem of its own
+            # is not a second problem: that qudit's is the one.
+            rejected = self.rejected_qudit_indices
+
+            def left_out(problem: Problem) -> bool:
+                kind, _, rest = problem.path.partition("[")
+                value = problem.value
+                return (
+                    kind in entries
+                    and rest.partition("].")[2].startswith("qudits[")
+                    and value.__class__ is int
+                    and value in rejected
+                    and value not in qudits
+                )
+
             self.problems.extend(
                 Problem(
                     p.message,
@@ -4424,6 +4453,7 @@ class _Reader:
                     fix=p.fix,
                 )
                 for p in error.problems
+                if not left_out(p)
             )
         except (TypeError, ValueError) as error:
             self.problem("name", str(error))
