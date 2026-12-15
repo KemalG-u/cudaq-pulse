@@ -16,6 +16,8 @@ import pytest
 from cudaq_pulse import controller
 from cudaq_pulse.controller import ControllerLimitError, DriveLine, ReadoutLine
 
+from tests import _seeds
+
 _RCP = ("rcp", "alap_rcp")
 
 
@@ -422,7 +424,10 @@ def _counted_plainly(limit, played):
     return first, at_first, most
 
 
-@pytest.mark.parametrize("seed", range(40))
+_SWEEP_SEEDS = list(range(20))
+
+
+@pytest.mark.parametrize("seed", _SWEEP_SEEDS)
 def test_the_sweep_counts_what_counting_every_pulse_in_flight_does(seed):
     # Starts tie, a pulse ends at the cycle another starts, pulses of no
     # length, and pulses in the arms of up to three branches.
@@ -445,6 +450,15 @@ def test_the_sweep_counts_what_counting_every_pulse_in_flight_does(seed):
             count = _AtOnce(limit, [], {})
             count.sweep(played)
             assert (count.first, count.at_first, count.most) == _counted_plainly(limit, played)
+
+
+@pytest.mark.level3
+def test_the_sweep_counts_what_counting_every_pulse_in_flight_does_at_every_seed():
+    _seeds.every_seed(
+        test_the_sweep_counts_what_counting_every_pulse_in_flight_does,
+        range(40),
+        keep="_SWEEP_SEEDS",
+    )
 
 
 def _bounded_plainly(count, items, floor, weights):
@@ -470,7 +484,10 @@ def _bounded_plainly(count, items, floor, weights):
     return most
 
 
-@pytest.mark.parametrize("seed", range(40))
+_BOUND_SEEDS = list(range(20))
+
+
+@pytest.mark.parametrize("seed", _BOUND_SEEDS)
 def test_the_bound_is_what_listing_every_pulse_in_flight_gives(seed):
     # Starts tie, a pulse ends at the cycle another starts, pulses of no
     # length, pulses in the arms of up to three branches or in none, and
@@ -501,3 +518,12 @@ def test_the_bound_is_what_listing_every_pulse_in_flight_gives(seed):
             count = _Weighted(floor, events, timed)
             count.weights = weights
             assert count._bound(items, floor) == _bounded_plainly(count, items, floor, weights)
+
+
+@pytest.mark.level3
+def test_the_bound_is_what_listing_every_pulse_in_flight_gives_at_every_seed():
+    _seeds.every_seed(
+        test_the_bound_is_what_listing_every_pulse_in_flight_gives,
+        range(40),
+        keep="_BOUND_SEEDS",
+    )

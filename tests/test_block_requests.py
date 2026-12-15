@@ -18,6 +18,8 @@ import pytest
 from cudaq_pulse.classical import Link
 from cudaq_pulse.quantum_systems import DispersiveReadout, PhysicalQudit, ReadoutPulse
 
+from tests import _seeds
+
 QS = pulse.quantum_system("transmon_surface17")
 A, B = QS.qudit("X1"), QS.qudit("X2")
 NAMES = ["X1", "X2", "X3", "X4"]
@@ -454,8 +456,11 @@ def _generated(seed, tmp_path):
     return module.main, system, [QS.qudit(NAMES[q]) for q in range(nq)]
 
 
+_KERNEL_SEEDS = list(range(20))
+
+
 @pytest.mark.level2
-@pytest.mark.parametrize("seed", range(64))
+@pytest.mark.parametrize("seed", _KERNEL_SEEDS)
 def test_generated_kernels_with_their_own_schedule_make_their_requests(seed, tmp_path):
     main, system, qudits = _generated(seed, tmp_path)
     for policy in ("asap", "alap"):
@@ -478,3 +483,13 @@ def test_generated_kernels_with_their_own_schedule_make_their_requests(seed, tmp
             assert len(_submits(flat)) == len(submits)
             for (s, _), (f, _) in zip(sorted(submits), sorted(_submits(flat)), strict=True):
                 assert s >= f
+
+
+@pytest.mark.level3
+def test_generated_kernels_with_their_own_schedule_make_their_requests_at_every_seed(tmp_path):
+    _seeds.every_seed(
+        test_generated_kernels_with_their_own_schedule_make_their_requests,
+        range(64),
+        keep="_KERNEL_SEEDS",
+        tmp_path=tmp_path,
+    )
