@@ -240,6 +240,12 @@ change that touches what a level 1 or 2 test checks, without touching the
 test's file, runs that test before it is pushed:
 `pytest <its file> --level 2`.
 
+A sweep over random seeds runs a fixed list of about 20 seeds as its own
+cases and every seed in one level 3 case beside it, `<test>_at_every_seed`
+(`tests/_seeds.py`). That case names each seed that fails and the command
+that replays it, `CUDAQ_PULSE_SEEDS=<seed> pytest <its id>`; to run a seed in
+CI from then on, add it to the list of fixed seeds the report names.
+
 The levels are for the pytest suite only. The lit suite in `test/`, the C++
 runtime host tests and the perf gate have no level and are not selected by
 `--level`: a job that runs `pytest --level 0` keeps running them beside it.

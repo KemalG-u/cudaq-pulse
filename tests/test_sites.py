@@ -26,6 +26,8 @@ from cudaq_pulse.controller import ControllerLimitError, DriveLine
 from cudaq_pulse.kernel import _emitter
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
+from tests import _seeds
+
 # Eight qudits that can be moved (0..7, starting at sites 0..7); 16 sites
 # at y = 0 and 16 at y = 40 um; qudit 8's drive line stands in for the move
 # line, qudit 9 is a spare.
@@ -599,12 +601,11 @@ def _replay(body, states):
     return states
 
 
-@pytest.mark.parametrize(
-    "seed",
-    # 235 and 946: an else arm that moves after a then arm that moves nothing away.
-    [*range(40), 235, 946]
-    + [pytest.param(s, marks=pytest.mark.level2) for s in range(40, 1000) if s not in (235, 946)],
-)
+#: 235 and 946: an else arm that moves after a then arm that moves nothing away.
+_REPLAY_SEEDS = [*range(18), 235, 946]
+
+
+@pytest.mark.parametrize("seed", _REPLAY_SEEDS)
 def test_generated_programs_against_a_replay_of_every_path(seed):
     rng = random.Random(seed)
     body = _program(rng)
@@ -631,6 +632,15 @@ def test_generated_programs_against_a_replay_of_every_path(seed):
     lowered(kernel)
     seen = [tuple(state[q] for q in range(8)) for state in SEEN[-1]]
     assert sorted(seen) == sorted(expected), source
+
+
+@pytest.mark.level3
+def test_generated_programs_against_a_replay_of_every_path_at_every_seed():
+    _seeds.every_seed(
+        test_generated_programs_against_a_replay_of_every_path,
+        range(1000),
+        keep="_REPLAY_SEEDS",
+    )
 
 
 # ── Generated programs, second form: tail ifs, elif, helpers; results tested again ──
@@ -808,13 +818,23 @@ def _generated_two(seed, form):
         assert MOVES == moves, source
 
 
-@pytest.mark.parametrize(
-    "seed",
-    [*range(30), *(pytest.param(s, marks=pytest.mark.level2) for s in range(30, 600))],
-)
+_SECOND_FORM_SEEDS = list(range(10))
+
+
+@pytest.mark.parametrize("seed", _SECOND_FORM_SEEDS)
 @pytest.mark.parametrize("form", ["loops", "again"])
 def test_generated_programs_of_the_second_form(seed, form):
     _generated_two(seed, form)
+
+
+@pytest.mark.level3
+def test_generated_programs_of_the_second_form_at_every_seed():
+    _seeds.every_seed(
+        test_generated_programs_of_the_second_form,
+        range(600),
+        over={"form": ["loops", "again"]},
+        keep="_SECOND_FORM_SEEDS",
+    )
 
 
 # ── Generated programs, third form: loops of 1 to 6 and 1e8 rounds ─────────
@@ -983,17 +1003,27 @@ def _generated_three(seed, form):
         assert seen == expected, source
 
 
-@pytest.mark.parametrize(
-    "seed",
-    [
-        *(pytest.param(s, marks=pytest.mark.level0) for s in range(2)),
-        *(pytest.param(s, marks=pytest.mark.level1) for s in range(2, 4)),
-        *(pytest.param(s, marks=pytest.mark.level2) for s in range(4, 1000)),
-    ],
-)
+_MANY_ROUNDS_SEEDS = [
+    *(pytest.param(s, marks=pytest.mark.level0) for s in range(2)),
+    *(pytest.param(s, marks=pytest.mark.level1) for s in range(2, 4)),
+    *(pytest.param(s, marks=pytest.mark.level2) for s in range(4, 10)),
+]
+
+
+@pytest.mark.parametrize("seed", _MANY_ROUNDS_SEEDS)
 @pytest.mark.parametrize("form", ["sites", "outcomes"])
 def test_generated_programs_with_loops_of_many_rounds(seed, form):
     _generated_three(seed, form)
+
+
+@pytest.mark.level3
+def test_generated_programs_with_loops_of_many_rounds_at_every_seed():
+    _seeds.every_seed(
+        test_generated_programs_with_loops_of_many_rounds,
+        range(1000),
+        over={"form": ["sites", "outcomes"]},
+        keep="_MANY_ROUNDS_SEEDS",
+    )
 
 
 # ── After a parked then arm (an else arm that moves nothing) ───────────────
