@@ -169,6 +169,7 @@ mlir::Value toneOf(mlir::Operation *pulse) { return pulse->getOperand(2); }
 
 mlir::Value lineOf(mlir::Operation *pulse) { return pulse->getOperand(0); }
 
+#if PULSE_COUPLED == 0
 /// A call whose stand-in (pulse::standInForCalls) holds its lines and tones
 /// as its operations written out do: it states a start and no starts of its
 /// own operations, it is in a function no call runs, and the function it
@@ -261,6 +262,7 @@ bool standsInExactly(pulse::CallOp call,
   }
   return drives;
 }
+#endif
 
 /// The iteration arg of the loop that `use` passes a value into, or null
 /// when `use` is not an init arg of an `scf.for`.

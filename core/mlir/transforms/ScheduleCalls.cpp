@@ -2493,7 +2493,7 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
     if (!name.written)
       continue;
     if (!name.givenWaits.empty() &&
-        llvm::any_of(name.givenWaits, [&](const auto &given) {
+        llvm::any_of(name.givenWaits, [&, &call = call](const auto &given) {
           mlir::Value value = call.getArgs()[given.second];
           if (auto conversion = value.getDefiningOp<DurationFromIntOp>())
             value = conversion.getCycles();
@@ -2589,7 +2589,8 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
       mlir::Value from = call->getResult(index);
       if (result.through >= 0) {
         // A line or tone is used once: what takes it now took the result.
-        auto note = [&](mlir::OpOperand &use) {
+        auto note = [&, number = number, index = index,
+                     &result = result](mlir::OpOperand &use) {
           written.noted = true;
           noteThrough(use.getOwner(), static_cast<int64_t>(number),
                       static_cast<int64_t>(index), use.getOperandNumber());
@@ -2859,7 +2860,8 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
     for (auto [index, result] : llvm::enumerate(call.results)) {
       if (result.through < 0)
         continue;
-      auto noted = [&](mlir::Operation *op) -> std::optional<int64_t> {
+      auto noted =
+          [&, index = index](mlir::Operation *op) -> std::optional<int64_t> {
         auto stated =
             op->getAttrOfType<mlir::DenseI64ArrayAttr>(kCallThroughAttr);
         if (stated)
