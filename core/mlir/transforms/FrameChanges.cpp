@@ -169,6 +169,99 @@ mlir::Value toneOf(mlir::Operation *pulse) { return pulse->getOperand(2); }
 
 mlir::Value lineOf(mlir::Operation *pulse) { return pulse->getOperand(0); }
 
+/// A call whose stand-in (pulse::standInForCalls) holds its lines and tones
+/// as its operations written out do: it states a start and no starts of its
+/// own operations, it is in a function no call runs, and the function it
+/// runs only drives and waits, with no tone change, sync, region or call,
+/// on drive lines each held without a pause and driven at one tone, each
+/// tone on one line. The tone changes around it are then placed as around
+/// its operations, and its function has none of its own to move.
+bool standsInExactly(pulse::CallOp call,
+                     const llvm::DenseSet<mlir::StringAttr> &called) {
+  if (!call.getStartCycles() || !call.getOpStarts().empty())
+    return false;
+  auto caller = call->getParentOfType<mlir::func::FuncOp>();
+  if (!caller || called.contains(caller.getSymNameAttr()))
+    return false;
+  auto callee =
+      mlir::dyn_cast_or_null<mlir::func::FuncOp>(call.getCalledFunction());
+  if (!callee || callee.getBody().empty() ||
+      !llvm::hasSingleElement(callee.getBody()))
+    return false;
+  // Its results continue its drive lines and tones, as a stand-in's do.
+  llvm::DenseMap<mlir::Type, int64_t> left;
+  for (mlir::Type type : call.getArgs().getTypes())
+    ++left[type];
+  for (mlir::Type type : call->getResultTypes())
+    if (!mlir::isa<pulse::DriveLineType, pulse::ToneType>(type) ||
+        --left[type] < 0)
+      return false;
+  mlir::Block &body = callee.getBody().front();
+  // The argument a line or tone continues, through earlier drives and
+  // waits.
+  auto argumentOf = [&](mlir::Value value) -> int {
+    while (mlir::Operation *def = value.getDefiningOp()) {
+      if (mlir::isa<pulse::DriveOp>(def))
+        value = def->getOperand(value == def->getResult(0) ? 0 : 2);
+      else if (mlir::isa<pulse::WaitOp>(def))
+        value = def->getOperand(0);
+      else
+        return -1;
+    }
+    auto argument = mlir::dyn_cast<mlir::BlockArgument>(value);
+    return argument && argument.getOwner() == &body
+               ? static_cast<int>(argument.getArgNumber())
+               : -1;
+  };
+  // Each line's tone (-1 before its first drive) and where its last
+  // operation ends: a line's operations follow each other without a pause.
+  struct Held {
+    int line, tone;
+    int64_t end;
+  };
+  llvm::SmallVector<Held, 2> held;
+  bool drives = false;
+  for (mlir::Operation &op : body.without_terminator()) {
+    if (op.getNumRegions() > 0 || isFrameChange(&op) ||
+        mlir::isa<pulse::CallOp, pulse::SyncOp>(op))
+      return false;
+    bool drive = mlir::isa<pulse::DriveOp>(op);
+    if (!drive && !mlir::isa<pulse::WaitOp>(op)) {
+      if (pulse::calls::startCycles(&op))
+        return false;
+      continue;
+    }
+    if (!mlir::isa<pulse::DriveLineType>(op.getOperand(0).getType()))
+      return false;
+    std::optional<int64_t> start = pulse::calls::startCycles(&op);
+    std::optional<int64_t> duration = pulse::calls::durationCycles(&op);
+    int line = argumentOf(op.getOperand(0));
+    int tone = drive ? argumentOf(op.getOperand(2)) : -1;
+    if (!start || !duration || line < 0 || (drive && tone < 0))
+      return false;
+    Held *on =
+        llvm::find_if(held, [&](const Held &h) { return h.line == line; });
+    if (on == held.end()) {
+      held.push_back({line, -1, *start});
+      on = &held.back();
+    }
+    if (on->end != *start)
+      return false;
+    on->end = *start + *duration;
+    if (!drive)
+      continue;
+    drives = true;
+    if (on->tone >= 0 && on->tone != tone)
+      return false;
+    if (llvm::any_of(held, [&](const Held &h) {
+          return h.line != line && h.tone == tone;
+        }))
+      return false;
+    on->tone = tone;
+  }
+  return drives;
+}
+
 /// The iteration arg of the loop that `use` passes a value into, or null
 /// when `use` is not an init arg of an `scf.for`.
 mlir::Value enteredAs(mlir::OpOperand &use) {
@@ -3852,6 +3945,19 @@ struct PulseFrameChangesPass
           return false;
       return true;
     };
+    // A call stood in for exactly is stood in for from the start, and is
+    // not written out on the copy: without any other call, the copy is the
+    // one the changes are placed on around stand-ins (placeAroundCalls).
+    llvm::DenseSet<mlir::StringAttr> called;
+    for (pulse::CallOp call : calls)
+      called.insert(call.getCalleeAttr().getAttr());
+    llvm::DenseSet<int64_t> exact;
+    for (auto [number, call] : llvm::enumerate(calls))
+      if (standsInExactly(call, called))
+        exact.insert(static_cast<int64_t>(number));
+    if (exact.size() == calls.size())
+      return false;
+    whole = exact;
     // Once more, with more calls stood in for, while a change of another
     // call is placed apart from it: at most once per call.
     for (bool apart = true; apart;) {
@@ -3930,10 +4036,11 @@ struct PulseFrameChangesPass
     // A call whose changes the written-out form places apart from it is
     // written out, so that they are placed where they are there; the
     // module is then placed again.
-    if (!whole.empty()) [[unlikely]] {
+    if (whole.size() > exact.size()) [[unlikely]] {
       llvm::SmallVector<mlir::Operation *> out;
       for (int64_t number : whole)
-        out.push_back(calls[number]);
+        if (!exact.contains(number))
+          out.push_back(calls[number]);
       if (pulse::expandCallOps(out))
         return placeWrittenOut(module);
     }
