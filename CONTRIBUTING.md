@@ -240,6 +240,13 @@ change that touches what a level 1 or 2 test checks, without touching the
 test's file, runs that test before it is pushed:
 `pytest <its file> --level 2`.
 
+The push to `main` and a manual run take levels 0 to 2 in one worker
+process per CPU, each test file whole in one worker (pytest-xdist,
+`-n auto --dist loadfile`); a pull request runs in one process. The same
+locally: `pytest tests --level 2 -n auto --dist loadfile -m "not gpu"`. A
+test that starts pytest in a child process drops `PYTEST_ADDOPTS` from the
+child's environment, so the child runs with the options the test writes.
+
 The levels are for the pytest suite only. The lit suite in `test/`, the C++
 runtime host tests and the perf gate have no level and are not selected by
 `--level`: a job that runs `pytest --level 0` keeps running them beside it.

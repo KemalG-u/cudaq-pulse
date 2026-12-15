@@ -145,13 +145,17 @@ jobs:
       # The log ends with the 30 slowest tests, to see where the time goes,
       # and with the test files of the change that ran above level 0 and the
       # ones that were left. The lit suite and the runtime host tests have no
-      # level and always run.
+      # level and always run. Levels 0 to 2 run in one worker process per
+      # CPU (pytest-xdist), each test file whole in one worker: in one
+      # process they outlast the job's 90 minutes. A pull request stays in
+      # one process, which prints the report of the changed test files.
       - name: check-pulse (lit + pytest)
         env:
           PYTEST_ADDOPTS: >-
             --durations=30 --level
             ${{ github.event_name == 'pull_request'
-            && format('0 --changed-paths={0}/changed-paths.txt', runner.temp) || '2' }}
+            && format('0 --changed-paths={0}/changed-paths.txt', runner.temp)
+            || '2 -n auto --dist loadfile' }}
         run: uv run --no-sync cmake --build build/dev --target check-pulse
 
       - name: Every pass has a lit test
@@ -415,7 +419,8 @@ jobs:
           PYTEST_ADDOPTS: >-
             --durations=30 --level
             ${{ github.event_name == 'pull_request'
-            && format('0 --changed-paths={0}/changed-paths.txt', runner.temp) || '2' }}
+            && format('0 --changed-paths={0}/changed-paths.txt', runner.temp)
+            || '2 -n auto --dist loadfile' }}
         run: uv run --no-sync cmake --build build/dev --target check-pulse
 
   # The oldest compilers the build supports, Ubuntu 22.04's GCC 11 and

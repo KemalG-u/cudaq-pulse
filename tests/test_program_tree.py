@@ -953,7 +953,12 @@ def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path):
     subprocess.run(
         [sys.executable, "-c", code, str(out), *_OTHER_FILES, *options],
         cwd=_ROOT,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        # The options are the ones written here: the CI run's PYTEST_ADDOPTS would
+        # start worker processes (-n), which load no Recorder.
+        env={
+            **{k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
         capture_output=True,
         timeout=3000,
         check=False,

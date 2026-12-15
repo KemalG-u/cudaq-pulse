@@ -92,6 +92,8 @@ build = [
 ]
 test = [
     "pytest>=8",
+    # ci.yml runs levels 0 to 2 of the push to main in worker processes (-n).
+    "pytest-xdist>=3.6",
     "hypothesis>=6",
     "lit>=18",
     # Pickles kernels as Ray and Dask do; its tests skip without it.
