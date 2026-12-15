@@ -597,9 +597,9 @@ def _control_summary(system: Any, file: Path) -> tuple[dict[str, Any], tuple[Pro
             "readout_lines": [q for line in controller.readout_lines for q in line.qudits]
             if system._shares
             else [line[0] for line in controller.readout_lines],
-            "backend": controller.backend,
+            "backend": getattr(controller.backend, "name", controller.backend),
         }
-        if controller.backend is not None:
+        if controller.backend.__class__ is str:
             entry["backend_installed"] = controller.backend in installed
             if not entry["backend_installed"]:
                 missing.append(
@@ -635,7 +635,13 @@ def _control_lines(summary: dict[str, Any] | None) -> list[str]:
             f"{_ranges(c['readout_lines']) if c['readout_lines'] else 'none'}"
         )
         if c["backend"] is not None:
-            found = "installed" if c["backend_installed"] else "not installed"
+            found = (
+                "given"
+                if "backend_installed" not in c
+                else "installed"
+                if c["backend_installed"]
+                else "not installed"
+            )
             text += f", backend {c['backend']} ({found})"
         lines.append(text)
     for name, reached in summary["links"].items():

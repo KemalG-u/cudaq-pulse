@@ -11,6 +11,8 @@ The header is two consecutive lines with the same comment prefix (``#``,
 
 The former prose header (the entity in mixed case, the license named in a
 sentence) is refused. Used as a pre-commit hook; pass the files to check.
+
+Usage: python tools/check-license-headers.py FILES...
 """
 
 from __future__ import annotations
@@ -45,7 +47,27 @@ def problem(path: Path) -> str | None:
     return None
 
 
-def main(paths: list[str]) -> int:
+def _command_line(args: list[str]) -> int | None:
+    """Answer ``--help`` and refuse an option or a missing path; None to go on checking."""
+    if any(arg in ("-h", "--help") for arg in args):
+        print(__doc__)
+        return 0
+    for arg in args:
+        if arg.startswith("-"):
+            print(f"error: unrecognized option {arg!r}", file=sys.stderr)
+            return 2
+    missing = [arg for arg in args if not Path(arg).exists()]
+    for arg in missing:
+        print(f"error: {arg}: no such file", file=sys.stderr)
+    return 2 if missing else None
+
+
+def main(paths: list[str] | None = None) -> int:
+    if paths is None:
+        paths = sys.argv[1:]
+    answered = _command_line(paths)
+    if answered is not None:
+        return answered
     failed = 0
     for path in paths:
         message = problem(Path(path))
@@ -56,4 +78,4 @@ def main(paths: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main())

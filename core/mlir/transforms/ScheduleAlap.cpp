@@ -90,8 +90,15 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 
+#include <atomic>
 #include <map>
 #include <tuple>
+
+namespace pulse {
+/// See cudaq-pulse/Transforms/Passes.h.
+bool resultWaitsNoted();
+void noteResultWaits();
+} // namespace pulse
 
 #if PULSE_COUPLED == 0
 namespace pulse {
@@ -445,6 +452,32 @@ static int64_t durationOf(mlir::Operation *op) {
 /// `pulse.hold_cycles`, which spacing for an update bus sets, else 0.
 static int64_t holdOf(mlir::Operation *op) {
   return classical::intAttr(op, "pulse.hold_cycles", 0);
+}
+
+/// When a controller backend says a readout's result is ready
+/// (`result_ready_cycles`), the compiler sets on the readout
+/// `pulse.result_waits`: triples (line kind, qudit, cycles after the
+/// readout ends) for each line that may start a branch on its result no
+/// sooner, kind 0 a drive line and 1 a readout line, and on the module a
+/// unit `pulse.result_waits`, so a schedule without them pays nothing. A
+/// branch's ops on such a line start no earlier than that; the controller's
+/// feedback latency stays a floor.
+constexpr llvm::StringLiteral kResultWaitsAttr = "pulse.result_waits";
+
+static llvm::ArrayRef<int64_t> resultWaitsOf(mlir::Operation *op) {
+  if (auto waits = op->getAttrOfType<mlir::DenseI64ArrayAttr>(kResultWaitsAttr))
+    return waits.asArrayRef();
+  return {};
+}
+
+/// The longest wait after its end any line has for the result of `op`
+/// (resultWaitsOf), 0 for none.
+static int64_t longestResultWait(mlir::Operation *op) {
+  int64_t longest = 0;
+  llvm::ArrayRef<int64_t> waits = resultWaitsOf(op);
+  for (size_t i = 2; i < waits.size(); i += 3)
+    longest = std::max(longest, waits[i]);
+  return longest;
 }
 
 /// The cycles a drive, readout or wait takes as the forward pass places it,
@@ -1435,6 +1468,8 @@ public:
     auto module = region.getParentOp()->getParentOfType<mlir::ModuleOp>();
     if (module && pulse::blocksOnCalls(module))
       holdControllers(pulse::controlSystemOf(module), controllers);
+    resultWaits = pulse::resultWaitsNoted() && module &&
+                  module->hasAttr(kResultWaitsAttr);
     if constexpr (Gridded) {
       callsOnControllers = controllers.enabled() && pulse::callsVerified();
 #if PULSE_COUPLED
@@ -2419,6 +2454,117 @@ private:
     if (qudit < 0 || qudit >= static_cast<int64_t>(delays.size()))
       return 0;
     return delays[qudit];
+  }
+
+  /// A line's wait for the result of a readout a branch reads
+  /// (kResultWaitsAttr): forward, the cycle its ops start no earlier than;
+  /// backward, how much earlier than such an op the readout's outcome must
+  /// be ready, past what the feedback latency and the line delay give.
+  struct LineWait {
+    int64_t kind, qudit, time, reader;
+    mlir::Value measurement;
+  };
+
+  /// The line kind (0 drive, 1 readout) and qudit of `line`, or kind -1
+  /// for a line no backend names by qudit (every wait applies to it).
+  std::pair<int64_t, int64_t> lineKeyOf(mlir::Value line) {
+    if (!isLineType(line.getType()))
+      return {-2, -1};
+    mlir::Operation *allocation = trace(line);
+    if (!allocation)
+      return {-1, -1};
+    int64_t qudit = pulse::quditOf(allocation);
+    if (qudit < 0)
+      return {-1, -1};
+    if (mlir::isa<pulse::GetDriveLineOp>(allocation))
+      return {0, qudit};
+    if (mlir::isa<pulse::GetReadoutLineOp>(allocation))
+      return {1, qudit};
+    return {-1, -1};
+  }
+
+  /// The waits of the readouts `measurements` come from, entering a branch
+  /// on them: forward at their end plus each line's wait (`readoutEnds`),
+  /// backward the part of each wait past the latency and the line delay.
+  void pushLineWaits(llvm::ArrayRef<mlir::Value> measurements, bool backward) {
+    for (mlir::Value measurement : measurements) {
+      auto readout = measurement.getDefiningOp<pulse::ReadoutOp>();
+      if (!readout)
+        continue;
+      llvm::ArrayRef<int64_t> waits = resultWaitsOf(readout);
+      if (waits.empty())
+        continue;
+      int64_t base = 0;
+      if (backward) {
+        base = (several() ? controllers.own(controllerOf(readout))
+                          : resources.readoutLatency) +
+               readoutDelayOf(readout);
+      } else {
+        auto end = readoutEnds.find(measurement);
+        if (end == readoutEnds.end())
+          continue;
+        base = end->second;
+      }
+      int64_t reader = several() ? controllerOf(readout) : kAnyOwner;
+      for (size_t i = 0; i + 2 < waits.size(); i += 3) {
+        int64_t time = backward ? waits[i + 2] - base : base + waits[i + 2];
+        if (backward && time <= 0)
+          continue;
+        lineWaits.push_back(
+            {waits[i], waits[i + 1], time, reader, measurement});
+      }
+    }
+  }
+
+  /// Forward: the earliest an op on `line` in the branches being placed
+  /// starts, by its readouts' waits (0 where none applies).
+  int64_t lineWaitFloorOf(mlir::Value line) {
+    auto [kind, qudit] = lineKeyOf(line);
+    if (kind == -2)
+      return 0;
+    int64_t floorAt = 0;
+    for (const LineWait &wait : lineWaits)
+      if (kind < 0 || (wait.kind == kind && wait.qudit == qudit))
+        floorAt = std::max(
+            floorAt,
+            wait.time + (several() ? controllers.extra(wait.reader,
+                                                       controllerOfLine(line))
+                                   : 0));
+    return floorAt;
+  }
+
+  /// Backward: an op on `line` in the branches being placed starts at
+  /// `start`; bound the outcomes it waits for by each line's wait.
+  void boundLineWaits(mlir::Value line, int64_t start) {
+    auto [kind, qudit] = lineKeyOf(line);
+    if (kind == -2)
+      return;
+    for (const LineWait &wait : lineWaits)
+      if (kind < 0 || (wait.kind == kind && wait.qudit == qudit))
+        bound(wait.measurement,
+              start - wait.time -
+                  (several()
+                       ? controllers.extra(wait.reader, controllerOfLine(line))
+                       : 0));
+  }
+
+  /// Backward, once both arms of `branch` are placed: bound the outcomes
+  /// they wait for by each op's start in this iteration and its line's wait
+  /// (boundLineWaits), so that a schedule without line waits pays nothing
+  /// per op.
+  void boundArmLineWaits(mlir::scf::IfOp branch) {
+    for (mlir::Region *arm : {&branch.getThenRegion(), &branch.getElseRegion()})
+      arm->walk([&](mlir::Operation *op) {
+        if (!isTimedOp(op) || op->getNumOperands() == 0 ||
+            !isLineType(op->getOperand(0).getType()))
+          return;
+        auto found = samples.find(op);
+        if (found == samples.end())
+          return;
+        for (const Sample &sample : found->second)
+          if (sample.iteration == iteration)
+            boundLineWaits(op->getOperand(0), sample.start);
+      });
   }
 
   /// In a branch on readouts, no op of `controller` (-1: any) starts before
@@ -5760,6 +5906,8 @@ private:
         tailsEnd = std::max(tailsEnd, lineEnd);
       }
       readyAt[readout.getResult()] = end + latency + readoutDelayOf(op);
+      if (resultWaits) [[unlikely]]
+        readoutEnds[readout.getResult()] = end;
     } else if (auto probe = mlir::dyn_cast<pulse::ProbeOp>(op)) {
       // Each window anchored to the probe: its measurement after the
       // window and the feedback latency; the shot runs to its end.
@@ -5875,8 +6023,13 @@ private:
       if constexpr (InRound)
         start = std::max(start, roundFloorOf(op));
       int64_t owner = several() ? controllerOf(op) : kAnyOwner;
-      if (!armFloors.empty())
+      if (!armFloors.empty()) {
         start = std::max(start, armFloorOf(owner));
+        // A branch with line waits pushes an empty arm floor
+        // (forwardIfOf), so they cost nothing where there are none.
+        if (!lineWaits.empty()) [[unlikely]]
+          start = std::max(start, lineWaitFloorOf(op->getOperand(0)));
+      }
       if (holding())
         start = std::max(start, heldFloorOf(op));
       if (mlir::Value tone = toneOperand(op))
@@ -7140,6 +7293,14 @@ private:
     }
     if (classical)
       floor = std::max(floor, ready(branch.getCondition()));
+    size_t savedLineWaits = 0;
+    if (resultWaits) [[unlikely]] {
+      savedLineWaits = lineWaits.size();
+      pushLineWaits(facts.measurements, /*backward=*/false);
+      // An empty arm floor: the ops of the arms look for line waits.
+      if (lineWaits.size() != savedLineWaits)
+        armFloors.emplace_back();
+    }
 
     auto savedLinks = linkReady;
     size_t mark = beginArm();
@@ -7177,6 +7338,8 @@ private:
       readyAt[result] = time;
     floor = savedFloor;
     armFloors.resize(savedArmFloors);
+    if (resultWaits) [[unlikely]]
+      lineWaits.resize(savedLineWaits);
     endArm();
     return mlir::success();
   }
@@ -8119,6 +8282,11 @@ private:
 
   mlir::LogicalResult backwardIf(mlir::scf::IfOp branch) {
     const BranchFacts &facts = factsOf(branch);
+    size_t savedLineWaits = 0;
+    if (resultWaits) [[unlikely]] {
+      savedLineWaits = lineWaits.size();
+      pushLineWaits(facts.measurements, /*backward=*/true);
+    }
     int64_t savedArmStart = armStart;
     armStart = kNever;
     ArmStarts savedArmStarts = takeArmStarts();
@@ -8146,6 +8314,8 @@ private:
           it->second = std::min(it->second, time);
       }
     }
+    if (lineWaits.size() != savedLineWaits) [[unlikely]]
+      boundArmLineWaits(branch);
     if (several()) {
       // Each outcome reaches every controller of an arm before its ops.
       int64_t earliest = armStart;
@@ -8201,6 +8371,8 @@ private:
     putArmStarts(savedArmStarts);
     for (auto [c, start] : armOnly)
       noteArmStart(c, start);
+    if (resultWaits) [[unlikely]]
+      lineWaits.resize(savedLineWaits);
     endArm();
     return mlir::success();
   }
@@ -8345,6 +8517,12 @@ private:
   /// reach it (armFloorOf; forward; empty outside one).
   llvm::SmallVector<llvm::SmallVector<std::pair<int64_t, int64_t>, 2>, 2>
       armFloors;
+  /// Whether a backend gave readouts waits by line (kResultWaitsAttr); the
+  /// waits of the branches being placed (pushLineWaits), and, forward, where
+  /// each readout with waits ends.
+  bool resultWaits = false;
+  llvm::SmallVector<LineWait, 4> lineWaits;
+  llvm::DenseMap<mlir::Value, int64_t> readoutEnds;
   /// By controller, the earliest start of an op of it in the arm being
   /// scheduled; `armStart` has those of no one controller (backward).
   /// Most arms hold ops of few controllers, so this is a short list of
@@ -9502,7 +9680,9 @@ private:
       if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op)) {
         int64_t latency = readiness.latencyOf(readout, trace);
         state[readout.getResult()] =
-            State{end + latency + readiness.delayOf(op, trace), -1};
+            State{std::max(end + latency + readiness.delayOf(op, trace),
+                           end + longestResultWait(op)),
+                  -1};
         if (readiness.holdsLines)
           state[readout.getUpdatedLine()] = State{end + latency, -1};
       }
@@ -11036,6 +11216,8 @@ struct PulseScheduleOptionsPass
     registry.insert<pulse::PulseDialect>();
   }
   void runOnOperation() override {
+    // A module read from text may hold result waits.
+    pulse::noteResultWaits();
     Resources resources;
     resources.readoutLatency = readoutLatency;
     if (mlir::failed(
@@ -11109,6 +11291,7 @@ struct PulseScheduleRcpOptionsPass
     registry.insert<pulse::PulseDialect>();
   }
   void runOnOperation() override {
+    pulse::noteResultWaits();
     Resources resources{true,           maxDrives,     maxReadouts,
                         readoutLatency, switchPenalty, {}};
     if (mlir::failed(scheduleOperation(getOperation(), resources, alap)))
@@ -11366,6 +11549,18 @@ static mlir::LogicalResult checkScheduled(mlir::func::FuncOp function,
 
 #if PULSE_COUPLED == 0
 namespace pulse {
+namespace {
+std::atomic<bool> resultWaitsSeen{false};
+} // namespace
+
+bool resultWaitsNoted() {
+  return resultWaitsSeen.load(std::memory_order_relaxed);
+}
+
+void noteResultWaits() {
+  resultWaitsSeen.store(true, std::memory_order_relaxed);
+}
+
 std::unique_ptr<mlir::Pass> createPulseUnrollClassicalLoopsPass() {
   return std::make_unique<PulseUnrollClassicalLoopsPass>();
 }

@@ -417,6 +417,10 @@ def made_class(plain: Any) -> type:
             },
         )
         made.__qualname__ = plain.__qualname__
+        # Backends compare by name and backend_id, as the plain class's do.
+        from ._system import _backend_eq
+
+        made.__eq__ = _backend_eq(made.__eq__)  # type: ignore[method-assign, assignment, arg-type]
         made = _WITH_LINES.setdefault(plain, made)
     return made
 

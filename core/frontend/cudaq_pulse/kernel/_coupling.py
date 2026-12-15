@@ -131,6 +131,7 @@ def get_coupling_line(emitter: PulseIREmitter, call_args: list[Any]) -> tuple[An
     _watch_drives(emitter)
     if held is not None:
         lines.share(held)
+        _taken(emitter, key, held)
         return (held.cells[0].value,)
     reached = [indices.get(q.vid) for q in qudits]
     _require_declared(b, reached)
@@ -151,6 +152,7 @@ def get_coupling_line(emitter: PulseIREmitter, call_args: list[Any]) -> tuple[An
             said["grid_cycles"] = grid
         results = b.emit("pulse.get_coupling_line", tuple(qudits), (_LINE,), said)
     lines.add(key, results)
+    _made(emitter, key)
     return results
 
 
@@ -173,6 +175,10 @@ def _refuse_in_a_fill(emitter: Any, qudits: list[Any], indices: dict[int, int]) 
         # only a tracer that fetched a line in a fill checks, so a kernel's
         # own drives pay nothing for it.
         _watch_drives(emitter)
+        # A fill that fetches a second line, or whose tracer was made by
+        # one that fetched a line, already checks its drives.
+        if isinstance(emitter, _FillDrivesCouplingLines):
+            return
         cls = emitter.__class__
         checked = _FILLING.get(cls)
         if checked is None:
@@ -400,6 +406,7 @@ def line_tone(emitter: Any, line: IRValue) -> IRValue:
     tone = lines.held.get(key)
     if tone is not None:
         lines.share(tone)
+        _taken(emitter, key, tone)
         return tone.cells[0].value  # type: ignore[no-any-return]
     pump = _pump(emitter, line)
     b = emitter.b
@@ -428,7 +435,124 @@ def line_tone(emitter: Any, line: IRValue) -> IRValue:
     # makes one is unrolled.
     emitter._acquired[0] += 1
     lines.add(key, (value,))
+    _made(emitter, key)
     return value
+
+
+def _made(emitter: Any, key: tuple[Any, ...]) -> None:
+    """A coupling line or its tone made just now under *key*: one that a
+    fill made is noted, for the kernel's first take of it (``_taken``).
+    A trace that fills nothing, or whose fills make none, pays one lookup."""
+    b = emitter.b
+    sites = getattr(b, "_sites", None)
+    if sites is None or sites.filling is None:
+        return
+    made = _made_by_fills(b, sites)
+    made.held[key] = emitter._lines.held[key]
+    tile = _tile(sites.plan, sites.inserting)
+    if tile is not None and tile.scope and getattr(sites, "made_in_loop", None) is None:
+        # Made once for the whole program, so a loop of the kernel whose
+        # body makes one is unrolled, and the windows planned in it as one
+        # body are not written: ``Sites.finish`` raises this then.
+        filling = sites.filling
+        reached = sorted(filling.qudits.get(int(vid), -1) for vid in key[0].split("_"))
+        what = "the tone of the" if key[-1] == _PUMP else "the"
+        named = f"qudit{'s' if len(reached) > 1 else ''} {' and '.join(map(str, reached))}"
+        sites.made_in_loop = CompilationError(
+            f"idle replacement: fill {filling.name}() takes {what} coupling line of {named} "
+            "first in a loop of the kernel, where it fills a window in each round; a "
+            "coupling line and its tone are made once for the whole program, so that loop "
+            "cannot be kept as one body",
+            code="unsupported_construct",
+            fix="fetch the coupling line and take its tone (line.tone) in the kernel before "
+            "the loop",
+        )
+
+
+def _taken(emitter: Any, key: tuple[Any, ...], held: Any) -> None:
+    """The kernel takes the coupling line or tone *held*. If a fill made
+    it, the kernel's first take counts as making it, as it does in the
+    trace without fills from which the windows were planned: a rolled loop
+    body that takes it first is unrolled in both."""
+    b = emitter.b
+    made = getattr(b, "_made_by_fills", None)
+    if made is None or made.held.get(key) is not held or b._sites.filling is not None:
+        return
+    made.hook(b)
+    del made.held[key]
+    made.taken.append((key, held))
+    emitter._acquired[0] += 1
+
+
+class _MadeByFills:
+    """The coupling lines and tones the fills of one trace made, by their
+    key among its held lines, that the kernel has not taken yet; and the
+    kernel's first takes of such ones, in order. A rollback (a loop body
+    traced again) undoes the takes made since its checkpoint, so the next
+    one is the first again: ``marks`` has the number of takes at each
+    checkpoint, by the checkpoint's id, with its cursor and next value id."""
+
+    __slots__ = ("held", "taken", "marks", "rollback", "checkpoint")
+
+    def __init__(self) -> None:
+        self.held: dict[tuple[Any, ...], Any] = {}
+        self.taken: list[tuple[tuple[Any, ...], Any]] = []
+        self.marks: dict[int, tuple[int, int, int]] = {}
+        self.rollback: Any = None
+        self.checkpoint: Any = None
+
+    def hook(self, b: Any) -> None:
+        """Put the builder's checkpoint and rollback through this record,
+        again if a tracer put its own rollback back since (``_loop_bits.
+        _as_it_is``)."""
+        if self.rollback is None or b.__dict__.get("rollback") is not self.rollback:
+            rollback = b.rollback
+
+            def rolled_back(checkpoint: tuple[Any, ...]) -> None:
+                rollback(checkpoint)
+                mark = self.marks.get(id(checkpoint))
+                # A checkpoint from before this record has no takes after it.
+                count = 0
+                if mark is not None and mark[1:] == (checkpoint[0], checkpoint[1]):
+                    count = mark[0]
+                taken = self.taken
+                while len(taken) > count:
+                    key, held = taken.pop()
+                    self.held[key] = held
+
+            self.rollback = b.rollback = rolled_back
+        if self.checkpoint is None or b.__dict__.get("checkpoint") is not self.checkpoint:
+            checkpoint = b.checkpoint
+
+            def checkpointed() -> tuple[Any, ...]:
+                point: tuple[Any, ...] = checkpoint()
+                self.marks[id(point)] = (len(self.taken), point[0], point[1])
+                return point
+
+            self.checkpoint = b.checkpoint = checkpointed
+
+
+def _made_by_fills(b: Any, sites: Any) -> _MadeByFills:
+    """The record of *b*'s trace, made with its first fill's line or tone
+    (a trace again has a builder of its own: a refusal noted in the trace
+    before is dropped)."""
+    made: _MadeByFills | None = getattr(b, "_made_by_fills", None)
+    if made is None:
+        made = b._made_by_fills = _MadeByFills()
+        sites.made_in_loop = None
+    made.hook(b)
+    return made
+
+
+def _tile(plan: Any, number: int | None) -> Any:
+    """The tile *number* of *plan* (the one being written), or None."""
+    if plan is None or number is None:
+        return None
+    for tiles in (*plan.before.values(), *plan.after.values(), plan.end or ()):
+        for tile in tiles:
+            if tile.number == number:
+                return tile
+    return None
 
 
 # The class of a tracer that has fetched a coupling line, by the class it had.

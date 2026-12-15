@@ -66,6 +66,14 @@ createPulseRewritePass(llvm::ArrayRef<const RewriteStage *> stages);
 /// MLIR's loop-invariant code motion, as pulse-hoist-loop-invariants.
 std::unique_ptr<mlir::Pass> createPulseHoistLoopInvariantsPass();
 
+/// Whether a module of this process may hold a readout's result waits by line
+/// (`pulse.result_waits`, which a controller backend's result times give):
+/// noted where they are set or read in (PulseModule.with_result_waits, a
+/// module loaded, the schedule passes cudaq-pulse-opt runs). Until then a
+/// schedule looks for none.
+bool resultWaitsNoted();
+void noteResultWaits();
+
 /// asap and alap: every readout's outcome is usable `readoutLatency` cycles
 /// after the readout ends (on several controllers, the module's table).
 std::unique_ptr<mlir::Pass> createPulseScheduleAsapPass(int64_t readoutLatency);

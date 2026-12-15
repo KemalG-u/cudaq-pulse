@@ -18,7 +18,8 @@ a process that states one loads this module, and only a control system that
 states one is checked against them (``Controller._programs``).
 
 How a line's instructions are counted: by the controller's backend, where it
-names one (``Controller.backend``) that is installed and has
+holds one (``Controller.backend``: a backend object, or the name of one
+installed) that has
 ``count_instructions(program)``, given ``export_to_controller()`` of the
 program (of that controller's part on a control system of several), which
 returns instructions by the program's line index (the entries of a shared
@@ -295,15 +296,17 @@ def _backend_counts(
     lowered: ScheduledKernel, controller: Controller, index: int | None
 ) -> tuple[Mapping[int, int] | None, list[Mapping[str, Any]], str | None]:
     """The instructions by line that *controller*'s backend counts, with
-    the export's lines; ``None`` where it names none, or one not installed
-    or without ``count_instructions`` (the third: why, for the words)."""
-    name = controller.backend
-    if name is None:
+    the export's lines; ``None`` where it holds none, names one not
+    installed, or its backend has no ``count_instructions`` (the third: why,
+    for the words). A backend object the controller holds is asked itself
+    (``backends.of``)."""
+    if controller.backend is None:
         return None, [], None
     from . import backends
 
+    name = _backend_name(controller)
     try:
-        backend = backends.get(name)
+        backend = backends.of(controller)
     except backends.BackendError:
         return None, [], f"backend {name!r} is not installed"
     counter = getattr(backend, "count_instructions", None)
@@ -317,6 +320,13 @@ def _backend_counts(
             f"got {type(counted).__name__}"
         )
     return counted, list(program["lines"]), None
+
+
+def _backend_name(controller: Controller) -> Any:
+    """The name of *controller*'s backend, for the words: the name it holds,
+    or the ``name`` of the backend object it holds."""
+    backend = controller.backend
+    return getattr(backend, "name", backend)
 
 
 def _export_physical(controller: Controller, entry: Mapping[str, Any]) -> Any:
@@ -474,7 +484,7 @@ def _by_line(
     for key, value in backend.items():
         if not 0 <= int(key) < len(export_lines):
             raise InvalidValueError(
-                f"backend {controller.backend!r}: count_instructions() counts line {key}, "
+                f"backend {_backend_name(controller)!r}: count_instructions() counts line {key}, "
                 f"and the program has {len(export_lines)} lines"
             )
         physical = _export_physical(controller, export_lines[int(key)])
@@ -516,8 +526,9 @@ def _instruction_texts(
         if backend is not None:
             n = counted.get(key, 0)
             if n > most:
+                name = _backend_name(controller)
                 found.append(
-                    f"{what}: {n} instructions, as backend {controller.backend!r} counts them; "
+                    f"{what}: {n} instructions, as backend {name!r} counts them; "
                     f"the line holds at most {most}"
                 )
             continue

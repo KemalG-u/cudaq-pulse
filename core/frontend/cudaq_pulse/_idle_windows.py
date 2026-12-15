@@ -339,6 +339,11 @@ class Sites:
         buffer's site records, which also check each op's kind.)"""
         plan = self.plan
         if plan is not None and len(self.done) != plan.tiles:
+            # A fill that made a coupling line or its tone in a loop of the
+            # kernel (``kernel._coupling._made``) unrolled the loop.
+            refusal = getattr(self, "made_in_loop", None)
+            if refusal is not None:
+                raise refusal
             raise InternalError(
                 "idle replacement: the program traced differently the second time, so "
                 "not every idle window was written"

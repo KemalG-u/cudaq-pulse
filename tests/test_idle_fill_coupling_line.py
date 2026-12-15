@@ -305,3 +305,114 @@ def test_a_fill_that_reads_out_does_not_fetch_a_coupling_line():
     # play on no coupling line: it is refused by name.
     with pytest.raises(pulse.CompilationError, match="fetches a coupling line"):
         _filled(reads_c0, fill=read_then_pump)
+
+
+@pulse.kernel
+def pumped_in_halves(storage, window):
+    # The coupling line fetched twice in one fill.
+    buffer = BUFFER_OF[storage]
+    first = get_coupling_line(storage, buffer)  # noqa: F821
+    drive(first, square(window // 2, PUMP), tone=first.tone)  # noqa: F821
+    second = get_coupling_line(buffer, storage)  # noqa: F821
+    drive(second, square(window - window // 2, PUMP), tone=second.tone)  # noqa: F821
+    drive(get_drive_line(buffer), square(window, BUFFER))  # noqa: F821
+
+
+def test_a_fill_may_fetch_its_coupling_line_more_than_once():
+    program = _filled(fill=pumped_in_halves)
+    windows = [(w.qudit, w.start, w.end, w.filled) for w in program.idle_windows]
+    assert windows == [(0, 1000, 1000 + IDLE, True)]
+    pumps = [
+        (e.start_cycles, e.duration_cycles)
+        for e in program.schedule
+        if e.kind == "drive" and e.start_cycles >= 1000 and e.duration_cycles == IDLE // 2
+    ]
+    assert pumps == [(1000, IDLE // 2), (1000 + IDLE // 2, IDLE // 2)]
+
+
+@pulse.kernel
+def pumps_in_a_loop(s0, b0, s1, b1):
+    # C0's coupling line is held from the start, but the kernel takes its
+    # tone first in the loop: without fills the loop is unrolled there.
+    d0, d1 = get_drive_line(s0), get_drive_line(s1)  # noqa: F821
+    p0 = get_coupling_line(s0, b0)  # noqa: F821
+    sync(d0, d1, p0)  # noqa: F821
+    hold(s1, b1, IDLE)
+    sync(d0, d1, p0)  # noqa: F821
+    for _ in range(2):
+        drive(p0, square(100, PUMP), tone=p0.tone)  # noqa: F821
+        sync(d0, d1, p0)  # noqa: F821
+        # C0 idles in each round while cat 1 is held.
+        hold(s1, b1, 1000)
+        sync(d0, d1, p0)  # noqa: F821
+    drive(d0, square(4, 0.0))  # noqa: F821
+
+
+def test_a_tone_the_fill_takes_first_leaves_the_kernels_loops_as_they_were():
+    # The fill takes the line's tone before the kernel does: the loop that
+    # takes it first is unrolled, as without fills, and its windows filled.
+    program = _filled(pumps_in_a_loop)
+    windows = [(w.qudit, w.start, w.end, w.filled) for w in program.idle_windows]
+    assert windows == [(0, 0, IDLE, True), (0, 2100, 3100, True), (0, 3200, 4200, True)]
+    filled = _events(program)
+    plain = _events(pulse.compile(pumps_in_a_loop).lower(*CATS))
+    assert [e for e in plain if e not in filled] == []
+
+
+@pulse.kernel
+def idles_in_a_loop(s0, b0, s1, b1):
+    # C0 idles in each round of a loop kept as one body (cat 1's lines and
+    # tone are taken before it), and the kernel never takes C0's coupling
+    # line or its tone.
+    d0, d1, e1 = get_drive_line(s0), get_drive_line(s1), get_drive_line(b1)  # noqa: F821
+    p1 = get_coupling_line(s1, b1)  # noqa: F821
+    tone = p1.tone
+    for _ in range(2):
+        drive(d0, square(4, 0.0))  # noqa: F821
+        sync(d0, d1, e1, p1)  # noqa: F821
+        drive(p1, square(1000, PUMP), tone=tone)  # noqa: F821
+        drive(e1, square(1000, BUFFER))  # noqa: F821
+        sync(d0, d1, e1, p1)  # noqa: F821
+    drive(d0, square(4, 0.0))  # noqa: F821
+
+
+def test_a_fill_that_takes_a_coupling_line_first_in_a_loop_is_refused():
+    with pytest.raises(pulse.CompilationError, match="first in a loop of the kernel"):
+        _filled(idles_in_a_loop, leading=False)
+
+
+@pulse.kernel
+def pump_only(storage, window):
+    line = get_coupling_line(storage, BUFFER_OF[storage])  # noqa: F821
+    drive(line, square(window, PUMP), tone=line.tone)  # noqa: F821
+
+
+@pulse.kernel
+def takes_between_windows(s0, b0, s1, b1):
+    # The fill of C0's first window makes C0's pump tone; the kernel takes
+    # it first between two windows, whose fill is traced once to learn its
+    # length and undone, and again in a loop kept as one body.
+    d0, d1 = get_drive_line(s0), get_drive_line(s1)  # noqa: F821
+    p0 = get_coupling_line(s0, b0)  # noqa: F821
+    sync(d0, d1, p0)  # noqa: F821
+    hold(s1, b1, IDLE)
+    sync(d0, d1, p0)  # noqa: F821
+    drive(d0, square(4, 0.0))  # noqa: F821
+    sync(d0, d1, p0)  # noqa: F821
+    tone = p0.tone  # noqa: F841
+    hold(s1, b1, 1000)
+    sync(d0, d1, p0)  # noqa: F821
+    for _ in range(2):
+        drive(p0, square(100, PUMP), tone=p0.tone)  # noqa: F821
+        drive(d0, square(100, 0.0))  # noqa: F821
+        drive(d1, square(100, 0.0))  # noqa: F821
+        sync(d0, d1, p0)  # noqa: F821
+    drive(d0, square(4, 0.0))  # noqa: F821
+
+
+@pytest.mark.parametrize("align", ["start", "center", "end"])
+def test_an_undone_fill_leaves_the_kernels_first_take_counted(align):
+    program = _filled(takes_between_windows, fill=pump_only, align=align)
+    assert [w.filled for w in program.idle_windows] == [True, True]
+    plain = pulse.compile(takes_between_windows).lower(*CATS)
+    assert program.mlir().count("scf.for") == plain.mlir().count("scf.for") == 1

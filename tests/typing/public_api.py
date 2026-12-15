@@ -46,7 +46,7 @@ from cudaq_pulse.quantum_systems import (
 )
 from cudaq_pulse.quantum_systems.cat import CatModel, cat_chain, pump_fill
 from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
-from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
+from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS, transmon_surface17_flux_cz
 from cudaq_pulse.quantum_systems.tuning import CouplingPoint, ExchangeControl, FluxTuning, Table
 from cudaq_pulse.summary import summary
 
@@ -60,6 +60,8 @@ assert_type(pulse.ops.wf_add(wave, wave), Waveform)
 dev = pulse.quantum_system("transmon_surface17")
 assert_type(dev, pulse.QuantumSystem)
 assert_type(pulse.quantum_system("transmon_surface17"), pulse.QuantumSystem)
+assert_type(transmon_surface17_flux_cz(), str)
+dev.replace(mlir_definitions={"cz": transmon_surface17_flux_cz()})
 assert_type(
     pulse.quantum_system("transmon_surface17", layout=[4, 5], clock_ghz=1.0), pulse.QuantumSystem
 )

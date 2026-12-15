@@ -46,8 +46,27 @@ def check(path: Path) -> list[str]:
     return errors
 
 
+def _command_line(args: list[str]) -> int | None:
+    """Answer ``--help`` and refuse an option or a missing path; None to go on checking."""
+    if any(arg in ("-h", "--help") for arg in args):
+        print(__doc__)
+        return 0
+    for arg in args:
+        if arg.startswith("-"):
+            print(f"error: unrecognized option {arg!r}", file=sys.stderr)
+            return 2
+    missing = [arg for arg in args if not Path(arg).exists()]
+    for arg in missing:
+        print(f"error: {arg}: no such file", file=sys.stderr)
+    return 2 if missing else None
+
+
 def main() -> int:
-    paths = [Path(p) for p in sys.argv[1:]] or sorted(Path(".github").rglob("*.yml"))
+    args = sys.argv[1:]
+    answered = _command_line(args)
+    if answered is not None:
+        return answered
+    paths = [Path(p) for p in args] or sorted(Path(".github").rglob("*.yml"))
     errors = [error for path in paths if path.suffix in (".yml", ".yaml") for error in check(path)]
     for error in errors:
         print(error)

@@ -17,7 +17,7 @@ register), and a variable wait takes its length from the answer::
     @pulse.kernel
     def probe(q, amplitude: float):
         ...
-        wait(d, read_wait.submit().result(), bounds=(0, 80000))
+        wait(d, read_wait.submit().result() * pulse.ns, bounds=(0, 40 * pulse.us))
 
     log = EstimateLog()
     compiled = pulse.compile(probe, quantum_system=qs)

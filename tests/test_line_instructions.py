@@ -101,12 +101,12 @@ def station_backend():
     backends.unregister("station_rule")
 
 
-def station(**extra) -> Controller:
+def station(backend: object = "station_rule", **extra) -> Controller:
     return Controller(
         drive_lines=[0, 1],
         readout_lines=[ReadoutLine([1, 3], max_concurrent_tones=2)],
         supports=NO_LOOPS,
-        backend="station_rule",
+        backend=backend,
         max_line_instructions={"drive": 32760, "readout": 8184},
         **extra,
     )
@@ -143,6 +143,36 @@ def test_the_station_holds_what_fits_and_refuses_one_round_more(station_backend)
     text = refusal(lambda: compiled.lower(Q[0], Q[1], 1927))
     assert "drive line of qudit 0: 32770 instructions" in text
     assert "readout line" not in text
+
+
+class BoundStation(Station):
+    """The station's rule, bound to a station of its own that adds
+    *extra* instructions to every line; it is not installed or registered,
+    so only the object a controller holds can count."""
+
+    def __init__(self, extra: int) -> None:
+        self.extra = extra
+        self.asked = 0
+
+    def count_instructions(self, program):
+        self.asked += 1
+        return {line: n + self.extra for line, n in super().count_instructions(program).items()}
+
+
+def test_a_controller_holding_a_backend_object_is_counted_by_that_object():
+    # 1926 rounds fit the registered rule (32753 of 32760); the object adds
+    # 10 to every line, so the same program is past the limit, and the
+    # words name the object's backend by its name.
+    bound = BoundStation(10)
+    held = station(backend=bound)
+    compiled = pulse.compile(rounds_of, quantum_system=LADDER, control_system=held)
+    text = refusal(lambda: compiled.lower(Q[0], Q[1], 1926))
+    assert bound.asked >= 1
+    assert (
+        "drive line of qudit 0: 32763 instructions, as backend 'station_rule' counts them; "
+        "the line holds at most 32760" in text
+    )
+    compiled.lower(Q[0], Q[1], 1925)
 
 
 def test_a_line_past_its_role_s_limit_names_the_rounds_that_fit():

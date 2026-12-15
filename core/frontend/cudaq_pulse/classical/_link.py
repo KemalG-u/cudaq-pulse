@@ -53,6 +53,12 @@ class Link:
     controllers: Sequence[Controller] | None = None
     per_controller: bool = False
 
+    def __repr__(self) -> str:
+        # Only the fields that are not at their defaults, as ``Link(fixed_ns=4)``.
+        from .._system import _non_default_repr
+
+        return _non_default_repr(self)
+
     def __post_init__(self) -> None:
         # A program that uses a link it does not list makes a Link() as it
         # compiles: no call here for the common case of no times.

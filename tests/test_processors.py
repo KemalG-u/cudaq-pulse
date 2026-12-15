@@ -8,11 +8,13 @@ from __future__ import annotations
 import json
 import math
 import pickle
+from dataclasses import dataclass, field, make_dataclass
 
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse._controller_cost import analyze_callable
 from cudaq_pulse._errors import QuantumSystemDefinitionError
+from cudaq_pulse._system import _non_default_repr
 from cudaq_pulse.controller import ControllerLimitError, OpClass, OpCounts, OpCycles
 
 TRANSMON_SURFACE17 = "transmon_surface17"
@@ -126,6 +128,119 @@ def _fails(kernel, *processors):
 def test_a_processor_checks_its_fields(fields, error, text):
     with pytest.raises(error, match=text):
         pulse.Processor(**fields)
+
+
+PROCESSOR_FIELDS = [
+    {},
+    {"links": ["controller"], "clock_ghz": 0.25},
+    {"links": ["decoder", 3], "max_concurrent_calls": 2},
+    {"cycles_per_op": OpCycles(div=20, loop=2)},
+    {"dispatch_keys": {"decode": 5, "fit": 6}, "fixed_cost_only": True},
+    {
+        "links": [0],
+        "clock_ghz": 1.5,
+        "max_ops_per_function": 10,
+        "max_ops_total": 100,
+        "max_state_bytes_per_function": 64,
+        "max_state_bytes_total": 512,
+        "max_calls_per_shot": 4,
+        "max_bytes_per_shot": 2048,
+    },
+]
+
+
+@pytest.mark.parametrize(
+    "fields", PROCESSOR_FIELDS, ids=lambda fields: ",".join(fields) or "defaults"
+)
+def test_a_processors_repr_and_pickle_give_the_same_processor_back(fields):
+    cores = pulse.Processor(**fields)
+    scope = {"Processor": pulse.Processor, "OpCycles": OpCycles, "OpClass": OpClass}
+    for same in (eval(repr(cores), scope), pickle.loads(pickle.dumps(cores))):
+        assert same == cores and hash(same) == hash(cores) and repr(same) == repr(cores)
+
+
+def test_a_processor_with_unsupported_classes_pickles_and_names_them():
+    # An OpClass reprs as ``<OpClass.DIV: 'div'>``, which eval does not read
+    # back: the repr names the field as its own repr gives it.
+    cores = pulse.Processor(unsupported=[OpClass.LOOP, OpClass.DIV])
+    assert pickle.loads(pickle.dumps(cores)) == cores
+    assert repr(cores) == (
+        "Processor(links=('controller',),"
+        " unsupported=(<OpClass.LOOP: 'loop'>, <OpClass.DIV: 'div'>))"
+    )
+
+
+def test_a_processor_equals_and_hashes_by_its_fields_not_its_repr():
+    assert pulse.Processor(clock_ghz=2) == pulse.Processor(clock_ghz=2.0)
+    assert hash(pulse.Processor(clock_ghz=2)) == hash(pulse.Processor(clock_ghz=2.0))
+    assert pulse.Processor(clock_ghz=2) != pulse.Processor()
+    assert pulse.Processor(links=["a"]) != pulse.Processor(links=["b"])
+    assert pulse.Processor(dispatch_keys={"f": 1}) != pulse.Processor()
+
+
+def test_a_processor_made_from_a_pickle_alone_has_the_repr_too():
+    # Unpickling never calls __init__: the repr is the dataclass the class
+    # becomes when first read, here from the bytes of a process that made it.
+    cores = pulse.Processor(clock_ghz=0.25, max_ops_total=8)
+    assert repr(pickle.loads(pickle.dumps(cores))) == (
+        "Processor(links=('controller',), clock_ghz=0.25, max_ops_total=8)"
+    )
+
+
+@pytest.mark.level3
+def test_the_repr_of_a_processor_names_only_the_fields_that_are_not_defaults():
+    assert repr(pulse.Processor(links=["controller"], clock_ghz=0.25)) == (
+        "Processor(links=('controller',), clock_ghz=0.25)"
+    )
+    assert repr(pulse.Processor(links=["cores", 2], max_concurrent_calls=3)) == (
+        "Processor(links=('cores', 2), max_concurrent_calls=3)"
+    )
+    # ``links`` is always named, as it says what the processor serves.
+    assert repr(pulse.Processor()) == "Processor(links=('controller',))"
+    # A default_factory field is named when it differs from what the
+    # factory makes, and a field given its default is not.
+    assert repr(
+        pulse.Processor(cycles_per_op=OpCycles(div=20), dispatch_keys={"f": 1}, max_ops_total=None)
+    ) == (
+        "Processor(links=('controller',), cycles_per_op=OpCycles(div=20), dispatch_keys={'f': 1})"
+    )
+    assert repr(pulse.Processor(cycles_per_op=OpCycles(), dispatch_keys={})) == (
+        "Processor(links=('controller',))"
+    )
+    # In field order, whatever the order the keywords were given in.
+    assert repr(pulse.Processor(fixed_cost_only=True, unsupported=["div"], clock_ghz=2.0)) == (
+        "Processor(links=('controller',), clock_ghz=2.0, unsupported=(<OpClass.DIV: 'div'>,),"
+        " fixed_cost_only=True)"
+    )
+
+
+@dataclass(frozen=True)
+class _Probe:
+    name: str
+    count: int = 1
+    tags: tuple[str, ...] = field(default_factory=tuple)
+    cache: dict = field(default_factory=dict, repr=False)
+    scale: float = 1.5
+
+    __repr__ = _non_default_repr
+
+
+def test_the_repr_helper_reads_the_fields_when_it_is_called():
+    assert repr(_Probe("a")) == "_Probe(name='a')"
+    assert repr(_Probe("a", count=1, scale=1.5, tags=())) == "_Probe(name='a')"
+    assert repr(_Probe("a", scale=2.0, count=3)) == "_Probe(name='a', count=3, scale=2.0)"
+    assert repr(_Probe("a", tags=("x",), cache={"k": 1})) == "_Probe(name='a', tags=('x',))"
+    # A field added later is covered with no change to the helper.
+    later = make_dataclass("_Later", [("name", str), ("extra", int, field(default=0))], frozen=True)
+    later.__repr__ = _non_default_repr
+    assert (
+        repr(later("a")) == "_Later(name='a')"
+        and repr(later("a", 5)) == "_Later(name='a', extra=5)"
+    )
+    # Fields named in ``always`` are named at their defaults.
+    assert _non_default_repr(_Probe("a"), always=("count", "tags")) == (
+        "_Probe(name='a', count=1, tags=())"
+    )
 
 
 def test_the_costs_of_a_processor_are_typed_by_class():

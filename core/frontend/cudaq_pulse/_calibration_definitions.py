@@ -51,7 +51,7 @@ def read(
     from ._errors import Problem
 
     found = len(problems)
-    if file_format != SYSTEM_FORMAT:
+    if file_format not in (SYSTEM_FORMAT, "cudaq-pulse.system/3"):
         problems.append(
             Problem(
                 "is read only from a system file of format "
@@ -363,7 +363,8 @@ class _WithDefinitions(QuantumSystem):
 
     def as_dict(self) -> dict[str, Any]:
         data = QuantumSystem.as_dict(self)
-        data["format"] = SYSTEM_FORMAT
+        if data["format"] != "cudaq-pulse.system/3":
+            data["format"] = SYSTEM_FORMAT
         data["calibrations"] = {
             "format": FORMAT,
             "definitions": {

@@ -19,6 +19,7 @@ _SLOW = {
     "25_precompiled_branches.py",
     "26_drift_following.py",
     "stabilized_cat.py",
+    "transmon_surface17_flux_cz.py",
 }
 # Examples that call CUDA-Q QEC, which installs on Linux only.
 _CUDAQ_QEC = {"27_realtime_decoding.py"}

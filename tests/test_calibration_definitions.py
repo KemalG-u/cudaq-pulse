@@ -244,7 +244,7 @@ def test_the_block_is_read_as_the_systems_definitions_and_written_back(system, p
     assert "calibrations" not in plain.as_dict()
     # A format newer than the block's is refused, as before.
     with pytest.raises(QuantumSystemDefinitionError, match="newer than this cudaq-pulse reads"):
-        pulse.QuantumSystem.from_dict(data | {"format": "cudaq-pulse.system/3"})
+        pulse.QuantumSystem.from_dict(data | {"format": "cudaq-pulse.system/4"})
 
 
 def test_systems_with_other_definitions_are_not_equal(system, plain):

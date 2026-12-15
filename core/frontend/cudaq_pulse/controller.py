@@ -524,6 +524,13 @@ _CONVERSIONS = frozenset({"to_float", "to_int", "controller_cycles"})
 # Every op an exported expression of a run-time value may have (ExpressionTerm).
 _EXPRESSION_TERMS = frozenset({*_ARITHMETIC, *_COMPARISONS, *_INTEGER, *_CONVERSIONS, "select"})
 _TYPES = {"int": int, "float": float, "bool": bool}
+# How many operands each term takes.
+_OPERANDS: Mapping[str, int] = {
+    **dict.fromkeys(_EXPRESSION_TERMS, 2),
+    **dict.fromkeys(_CONVERSIONS, 1),
+    "neg": 1,
+    "select": 3,
+}
 _INT_MIN = -(1 << 63)
 
 
@@ -542,8 +549,10 @@ def evaluate_expression(
     expression's ``terms`` and ``{"term": n}`` where it is used; it is
     computed once. An expression may be any number of terms deep. Raises
     ``ExecutionError`` where the controller must fail the run (a division
-    by zero, say), and ``InvalidValueError`` for an input not given or a
-    term not of ``ExpressionTerm``.
+    by zero, say), ``InvalidValueError`` for an input not given or a term
+    or leaf not of ``ExpressionTerm``'s form (a term with the wrong number of
+    operands, say), and ``InvalidTypeError`` for a value that is neither an
+    expression nor a number.
     """
     value: float | int | bool = _evaluate(expression, readouts or {}, answers or {})
     return value
@@ -653,6 +662,10 @@ def _kind(expression: Mapping[str, Any], inner: bool = False) -> Any:
     if not isinstance(of, (list, tuple)):
         what = 'no "of"' if "of" not in expression else f'"of" {of!r}, not a list of operands'
         raise InvalidValueError(f"term {expression!r} has {what}")
+    if len(of) != _OPERANDS[op]:
+        raise InvalidValueError(
+            f"term {expression!r}: {op} takes {_OPERANDS[op]} operands, got {len(of)}"
+        )
     return kind
 
 
@@ -664,16 +677,27 @@ def _leaf(
     if not isinstance(expression, Mapping):
         if isinstance(expression, (int, float)):
             return expression
-        raise InvalidValueError(f"not an expression: {expression!r}")
+        raise InvalidTypeError(f"not an expression: {expression!r}")
     if "const" in expression:
         return expression["const"]
     if "readout" in expression:
         index = expression["readout"]
+        if type(index) is not int:
+            raise InvalidValueError(f"{expression!r}: a readout event index is an int")
         if index not in readouts:
             raise InvalidValueError(f"no level given for readout event {index}")
         return int(readouts[index])
     if "answer" in expression:
+        if "result" not in expression:
+            raise InvalidValueError(
+                f'{expression!r} has no "result"; an answer leaf is '
+                '{"answer": event, "result": index}'
+            )
         index, result = expression["answer"], expression["result"]
+        if type(index) is not int or type(result) is not int:
+            raise InvalidValueError(
+                f"{expression!r}: an answer leaf's event and result indices are ints"
+            )
         if index not in answers or not 0 <= result < len(answers[index]):
             raise InvalidValueError(f"no result {result} given for answer event {index}")
         return answers[index][result]

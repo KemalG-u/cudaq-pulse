@@ -45,14 +45,39 @@ with its ``kind`` (``cudaq_pulse.Event``, or the ``/1`` name), ``line``
 ``emulate(artifact, shots_count=...)`` runs it on the backend's emulator and
 gives each shot's measurement outcomes, in the order the measurements end.
 
-One more is optional, and compiling uses it. ``count_instructions(program)``
+A controller holds its backend in ``backend=``: an installed backend's
+name, for a backend with no state of its own, or the backend object itself,
+for one bound to what it emits for, such as a station and its calibration.
+Compiling asks the backend the controller holds (``backends.of(controller)``),
+so an object always answers for its own station. An object compares by its
+``name`` and its optional ``backend_id`` (by identity without one), so two
+backends of one station make equal controllers, and it pickles with its
+controller. One without a ``backend_id`` is neither pickled nor written to a
+system file, since neither could give the same object back. A system file writes one with a ``backend_id`` as
+``{"name": ..., "id": ...}`` (format ``cudaq-pulse.system/3``), and loading
+gives the object back::
+
+    system = qs.replace(control_system=pulse.ControlSystem(
+        controllers=[pulse.Controller(drive_lines=[0], readout_lines=[0], backend=MyBackend(station))]
+    ))
+    system.as_dict()["control_system"]["controllers"][0]["backend"]
+    # {"name": "mine", "id": "set-1"}
+    pulse.QuantumSystem.load(path, backends=[MyBackend(station)])   # matched by name and backend_id
+    pulse.QuantumSystem.load(path)
+    # QuantumSystemDefinitionError: control_system.controllers[0].backend: backend 'mine'
+    #   of set-1 is not given
+
+The program an export lists names the backend by its ``name``
+(``limits["backend"]``).
+
+Two more are optional, and compiling uses them. ``count_instructions(program)``
 takes what ``emit`` takes (``export_to_controller()``, of one controller's
 part on a control system of several) and returns the instructions each
 line holds, by the line's index in ``program["lines"]``; the entries of a
 shared line add up, so a backend gives its count under one of them. When a
 controller states how many instructions a line holds
 (``Controller.max_line_instructions``, a line's ``max_instructions``) and
-names the backend (``backend=``), compiling, loading and ``check()`` count
+holds the backend (``backend=``), compiling, loading and ``check()`` count
 with it, as only the code that writes the instructions knows how many it
 writes (a backend may merge readouts that start together into one trigger,
 write a wait into each gap, add a few of its own); a line past its limit is
@@ -74,6 +99,64 @@ channel as a trigger and its acquisition per readout and per gap plus 4::
             else:
                 counts[line["line"]] = len(spans) + 7
         return counts
+
+The other, ``result_ready_cycles(program)``, says when each readout's result is ready,
+for an instrument that returns some results later than its controller's
+``feedback_latency_cycles`` (for example, readouts that share an
+acquisition trigger with a longer one). Once a program is scheduled for a
+controller that holds the backend (``backend=``), the compiler gives it what
+``emit`` takes: ``export_to_controller(version=2)`` when the backend lists
+``/2`` in ``formats`` and the program is on one controller (a kept loop's
+readout is then one event), else ``/1`` of the controller's part; where
+``/2`` cannot be written for the machine (a controller off the program
+clock, line delays) it is given ``/1`` if it reads it, and is not asked
+otherwise. A program that measures with ``pulse.probe`` and
+``pulse.acquire`` has no export, so its backend is not asked and its
+branches keep the controller's feedback latency. It returns
+``{(readout event index, line index): cycle}``: the cycle, on the program's
+clock, from which that line may start a branch on that readout. An event's
+index is its ``index`` in ``/1``, and its place in order in ``/2``, a loop
+before its body; a ``/2`` loop's readout is ready that many cycles after its
+first trip's end in every trip. A branch that starts earlier is moved to
+that cycle, on that line alone, and the program is scheduled again until
+every branch starts at its result. The controller's feedback latency stays
+the least wait, so a readout left out, or a cycle the latency already meets,
+moves nothing. On a line with a delay (``DriveLine(delay_ns=...)``) the
+branch starts that much later again, as it does on that line without a
+backend, so it waits the delay longer than it needs to. A hook that raises
+fails the compile with an error that names the backend. Compiling looks up
+what a backend name loads once per name; a backend installed while the
+process runs is seen once ``backends.get(name)`` loads it (or after
+``backends.register`` or ``unregister``). A backend whose
+results are ready 100 cycles after a readout
+ends for a branch on qudit 9's drive line and 300 for qudit 10's::
+
+    def result_ready_cycles(self, program):
+        events = {e["index"]: e for e in program["events"]}
+        lines = {line["line"]: line for line in program["lines"]}
+        ready = {}
+        for event in program["events"]:
+            for condition in event.get("conditions") or ():
+                for read in condition["readouts"]:
+                    readout = events[read]
+                    end = readout["start_cycles"] + readout["duration_cycles"]
+                    after = {9: 100, 10: 300}.get(lines[event["line"]]["qudit"], 0)
+                    ready[(read, event["line"])] = end + after
+        return ready
+
+A readout of qudit 9 and, on its result, a drive of qudits 9 and 10 then
+has the drive on 9 start 100 cycles after the readout ends and the one on 10
+300 cycles after, where a controller with a feedback latency of 40 cycles
+and no such backend starts both 40 cycles after.
+
+A late schedule (``alap``) ends readouts together, so a short readout read
+with a longer one starts inside the longer one's acquisition; an instrument
+that joins such readouts into one acquisition returns
+both results at its end, and the backend says so. In a kept loop whose
+rounds follow each other closely, each round's readouts can start inside the
+acquisition of the round before, and every round's result then comes at the
+end of the last: the branches wait for it, valid but much later. Schedule
+such a loop ``asap``, or start each round's readouts together.
 
 A program its controller runs as several (``ScheduledKernel.programs``,
 see :ref:`control-systems-line-instructions`) is several programs to

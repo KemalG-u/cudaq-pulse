@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Literal, overload
 
@@ -794,13 +794,17 @@ class QuantumSystem:
         return pulse
 
     @staticmethod
-    def load(path: str | os.PathLike[str], /) -> QuantumSystem:
+    def load(path: str | os.PathLike[str], /, *, backends: Iterable[Any] = ()) -> QuantumSystem:
         """The quantum system of a system file, as ``as_dict`` writes one: JSON with
         its format (``cudaq-pulse.system/1``), its quantum system (a
         registered name, or every value inline), layout, calibration,
         measurement run, control system and program clock, each as data, and
         the gates' definitions (``mlir_definitions``) in a file of format
-        ``cudaq-pulse.system/2``. A file
+        ``cudaq-pulse.system/2``. A controller that holds a backend object
+        with a ``backend_id`` is written as ``{"name": ..., "id": ...}`` in a
+        file of format ``cudaq-pulse.system/3``, and *backends* gives the
+        objects back: the one of that name and ``backend_id`` (a file that
+        names one not given is refused, naming it). A file
         with problems raises ``QuantumSystemDefinitionError`` listing all of them,
         each with its path in the file, its line and its column; ``python -m
         cudaq_pulse.doctor --system FILE`` runs the same checks."""
@@ -814,13 +818,13 @@ class QuantumSystem:
                 f"QuantumSystem.load takes the path of a system file, got {type(path).__name__}"
                 + hint
             )
-        return _from_file(path)
+        return _with_backends(backends, _from_file, path)
 
     @staticmethod
-    def from_dict(data: Mapping[str, Any], /) -> QuantumSystem:
+    def from_dict(data: Mapping[str, Any], /, *, backends: Iterable[Any] = ()) -> QuantumSystem:
         """The quantum system of a system file's data, as ``as_dict`` returns it or
-        ``json.load`` reads it; see ``load``."""
-        return _from_data(data)
+        ``json.load`` reads it; see ``load``, and its *backends*."""
+        return _with_backends(backends, _from_data, data)
 
     if TYPE_CHECKING:
         # Read from the quantum system's description by __getattr__.
@@ -1799,6 +1803,30 @@ def _unknown_target(name: str) -> None:
 
 
 # ``QuantumSystem.from_dict``: the quantum system of a system file's data.
+def _with_backends(
+    backends: Iterable[Any], read: Callable[[Any], QuantumSystem], given: Any
+) -> QuantumSystem:
+    """``read(given)`` with *backends* the objects a file's controllers may
+    name by {"name", "id"} (``_system._Reader.backend``)."""
+    if isinstance(backends, (str, bytes)) or not isinstance(backends, Iterable):
+        raise InvalidTypeError(f"backends is a list of backend objects, got {backends!r}")
+    objects = tuple(backends)
+    if not objects:
+        return read(given)
+    for backend in objects:
+        if not isinstance(getattr(backend, "name", None), str):
+            raise InvalidTypeError(
+                f"backends holds backend objects (with a str name), got {backend!r}"
+            )
+    from ._system import _GIVEN_BACKENDS
+
+    token = _GIVEN_BACKENDS.set(objects)
+    try:
+        return read(given)
+    finally:
+        _GIVEN_BACKENDS.reset(token)
+
+
 def _from_data(data: Any) -> QuantumSystem:
     if not isinstance(data, Mapping):
         raise InvalidTypeError(f"quantum system data must be a mapping, got {type(data).__name__}")

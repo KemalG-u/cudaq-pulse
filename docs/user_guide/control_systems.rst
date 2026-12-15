@@ -169,8 +169,9 @@ limit is in its own clock cycles.
        it lacks fails to compile.
    * - ``backend``
      - ``None``
-     - The controller backend that lowers its programs, by entry-point
-       name.
+     - The controller backend that lowers its programs: an installed
+       backend's entry-point name, or the backend object itself, bound to
+       what it emits for (see :ref:`Using a backend <writing-backends-using>`).
    * - ``model``
      - ``None``
      - With ``version``, identifies the description it was made from.

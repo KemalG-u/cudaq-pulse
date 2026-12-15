@@ -30,10 +30,20 @@ controller's program; ``run(artifact, shots_count=...)`` runs it::
 A backend may also list the export formats it reads in ``formats``
 (``"cudaq-pulse.controller/1"``, ``cudaq_pulse.controller.FORMAT``, and the
 structured ``"cudaq-pulse.controller/2"`` of ``export_to_controller(version=2)``);
-``get`` refuses one that reads none of them. A backend may also count the
+``get`` refuses one that reads none of them.
+A controller holds its backend: an installed backend's name
+(``Controller(backend="toy")``, a backend with no state of its own), or the
+backend object itself (``Controller(backend=ToyBackend(station))``, bound to
+what it emits for); ``of(controller)`` gives that backend.
+A backend may also say when each readout's result is ready,
+``result_ready_cycles(program)``, given what ``emit`` takes (``/2`` when the
+backend reads it) and returning ``{(readout event index, line index): cycle}``
+on the program's clock; a branch on that readout on that line is placed no
+earlier (the controller's feedback latency stays the least wait).
+A backend may also count the
 instructions each line holds, ``count_instructions(program)``, given what
 ``emit`` takes and returning them by line index; a controller that states
-how many a line holds (``Controller.max_line_instructions``) and names the
+how many a line holds (``Controller.max_line_instructions``) and holds the
 backend is checked with that count.
 ``register(name, factory)`` adds a backend in this process, without a
 distribution. Nothing here runs until it is called: importing cudaq-pulse
@@ -64,6 +74,7 @@ __all__ = [
     "IncompatibleBackendError",
     "available",
     "get",
+    "of",
     "register",
     "unregister",
     "validate",
@@ -108,6 +119,10 @@ class IncompatibleBackendError(BackendError, TypeError):
 _lock = threading.Lock()
 _registered: dict[str, Callable[[], Backend]] = {}
 _loaded: dict[tuple[str, str], Backend] = {}
+# Grows by one at each register or unregister, and when get() first loads
+# an installed backend: what a backend's name loads may have changed (read
+# by _result_ready's caches).
+_generation = 0
 
 
 def _entry_points() -> dict[str, EntryPoint]:
@@ -155,9 +170,11 @@ def register(name: str, factory: Callable[[], Backend]) -> None:
             f"a backend factory must be callable, got {factory!r}; "
             "pass the backend's class, or a function that returns it, such as lambda: backend"
         )
+    global _generation
     with _lock:
         _registered[name] = factory
         _loaded.pop((name, "registered"), None)
+        _generation += 1
 
 
 def unregister(name: str) -> None:
@@ -169,9 +186,11 @@ def unregister(name: str) -> None:
     """
     if not isinstance(name, str):
         raise InvalidTypeError(f"a backend name is a str, got {name!r}")
+    global _generation
     with _lock:
         _registered.pop(name, None)
         _loaded.pop((name, "registered"), None)
+        _generation += 1
 
 
 def _instance(name: str, loaded: Any) -> Backend:
@@ -271,9 +290,25 @@ def get(name: str) -> Backend:
         backend = _loaded.get(key)
     if backend is None:
         backend = _instance(name, _load(name, found))
+        global _generation
         with _lock:
+            if key not in _loaded:
+                # A backend installed since a compile looked for its name.
+                _generation += 1
             backend = _loaded.setdefault(key, backend)
     return backend
+
+
+def of(controller: Controller) -> Backend | None:
+    """The backend of *controller*: the object it holds
+    (``Controller(backend=...)``, a backend bound to what it emits for, such
+    as a station), or the installed backend its name loads (``get``), or
+    ``None`` when it names none. Compiling asks this backend when results
+    are ready (``result_ready_cycles``)."""
+    backend = controller.backend
+    if backend is None or backend.__class__ is not str:
+        return backend  # type: ignore[return-value]
+    return get(backend)
 
 
 def validate(

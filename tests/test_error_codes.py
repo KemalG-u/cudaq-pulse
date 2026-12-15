@@ -133,6 +133,31 @@ def test_a_bare_round_duration_says_to_write_pulse_round_duration():
     assert error.did_you_mean is None
 
 
+@pytest.mark.parametrize(
+    ("name", "fix"),
+    [
+        ("play", "the kernel operation is drive(line, waveform)"),
+        ("delay", "the kernel operation is wait(line, duration)"),
+        ("barrier", "the kernel operation is sync(line, ...)"),
+        ("measure", "the kernel operation is readout(line, waveform)"),
+    ],
+)
+def test_an_op_name_from_another_tool_names_the_kernel_operation(name, fix):
+    # The kernel is named uses_<name>, the closest name in scope, which the
+    # did-you-mean suggestion used to pick.
+    namespace: dict = {}
+    exec(
+        f"def uses_{name}(q):\n    {name}(get_drive_line(q), square(20 * pulse.ns, 0.1))\n",
+        {"pulse": pulse},
+        namespace,
+    )
+    error = _raised(pulse.kernel(namespace[f"uses_{name}"]), Q[0])
+    assert str(error) == f"unknown pulse op: {name}; {fix}"
+    assert error.code is ErrorCode.UNKNOWN_NAME
+    assert error.fix == fix
+    assert error.did_you_mean is None
+
+
 def test_round_duration_read_off_another_module_gets_no_pulse_hint():
     @pulse.kernel
     def k(q):

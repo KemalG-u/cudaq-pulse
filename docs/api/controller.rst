@@ -130,6 +130,8 @@ Backends
 
 .. autofunction:: cudaq_pulse.backends.get
 
+.. autofunction:: cudaq_pulse.backends.of
+
 .. autofunction:: cudaq_pulse.backends.register
 
 .. autofunction:: cudaq_pulse.backends.unregister

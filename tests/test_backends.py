@@ -270,6 +270,7 @@ _PUBLIC = [
     "IncompatibleBackendError",
     "available",
     "get",
+    "of",
     "register",
     "unregister",
     "validate",

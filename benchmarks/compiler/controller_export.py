@@ -192,9 +192,15 @@ def _positive_int(raw: str) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
     parser.add_argument("--small", action="store_true", help="small sizes, for CI")
-    parser.add_argument("--programs", default="unrolled,rolled,nest")
+    parser.add_argument(
+        "--programs",
+        default="unrolled,rolled,nest",
+        help="Comma-separated names of the programs to export.",
+    )
     parser.add_argument(
         "--rounds", type=_positive_int, nargs="+", help="sweep these numbers of rounds"
     )

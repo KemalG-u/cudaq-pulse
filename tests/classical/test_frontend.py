@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import pickle
 import re
 import textwrap
 import typing
@@ -376,6 +377,25 @@ def test_typing_sequence_hints_are_lists():
     assert scaled.name == "scaled"
 
 
+def test_a_function_declared_again_reads_its_rebound_alias():
+    cell = textwrap.dedent(
+        """
+        from __future__ import annotations
+        import cudaq_pulse as pulse
+
+        @pulse.classical(max_latency_ns=1)
+        def decode(s: Syndrome) -> bool:
+            return bool(s[0])
+        """
+    )
+    namespace = {"Syndrome": pulse.Length[pulse.Bits, 4]}
+    exec(cell, namespace)  # noqa: S102 - a notebook cell, run again after the alias changes
+    assert [a.descriptor for a in namespace["decode"].args] == ["bits:4"]
+    namespace["Syndrome"] = pulse.Length[pulse.Bits, 8]
+    exec(cell, namespace)  # noqa: S102
+    assert [a.descriptor for a in namespace["decode"].args] == ["bits:8"]
+
+
 def test_stated_lengths():
     @pulse.classical(max_latency_ns=1)
     def scale(
@@ -438,6 +458,52 @@ def test_link_validation():
             Link(**bad)
 
 
+LINK_FIELDS = [
+    {},
+    {"fixed_ns": 4},
+    {"fixed_ns": 50, "bytes_per_ns": 1, "feedback_ns": 100},
+    {"slots": 8, "slot_bytes": 2048},
+    {"per_controller": True},
+    {"fixed_ns": 2.5, "bytes_per_ns": 0.5, "feedback_ns": 7.25, "slots": 1, "slot_bytes": 25},
+]
+
+
+@pytest.mark.parametrize("fields", LINK_FIELDS, ids=lambda fields: ",".join(fields) or "defaults")
+def test_a_links_repr_and_pickle_give_the_same_link_back(fields):
+    link = Link(**fields)
+    for same in (eval(repr(link), {"Link": Link}), pickle.loads(pickle.dumps(link))):
+        assert same == link and hash(same) == hash(link) and repr(same) == repr(link)
+
+
+def test_a_link_equals_and_hashes_by_its_fields_not_its_repr():
+    assert Link(fixed_ns=0) == Link() and hash(Link(fixed_ns=0)) == hash(Link())
+    assert Link(fixed_ns=4) != Link(fixed_ns=5) and Link(fixed_ns=4) != Link()
+    assert {Link(slots=64): 1}[Link()] == 1
+
+
+def test_a_link_with_controllers_names_them_in_its_repr():
+    box = pulse.Controller(model="vendor.fpga")
+    link = Link(controllers=[box], per_controller=True)
+    assert repr(link).startswith("Link(controllers=(Controller(") and repr(link).endswith(
+        "), per_controller=True)"
+    )
+    assert pickle.loads(pickle.dumps(link)) == link
+
+
+@pytest.mark.level3
+def test_the_repr_of_a_link_names_only_the_fields_that_are_not_defaults():
+    assert repr(Link()) == "Link()"
+    assert repr(Link(fixed_ns=4)) == "Link(fixed_ns=4)"
+    assert repr(Link(fixed_ns=50, bytes_per_ns=1, feedback_ns=100)) == (
+        "Link(fixed_ns=50, bytes_per_ns=1, feedback_ns=100)"
+    )
+    # In field order, whatever the order the keywords were given in.
+    assert repr(Link(per_controller=True, slots=8)) == "Link(slots=8, per_controller=True)"
+    # A field given its default is not named, and a time is its ns.
+    assert repr(Link(slots=64, fixed_ns=0.0, controllers=None)) == "Link()"
+    assert repr(Link(fixed_ns=100 * pulse.ns)) == "Link(fixed_ns=100.0)"
+
+
 # ── Calling outside a kernel ─────────────────────────────────────────────────
 
 
@@ -449,6 +515,21 @@ def test_calling_outside_a_kernel_runs_the_body():
     with pytest.raises(TypeError, match="takes 1 positional arguments"):
         double(1, 2)
     assert echo([1]) == [1]
+
+
+def test_an_answer_of_a_function_with_a_timeout_says_it_came_in_time():
+    @pulse.classical(max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    def fix(bits: pulse.Bits) -> pulse.Length[pulse.Bits, 2]:
+        return [bits[0], not bits[0]]
+
+    @pulse.classical(max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    def pair(x: float) -> tuple[float, int]:
+        return (2 * x, 1)
+
+    # The shape a kernel's result() gives: the in-time flag, then the answer.
+    assert fix.submit([0]).result() == (True, [0, True])
+    assert pair.submit(1.5).result() == (True, 3.0, 1)
+    assert pair.submit(1.5).result(timeout=20) == (True, 3.0, 1)
 
 
 def test_an_answer_shows_its_value_in_its_repr():

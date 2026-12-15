@@ -61,9 +61,21 @@ def _positive_int(raw: str) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--iterations", type=_positive_int, default=20)
-    parser.add_argument("--min-speedup", type=float, default=10.0)
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
+    parser.add_argument(
+        "--iterations",
+        type=_positive_int,
+        default=20,
+        help="Number of timed iterations of each measurement.",
+    )
+    parser.add_argument(
+        "--min-speedup",
+        type=float,
+        default=10.0,
+        help="Smallest speedup of passing a new value over compiling again; the script exits 1 if any case falls below it.",
+    )
     options = parser.parse_args()
 
     print(f"  {'drives':>6s}  {'compile (ms)':>12s}  {'new value (ms)':>14s}  {'speedup':>8s}")
