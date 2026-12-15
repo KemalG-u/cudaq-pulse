@@ -1249,7 +1249,13 @@ def test_a_class_whose_metaclass_compares_or_hashes_it_otherwise_is_guarded(kind
     assert _forms(guard) == (changed, changed, changed)
 
 
-@pytest.mark.parametrize("value", [_NoClassStr("a"), (_NoClass(),), _Posing(0.0)])
+# Named: the id of a _Posing would hold its address, which differs between
+# the processes of a parallel run (pytest-xdist).
+@pytest.mark.parametrize(
+    "value",
+    [_NoClassStr("a"), (_NoClass(),), _Posing(0.0)],
+    ids=["a", "value1", "posing"],
+)
 def test_an_object_whose_class_raises_or_poses_is_guarded_as_on_main(value):
     guard = _guard_of(value)
     assert _forms(guard) == (True, True, True)
