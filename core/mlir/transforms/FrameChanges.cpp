@@ -5474,6 +5474,42 @@ private:
   }
 };
 
+/// constantTripCount and enclosingLoops as roundFloors asks them, kept
+/// while a run of the pass is under way: its loops and their rounds stay
+/// as they are, and the loops around an op are found again once the merge
+/// has made new changes (forgetAround).
+struct LoopFacts {
+  llvm::DenseMap<mlir::Operation *, std::optional<int64_t>> trips;
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::scf::ForOp>> around;
+};
+thread_local LoopFacts *loopFacts = nullptr;
+
+/// Keeps the facts for the run under way, until it ends.
+struct KeepLoopFacts {
+  LoopFacts facts;
+  KeepLoopFacts() { loopFacts = &facts; }
+  ~KeepLoopFacts() { loopFacts = nullptr; }
+  void forgetAround() { facts.around.clear(); }
+};
+
+std::optional<int64_t> tripCountOf(mlir::scf::ForOp loop) {
+  if (!loopFacts)
+    return pulse::constantTripCount(loop);
+  auto [it, fresh] = loopFacts->trips.try_emplace(loop);
+  if (fresh)
+    it->second = pulse::constantTripCount(loop);
+  return it->second;
+}
+
+llvm::SmallVector<mlir::scf::ForOp> loopsAroundOp(mlir::Operation *op) {
+  if (!loopFacts)
+    return pulse::enclosingLoops(op);
+  auto [it, fresh] = loopFacts->around.try_emplace(op);
+  if (fresh)
+    it->second = pulse::enclosingLoops(op);
+  return it->second;
+}
+
 /// `op`'s start at the rounds of the loops around it: `rounds[l]` for the
 /// first `rounds.size()` of them, `inner` (0 first, -1 last) for the rest.
 /// None if not placed or a round count is not known.
@@ -5483,7 +5519,7 @@ std::optional<int64_t> startAt(mlir::Operation *op,
   if (!start)
     return std::nullopt;
   llvm::ArrayRef<int64_t> periods = pulse::periodCycles(op);
-  llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(op);
+  llvm::SmallVector<mlir::scf::ForOp> loops = loopsAroundOp(op);
   size_t levels = std::min(periods.size(), loops.size());
   llvm::SmallVector<int64_t, 4> at;
   for (size_t l = 0; l < levels; ++l) {
@@ -5492,7 +5528,7 @@ std::optional<int64_t> startAt(mlir::Operation *op,
     } else if (inner == 0) {
       at.push_back(0);
     } else {
-      std::optional<int64_t> trips = pulse::constantTripCount(loops[l]);
+      std::optional<int64_t> trips = tripCountOf(loops[l]);
       if (!trips)
         return std::nullopt;
       at.push_back(std::max<int64_t>(*trips - 1, 0));
@@ -5516,11 +5552,10 @@ std::optional<int64_t> startAt(mlir::Operation *op,
 Time roundBefore(mlir::Operation *tail, size_t level, size_t dims) {
   llvm::ArrayRef<int64_t> pt = pulse::periodCycles(tail);
   Time before{*pulse::startCycles(tail) - pt[level], {}};
-  llvm::SmallVector<mlir::scf::ForOp> inside = pulse::enclosingLoops(tail);
+  llvm::SmallVector<mlir::scf::ForOp> inside = loopsAroundOp(tail);
   for (size_t l = level + 1; l < pt.size(); ++l)
-    before.base += std::max<int64_t>(
-                       pulse::constantTripCount(inside[l]).value_or(1) - 1, 0) *
-                   pt[l];
+    before.base +=
+        std::max<int64_t>(tripCountOf(inside[l]).value_or(1) - 1, 0) * pt[l];
   before.periods.assign(pt.begin(), pt.begin() + level + 1);
   before.periods.resize(dims, 0);
   return before;
@@ -5545,11 +5580,11 @@ std::optional<int64_t> mostBehind(mlir::Operation *head, mlir::Operation *tail,
   int64_t most = *t - *h - pt[level];
   // The tail's loops inside, at their last rounds.
   if (pt.size() > level + 1) {
-    llvm::SmallVector<mlir::scf::ForOp> inside = pulse::enclosingLoops(tail);
+    llvm::SmallVector<mlir::scf::ForOp> inside = loopsAroundOp(tail);
     if (inside.size() < pt.size())
       return std::nullopt;
     for (size_t l = level + 1; l < pt.size(); ++l) {
-      std::optional<int64_t> rounds = pulse::constantTripCount(inside[l]);
+      std::optional<int64_t> rounds = tripCountOf(inside[l]);
       if (!rounds)
         return std::nullopt;
       most += std::max<int64_t>(*rounds - 1, 0) * pt[l];
@@ -5701,14 +5736,14 @@ roundFloors(mlir::func::FuncOp function,
     // Only a loop that holds a change has one to raise.
     if (holding && !holding->contains(loop))
       return;
-    std::optional<int64_t> trips = pulse::constantTripCount(loop);
+    std::optional<int64_t> trips = tripCountOf(loop);
     if (!trips || *trips < 2)
       return;
-    llvm::SmallVector<mlir::scf::ForOp> outer = pulse::enclosingLoops(loop);
+    llvm::SmallVector<mlir::scf::ForOp> outer = loopsAroundOp(loop);
     size_t level = outer.size();
     llvm::SmallVector<int64_t> counts;
     for (mlir::scf::ForOp around : outer) {
-      std::optional<int64_t> count = pulse::constantTripCount(around);
+      std::optional<int64_t> count = tripCountOf(around);
       if (!count || *count < 1)
         return;
       counts.push_back(*count);
@@ -5857,17 +5892,20 @@ bool afterRounds(mlir::scf::ForOp loop, size_t level, int64_t start,
 /// changed the function.
 bool mergeRoundsAtOneCycle(mlir::func::FuncOp function,
                            const llvm::DenseSet<mlir::Operation *> *holding,
-                           llvm::DenseSet<mlir::Operation *> *touched);
+                           llvm::DenseSet<mlir::Operation *> *touched,
+                           llvm::SmallVectorImpl<mlir::Value> *results);
 
 /// mergeRoundsAtOneCycle for each function of `module` with a change in a
 /// kept loop, outside a module of segments (whose points the changes'
 /// places are listed against). With `holding`, only the loops in it hold a
 /// change. `touched` gets the line acquisitions whose tones it merged (a
-/// null one where a tone's is not known).
+/// null one where a tone's is not known), and `results` the results of the
+/// loops whose rounds it merged.
 bool mergeRoundsAtOneCycle(
     mlir::ModuleOp module,
     const llvm::DenseSet<mlir::Operation *> *holding = nullptr,
-    llvm::DenseSet<mlir::Operation *> *touched = nullptr) {
+    llvm::DenseSet<mlir::Operation *> *touched = nullptr,
+    llvm::SmallVectorImpl<mlir::Value> *results = nullptr) {
   // Nor where a coupling line's tone follows a drive tone: its changes are
   // checked round by round as placed.
   if ((holding && holding->empty()) ||
@@ -5890,7 +5928,7 @@ bool mergeRoundsAtOneCycle(
                       })
                       .wasInterrupted();
     if (kept)
-      merged |= mergeRoundsAtOneCycle(function, holding, touched);
+      merged |= mergeRoundsAtOneCycle(function, holding, touched, results);
   }
   return merged;
 }
@@ -5936,7 +5974,8 @@ double phaseOf(Exact x) {
 
 bool mergeRoundsAtOneCycle(mlir::func::FuncOp function,
                            const llvm::DenseSet<mlir::Operation *> *holding,
-                           llvm::DenseSet<mlir::Operation *> *touched) {
+                           llvm::DenseSet<mlir::Operation *> *touched,
+                           llvm::SmallVectorImpl<mlir::Value> *results) {
   pulse::AllocationTracer trace;
   llvm::SmallVector<mlir::scf::ForOp> loops;
   function.walk([&](mlir::scf::ForOp loop) {
@@ -6177,10 +6216,56 @@ bool mergeRoundsAtOneCycle(mlir::func::FuncOp function,
         change->erase();
       if (touched)
         touched->insert(allocation);
+      if (results)
+        results->push_back(result);
       merged = true;
     }
   }
   return merged;
+}
+
+/// The changes of the tones `results` (merged loops' results) carry on to,
+/// in program order after them: through changes, the pulses that play
+/// them, loops and branches.
+llvm::DenseSet<mlir::Operation *>
+changesAfter(llvm::ArrayRef<mlir::Value> results) {
+  llvm::DenseSet<mlir::Operation *> changes;
+  llvm::SmallVector<mlir::Value, 8> work(results.begin(), results.end());
+  llvm::DenseSet<mlir::Value> seen;
+  while (!work.empty()) {
+    mlir::Value tone = work.pop_back_val();
+    if (!seen.insert(tone).second)
+      continue;
+    for (mlir::OpOperand &use : tone.getUses()) {
+      mlir::Operation *user = use.getOwner();
+      if (isFrameChange(user)) {
+        changes.insert(user);
+        work.push_back(user->getResult(0));
+        continue;
+      }
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
+        if (use.getOperandNumber() < loop.getNumControlOperands())
+          continue;
+        unsigned index = use.getOperandNumber() - loop.getNumControlOperands();
+        work.push_back(loop.getRegionIterArg(index));
+        work.push_back(loop.getResult(index));
+        continue;
+      }
+      if (mlir::isa<mlir::scf::YieldOp>(user)) {
+        mlir::Operation *parent = user->getParentOp();
+        if (mlir::isa<mlir::scf::ForOp, mlir::scf::IfOp>(parent))
+          work.push_back(parent->getResult(use.getOperandNumber()));
+        if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(parent))
+          work.push_back(loop.getRegionIterArg(use.getOperandNumber()));
+        continue;
+      }
+      // A pulse that plays it, or any op that hands a tone on.
+      for (mlir::Value result : user->getResults())
+        if (mlir::isa<pulse::ToneType>(result.getType()))
+          work.push_back(result);
+    }
+  }
+  return changes;
 }
 
 /// The work of pulse-frame-changes on `module`: with `Place`, each frame
@@ -6193,12 +6278,15 @@ bool mergeRoundsAtOneCycle(mlir::func::FuncOp function,
 /// and raises rounds only in those. With `only`, placing places the
 /// changes of the tones of those line acquisitions (a null one: all) and
 /// keeps the others where they are.
+/// With `again`, placing places only those changes, keeps every other
+/// where it is, and leaves a function without one of them as it is.
 template <bool Place>
 bool placeAndMark(mlir::ModuleOp module, int64_t latency,
                   bool *failed = nullptr,
                   llvm::DenseSet<mlir::Operation *> *holding = nullptr,
                   const llvm::DenseSet<mlir::Operation *> *only = nullptr,
-                  LineReadings *readings = nullptr) {
+                  LineReadings *readings = nullptr,
+                  const llvm::DenseSet<mlir::Operation *> *again = nullptr) {
 #if PULSE_COUPLED == 0
   // A module that holds a coupling line is placed by the variant of this
   // file that knows its ops (Variant.h).
@@ -6219,6 +6307,10 @@ bool placeAndMark(mlir::ModuleOp module, int64_t latency,
   if (!readings)
     readings = &own;
   for (auto function : module.getOps<mlir::func::FuncOp>()) {
+    if (again && llvm::none_of(*again, [&](mlir::Operation *op) {
+          return function->isAncestor(op);
+        }))
+      continue;
     FramePlacement placement(context, names, outcomes, readings);
 #if PULSE_COUPLED
     if (pulse::kCoupled)
@@ -6257,8 +6349,9 @@ bool placeAndMark(mlir::ModuleOp module, int64_t latency,
           if (holding && !mlir::isa<mlir::func::FuncOp>(op->getParentOp()))
             for (mlir::scf::ForOp loop : pulse::enclosingLoops(op))
               holding->insert(loop);
-          if (only && !only->contains(nullptr) &&
-              !only->contains(tracer(op->getOperand(0))))
+          if ((again && !again->contains(op)) ||
+              (only && !only->contains(nullptr) &&
+               !only->contains(tracer(op->getOperand(0)))))
             placement.keep(op);
           else
             placement.place(op, lines->at(op), lines->opener(op));
@@ -6437,25 +6530,36 @@ struct PulseFrameChangesPass
       }
     }
     // An unchanged module needs no verifying again.
+    KeepLoopFacts facts;
     llvm::DenseSet<mlir::Operation *> holding, touched;
+    llvm::SmallVector<mlir::Value> results;
     // The lines read once for both placings: the merge moves only changes.
     LineReadings readings;
     bool changed = placeAndMark<true>(module, readoutLatency, &unsettled,
                                       &holding, nullptr, &readings);
     // Last, once every change has its place: the changes a kept loop makes
-    // at one cycle in every round made once after it, and the changes of
-    // their tones placed again after them.
-    // The merged changes are checked against the rounds before them
-    // whether or not their places settled.
-    bool merged = false;
-    if (changed && mergeRoundsAtOneCycle(module, &holding, &touched)) {
+    // at one cycle in every round made once after it, and the changes their
+    // tones carry on to placed again after them (every other change keeps
+    // its place). The merged changes are checked against the rounds before
+    // them whether or not their places settled: in the functions that
+    // merged, or in every one where the first placing did not settle.
+    if (changed &&
+        mergeRoundsAtOneCycle(module, &holding, &touched, &results)) {
+      facts.forgetAround();
+      bool before = unsettled;
       unsettled = false;
-      merged = true;
-      placeAndMark<true>(module, readoutLatency, &unsettled, &holding, &touched,
-                         &readings);
-    }
-    if ((unsettled || merged) && unsettledFloors(module))
+      llvm::DenseSet<mlir::Operation *> again = changesAfter(results);
+      placeAndMark<true>(module, readoutLatency, &unsettled, &holding, nullptr,
+                         &readings, &again);
+      llvm::DenseSet<mlir::Operation *> functions;
+      for (mlir::Value result : results)
+        functions.insert(
+            result.getDefiningOp()->getParentOfType<mlir::func::FuncOp>());
+      if (unsettledFloors(module, before ? nullptr : &functions))
+        return signalPassFailure();
+    } else if (unsettled && unsettledFloors(module)) {
       return signalPassFailure();
+    }
     if (!changed)
       markAllAnalysesPreserved();
   }
@@ -6463,15 +6567,20 @@ struct PulseFrameChangesPass
   /// Where raising a round's first changes of a tone to the round before's
   /// did not settle: each change still before the round before's changes
   /// of its tone is an error, never a place. Whether there is one.
-  static bool unsettledFloors(mlir::ModuleOp module) {
+  static bool
+  unsettledFloors(mlir::ModuleOp module,
+                  const llvm::DenseSet<mlir::Operation *> *only = nullptr) {
     bool any = false;
-    for (auto function : module.getOps<mlir::func::FuncOp>())
+    for (auto function : module.getOps<mlir::func::FuncOp>()) {
+      if (only && !only->contains(function))
+        continue;
       for (auto &[head, floor] : roundFloors(function)) {
         head->emitError("this change of a tone in a kept loop would start "
                         "before the round before has made its changes of "
                         "that tone");
         any = true;
       }
+    }
     return any;
   }
 
