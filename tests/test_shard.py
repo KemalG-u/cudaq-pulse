@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -143,12 +144,15 @@ def test_the_shards_of_a_run_hold_its_tests_once_and_log_each(tmp_path, workers)
         run = _pytest(tmp_path, f"--shard={index}/3", f"--durations-log={log}", *workers)
         assert run.returncode in (0, 1), run.stdout + run.stderr
         rows = [line.split("\t") for line in log.read_text().splitlines()]
-        assert all(len(row) == 3 and float(row[2]) >= 0 for row in rows)
+        assert all(len(row) == 4 and float(row[2]) >= 0 for row in rows)
         ran += [row[0] for row in rows]
         failed = [row[0] for row in rows if row[1] == "failed"]
         # A failure is named as it happens and in the log.
         for test in failed:
-            assert f"FAILED {test} (call)" in run.stdout
+            assert f"FAILED {test} (call: E       assert 17 != 17)" in run.stdout
+        assert [row[3] for row in rows if row[1] == "failed"] == [
+            "call: E       assert 17 != 17"
+        ] * len(failed)
         if "test_some.py::test_swept[17]" in [row[0] for row in rows]:
             assert failed == ["test_some.py::test_swept[17]"] and run.returncode == 1
         else:
@@ -184,3 +188,28 @@ def test_ci_gives_each_shard_its_part_of_one_shard_count(job, first):
     # test-macos runs the test job's steps.
     steps = _ci_job("test") if "    steps: *test-steps\n" in text else text
     assert "--shard={0}/{1}', matrix.shard, env.SHARDS)" in steps
+
+
+def _durations_tool():
+    path = _ROOT / "tools" / "ci" / "test-durations.py"
+    spec = importlib.util.spec_from_file_location("test_durations", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_tool_keeps_slow_tests_by_id_and_the_rest_by_file(tmp_path):
+    tool = _durations_tool()
+    first, second = tmp_path / "a" / "durations.tsv", tmp_path / "b" / "durations.tsv"
+    first.parent.mkdir()
+    second.parent.mkdir()
+    first.write_text("tests/a.py::slow\tpassed\t4.0\t\ntests/a.py::x\tpassed\t0.1\t\n")
+    second.write_text("tests/a.py::slow\tpassed\t6.0\t\ntests/a.py::y\tfailed\t0.3\tcall: E boom\n")
+    times, failed = tool.read([first, second])
+    assert times == {"tests/a.py::slow": 6.0, "tests/a.py::x": 0.1, "tests/a.py::y": 0.3}
+    assert failed == ["tests/a.py::y  (b) call: E boom"]
+    assert tool.compact(times, 1.0) == {"tests/a.py": 0.2, "tests/a.py::slow": 6.0}
+    out = tmp_path / "durations.json"
+    assert tool.main([str(first), str(second), "--output", str(out)]) == 0
+    recorded = json.loads(out.read_text())
+    assert _shard.weights(["tests/a.py::slow", "tests/a.py::new"], recorded) == [6.0, 0.2]

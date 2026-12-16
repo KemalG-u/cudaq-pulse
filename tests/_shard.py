@@ -18,7 +18,8 @@ time, else the median of the files', else 1; with nothing recorded the parts
 are equal in count, the cases of each file spread over all of them.
 
 ``--durations-log PATH`` appends one line per test as it ends, ``<node
-id><TAB><outcome><TAB><seconds>``, and prints the name of a failed test as it
+id><TAB><outcome><TAB><seconds><TAB><reason>``, the reason the phase and the
+last error line of a failure, and prints a failed test's name and reason as it
 fails, so a job cut off by its time limit still says what failed and where
 the time went. ``python tools/ci/test-durations.py`` turns the logs of a CI
 run into ``durations.json``.
@@ -87,6 +88,14 @@ def split(ids: Sequence[str], count: int, recorded: dict[str, float]) -> list[in
     return parts
 
 
+def _reason(report: pytest.TestReport) -> str:
+    """The last line of a failure's report that says something, cut short."""
+    lines = [line.strip() for line in report.longreprtext.splitlines() if line.strip()]
+    errors = [line for line in lines if line.startswith("E ")]
+    text = (errors[-1] if errors else lines[-1] if lines else "").replace("\t", " ")
+    return text if len(text) <= 300 else text[:297] + "..."
+
+
 class ShardPlugin:
     def __init__(self, config: pytest.Config):
         self.config = config
@@ -99,7 +108,7 @@ class ShardPlugin:
         if self.log_path and not hasattr(config, "workerinput"):
             self.log = open(self.log_path, "a", encoding="utf-8", buffering=1)
         self._seconds: dict[str, float] = {}
-        self._failed: set[str] = set()
+        self._failed: dict[str, str] = {}
         self._skipped: set[str] = set()
 
     # After --level, -m and -k have deselected.
@@ -121,10 +130,11 @@ class ShardPlugin:
         test = report.nodeid
         self._seconds[test] = self._seconds.get(test, 0.0) + report.duration
         if report.failed and test not in self._failed:
-            self._failed.add(test)
+            self._failed[test] = reason = f"{report.when}: {_reason(report)}"
             reporter = self.config.pluginmanager.get_plugin("terminalreporter")
             if reporter is not None:
-                reporter.write_line(f"FAILED {test} ({report.when})")
+                reporter.write_line(f"FAILED {test} ({reason})")
+                reporter.flush()
         if report.skipped:
             self._skipped.add(test)
         if report.when == "teardown":
@@ -135,7 +145,8 @@ class ShardPlugin:
                 if test in self._skipped
                 else "passed"
             )
-            self.log.write(f"{test}\t{outcome}\t{self._seconds.pop(test):.3f}\n")
+            reason = self._failed.get(test, "")
+            self.log.write(f"{test}\t{outcome}\t{self._seconds.pop(test):.3f}\t{reason}\n")
 
     def pytest_unconfigure(self) -> None:
         if self.log is not None:
