@@ -1484,6 +1484,27 @@ public:
           fromRounds = false;
         }
       }
+      // A drive or readout on another line that plays with the change in
+      // the next round or after the loops, where none does in its round,
+      // holds it where that pulse comes before its line is ready, as one in
+      // its round does (bounded): no later than that pulse, and no earlier
+      // than its tone is free.
+      bool held = false;
+      if (depth && reached && !readout &&
+          !nextPulse(change->getResult(0), depth)) {
+        llvm::SmallVector<mlir::scf::ForOp> loops =
+            pulse::enclosingLoops(change);
+        mlir::Operation *holder = nullptr;
+        if (std::optional<Time> after = pulseAfter(change, depth, &holder);
+            after && holder &&
+            tracer(toneOf(holder)) != tracer(lineOf(holder)) &&
+            !atOrAfter(*after, *reached, loops) &&
+            atOrAfter(*after, *time, loops)) {
+          time = std::move(after);
+          source = change;
+          held = true;
+        }
+      }
       // A place past the drive or readout that plays with the change in
       // some round (in its round, the next, or after the loops), or one
       // that makes a round's change before the round before's last, where
@@ -1491,7 +1512,7 @@ public:
       // no earlier than both at the rounds read, ordered, and no later than
       // that pulse.
       bool toneRead = read && !toneFromLine;
-      if (depth && reached && (fromRounds || toneRead)) {
+      if (!held && depth && reached && (fromRounds || toneRead)) {
         llvm::SmallVector<mlir::scf::ForOp> loops =
             pulse::enclosingLoops(change);
         std::optional<Time> next = nextPulse(change->getResult(0), depth);
@@ -1547,7 +1568,7 @@ public:
       }
       // Later than its tone is free, and no later than the drive or readout
       // that plays with it (on another line, it can be earlier).
-      if (reached)
+      if (reached && !held)
         bounded(change, *time, *reached, depth, source, by);
       // On lines of different delays the tone can be free only after the
       // drive or readout that plays with the change starts (its last pulse
@@ -5088,12 +5109,16 @@ private:
 
   /// Where no drive or readout after `change` in its round plays with it:
   /// the first that does, the next round's (a round later) or the first
-  /// after the loops it leaves (in every round of those).
-  std::optional<Time> pulseAfter(mlir::Operation *change, size_t depth) {
+  /// after the loops it leaves (in every round of those). `found`, if
+  /// given, is set to that drive or readout.
+  std::optional<Time> pulseAfter(mlir::Operation *change, size_t depth,
+                                 mlir::Operation **found = nullptr) {
     mlir::Value tone = change->getResult(0);
     llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
     // A pulse in loops the change is not in: at their first rounds.
     auto inRounds = [&](mlir::Operation *first, Time time) {
+      if (found)
+        *found = first;
       llvm::SmallVector<mlir::scf::ForOp> around = pulse::enclosingLoops(first);
       size_t shared = 0;
       while (shared < loops.size() && shared < around.size() &&
