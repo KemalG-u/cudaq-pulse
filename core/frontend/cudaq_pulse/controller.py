@@ -177,8 +177,9 @@ class Event(StrEnum):
     ``FRAME_UPDATE`` is a phase or frequency change that no later event
     plays with on some path, at its place on the timeline. The export holds
     the plain strings, and the format is frozen, so a drive keeps its /2
-    value: ``Event.DRIVE == "play"``, while ``str(Event.DRIVE)`` is
-    ``"drive"``.
+    value: ``Event.DRIVE == "play"`` (its ``value``, and what the JSON
+    export writes), while ``str(Event.DRIVE)`` is ``"drive"``;
+    ``Event("drive")`` and ``Event("play")`` are both ``DRIVE``.
     """
 
     DRIVE = "play"
@@ -193,6 +194,10 @@ class Event(StrEnum):
     def __str__(self) -> str:
         # The API word; the value stays the frozen export string.
         return "drive" if self is Event.DRIVE else self.value
+
+    @classmethod
+    def _missing_(cls, value: object) -> Event | None:
+        return cls.DRIVE if value == "drive" else None
 
     def __format__(self, spec: str) -> str:
         return format(str(self), spec)

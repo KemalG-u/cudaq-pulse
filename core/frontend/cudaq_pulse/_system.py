@@ -1709,11 +1709,11 @@ class Controller(_Printable):
                 try:
                     supported.append(Capability(given))
                 except ValueError:
-                    hint = _closest(str(given), [c.value for c in Capability])
+                    hint = _closest(str(given), [str(c) for c in Capability])
                     raise InvalidValueError(
                         f"Controller.supports has an unknown capability {given!r}"
                         + (f" (did you mean {hint!r}?)" if hint else "")
-                        + f"; the capabilities are {', '.join(c.value for c in Capability)}"
+                        + f"; the capabilities are {', '.join(str(c) for c in Capability)}"
                     ) from None
             object.__setattr__(self, "supports", tuple(dict.fromkeys(supported)))
         for name in ("backend", "model", "version"):

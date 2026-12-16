@@ -29,6 +29,10 @@ class Capability(enum.StrEnum):
     ``max_pulses``. Unrolling does not change its waveform memory: a
     waveform is stored once per shape however often it plays, so only the
     pulse count goes up.
+
+    ``str(Capability.DRIVE)`` is ``"drive"``, while its ``value`` (and what
+    the JSON export writes) is ``"play"``; ``Capability("drive")`` and
+    ``Capability("play")`` are both ``DRIVE``.
     """
 
     # The /2 export spells a drive "play"; that value is frozen.
@@ -46,6 +50,10 @@ class Capability(enum.StrEnum):
     def __str__(self) -> str:
         # The API word; the value stays the frozen export string.
         return "drive" if self is Capability.DRIVE else self.value
+
+    @classmethod
+    def _missing_(cls, value: object) -> Capability | None:
+        return cls.DRIVE if value == "drive" else None
 
     def __format__(self, spec: str) -> str:
         return format(str(self), spec)
