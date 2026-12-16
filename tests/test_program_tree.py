@@ -881,16 +881,22 @@ _OTHER_FILES = (
     "tests/test_controller_rolled_loops.py",
     "tests/test_frames.py",
 )
-#: The files in parts of about equal time, and what each part finds at
-#: least: programs with a tree of their own in a whole tree, and node kinds.
-#: Together the parts are every file once.
-_PARTS = (_OTHER_FILES[:1], _OTHER_FILES[1:])
-_PART_IDS = ["structured", "rolled_loops_and_frames"]
-_PART_FINDS = {
-    _PARTS[0]: (10**9, set()),
-    _PARTS[1]: (10**9, set()),
+#: The tests of those files in parts, each a case of its own, so that CI's
+#: shards run them side by side: the structured export of the flux CZ example,
+#: which takes most of the time, the rest of its file, and the other two
+#: files. Each part is pytest's arguments and what it finds at least:
+#: programs with a tree of their own in a whole tree, and node kinds.
+#: Together the parts are every test of the files once.
+_FLUX_CZ = (
+    "tests/test_controller_structured.py::"
+    "test_unrolling_each_program_an_example_lowers_gives_its_flat_export"
+    "[transmon/transmon_surface17_flux_cz.py]"
+)
+_PARTS = {
+    "structured_flux_cz": ((_FLUX_CZ,), 10**9, set()),
+    "structured_rest": ((_OTHER_FILES[0], f"--deselect={_FLUX_CZ}"), 10**9, set()),
+    "rolled_loops_and_frames": (_OTHER_FILES[1:], 10**9, set()),
 }
-assert sorted(f for part in _PARTS for f in part) == sorted(_OTHER_FILES)
 
 
 class Recorder:
@@ -956,12 +962,13 @@ class Recorder:
 
 
 @pytest.mark.level2
-@pytest.mark.parametrize("files", _PARTS, ids=_PART_IDS)
-def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path, files):
+@pytest.mark.parametrize("part", _PARTS)
+def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path, part):
     """Every kernel the tests of the structured export, of the rolled loops
     and of the tone rules schedule, at level 2: its tree is ``site_tree()``
     on what that has and, read flat, ``event_tree(-1)``. The files run in
-    parts, each a case of its own, so that CI's shards run them side by side."""
+    parts (_PARTS)."""
+    files, least, kinds = _PARTS[part]
     out = tmp_path / "found.json"
     code = (
         "import sys, pytest; from tests import test_program_tree as t; "
@@ -985,9 +992,9 @@ def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path, 
     assert found["differing"] == 0, found["differ"]
     # A wheel's copy of the tests lacks the files some of those tests read,
     # and they skip there.
-    least, kinds = _PART_FINDS[files]
-    assert found["programs"] >= (least if whole_tree() else least * 2 // 3), found
-    assert kinds <= set(found["kinds"]), found
+    shown = json.dumps(found, sort_keys=True)
+    assert found["programs"] >= (least if whole_tree() else least * 2 // 3), shown
+    assert kinds <= set(found["kinds"]), shown
 
 
 # ── Calls ───────────────────────────────────────────────────────────────────
