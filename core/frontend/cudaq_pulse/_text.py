@@ -992,7 +992,13 @@ def _draw_program(program: Any, s: Style, tail: Sequence[str] = ()) -> list[str]
 def _short_detail(detail: Any) -> str:
     program = getattr(detail, "_program", None)
     of = f" of {kernel_name(program)}" if program is not None else ""
-    pulses = sum(1 for e in detail.events if type(e).__name__ == "Pulse")
+    events = detail.events
+    if len(events) <= _EVENTS:
+        pulses = sum(1 for e in events if type(e).__name__ == "Pulse")
+    elif program is not None:
+        pulses = sum(_Walk(program).pulses)  # counted from the rolled program
+    else:
+        pulses = sum(1 for e in events[:_EVENTS] if type(e).__name__ == "Pulse")
     return (
         f"<Detail{of}: {count(len(detail.lines), 'line')}, {count(pulses, 'pulse')}, "
         f"{count(len(detail.events), 'event')}, "
@@ -1001,12 +1007,18 @@ def _short_detail(detail: Any) -> str:
 
 
 def _event_kinds(events: Sequence[Any]) -> str:
+    """The kinds of *events* counted; of the first ``_EVENTS`` of a longer list."""
     kinds: dict[str, int] = {}
+    if len(events) > _EVENTS:
+        events = events[:_EVENTS]
+        prefix = f"of the first {_EVENTS:,}: "
+    else:
+        prefix = ""
     for e in events:
         kind = type(e).__name__
         word = {"Pulse": "pulse", "Wait": "wait", "ToneChange": "tone change"}.get(kind, kind)
         kinds[word] = kinds.get(word, 0) + 1
-    return ", ".join(count(n, w) for w, n in kinds.items())
+    return prefix + ", ".join(count(n, w) for w, n in kinds.items())
 
 
 @_draws("Detail")
@@ -1923,12 +1935,12 @@ def _draw_result(r: Any, s: Style) -> list[str]:
         basis = [f"|{k}>" for k in range(dim)] if len(r.qudits) == 1 else None
         out.extend(_matrix(rho, s, "density matrix |rho|", basis, basis))
         trace = float(np.real(np.trace(rho)))
-        purity = float(np.real(np.trace(rho @ rho))) / (trace * trace) if trace else float("nan")
+        # tr(rho^2) as the sum of |rho_ij|^2: rho is Hermitian.
+        purity = float(np.vdot(rho, rho).real) / (trace * trace) if trace else float("nan")
         out.append(f"  trace {trace:.4f}{g['sep']}purity {purity:.4f}")
     # Readouts.
     records = r.records
-    shown = list(enumerate(r.measurements))[:4]
-    for k, m in shown:
+    for k, m in enumerate(r.measurements[:4]):
         who = names.get(m.qudit, f"qudit {m.qudit}")
         when = f"{num(m.start_ns)}{g['dash']}{ns(m.end_ns)}"
         head = f"readout {m.readout}{g['sep']}{who}{g['sep']}{when}"
@@ -2041,6 +2053,8 @@ def _draw_map(m: Any, s: Style) -> list[str]:
 
 # ══ EmulationResult ═════════════════════════════════════════════════════════
 
+_CALLS = 100_000
+
 
 @_draws("EmulationResult")
 def _draw_emulation(run: Any, s: Style) -> list[str]:
@@ -2048,9 +2062,10 @@ def _draw_emulation(run: Any, s: Style) -> list[str]:
 
     g = s.g
     sent = set(getattr(run, "_sent", ()) or ())
-    traces = [
-        c for i, shot in enumerate(run.calls) for k, c in enumerate(shot) if (i, k) not in sent
-    ]
+    # The calls of at most _CALLS shots are read: a run's calls scale with
+    # its shots.
+    shots = run.calls[:_CALLS] if len(run.calls) > _CALLS else run.calls
+    traces = [c for i, shot in enumerate(shots) for k, c in enumerate(shot) if (i, k) not in sent]
     calls = sum(len(shot) for shot in run.calls)
     late = sum(not c.in_time for c in traces)
     head = [
@@ -2063,6 +2078,8 @@ def _draw_emulation(run: Any, s: Style) -> list[str]:
         head.append(f"{num(calls / run.wall_s)} calls/s")
     head.append(f"{num(run.wall_s)} s wall")
     out = _wrap(head, s)
+    if shots is not run.calls:
+        out.append(f"late calls and latencies of the first {_CALLS:,} shots")
     if not traces:
         out.append("no answered calls")
         return out

@@ -1208,6 +1208,6 @@ class CompiledKernel[**P](_Printable):
         on = f" for {system.name}" if system is not None else ""
         compiled = d.misses
         return (
-            f"<CompiledKernel {self.kernel.__qualname__}{self.kernel.__signature__}{on}: "
+            f"<CompiledKernel {self.kernel.__qualname__}{on}: "
             f"{d.options.schedule}, {compiled} compiled>"
         )

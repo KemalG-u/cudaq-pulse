@@ -260,3 +260,44 @@ def test_import_and_compile_do_not_load_the_rendering_module(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert ast.literal_eval(result.stdout.strip().splitlines()[-1]) == [False, True]
+
+
+@pulse.classical(min_latency_ns=3000, nominal_latency_ns=3500, max_latency_ns=4500, link="gpu")
+def _decode(syndrome: pulse.Bits) -> bool:
+    return bool(syndrome[0])
+
+
+@pulse.kernel
+def _decoded_feed_forward(qudit):
+    drive_line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    m = readout(readout_line, square(400 * pulse.ns, 0.05))
+    in_time, correction = _decode.submit([m]).result(timeout=4 * pulse.us)
+    sync(drive_line, readout_line)
+    if in_time:
+        if correction:
+            drive(drive_line, square(20 * pulse.ns, 0.157))
+
+
+def test_an_emulation_prints_its_answer_latencies_against_the_budget():
+    from cudaq_pulse.classical import emulation
+
+    control = pulse.ControlSystem(
+        links={"gpu": pulse.Link(fixed_ns=100, bytes_per_ns=10, feedback_ns=50)}
+    )
+    qs = pulse.quantum_system("transmon_surface17", control_system=control)
+    program = pulse.compile(_decoded_feed_forward, quantum_system=qs).lower(qs.qudits[0])
+    run = emulation.emulate(
+        program,
+        shots_count=200,
+        transport=emulation.Transport(fixed_ns=1500, jitter_ns=300),
+        service_time="none",
+        seed=1,
+    )
+    text = format(run, "unicode,100")
+    lines = text.splitlines()
+    assert lines[0].startswith("EmulationResult · 200 shots · 200 calls")
+    assert lines[1].startswith("answer latency, budget")
+    assert sum("budget" in line for line in lines) == 2  # the head and its bin
+    assert lines[-1].lstrip().startswith("median")
+    assert "\n" not in repr(run) and " at 0x" not in repr(run)
