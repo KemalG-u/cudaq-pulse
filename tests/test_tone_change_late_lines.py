@@ -248,7 +248,8 @@ def test_the_checks_pass_a_hand_made_kernel_with_a_busy_line(policy):
         assert _misplaced(scheduled) == ([], []), (threshold, _misplaced(scheduled))
 
 
-_LATE_LINES_SEEDS = [*range(7), 13]
+# Seed 5 is left to the sweep: its "long" program takes three minutes.
+_LATE_LINES_SEEDS = [0, 1, 2, 3, 4, 6, 13]
 
 
 @pytest.mark.level2
