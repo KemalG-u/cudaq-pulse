@@ -614,7 +614,6 @@ class _MachineModel:
 
 _DEFAULT_MACHINE = _MachineModel()
 _UNLISTED_LINK: list[classical.Link] = []
-_set_field = object.__setattr__
 
 
 # ``Link()``, the link of a program's link its machine does not list
@@ -648,9 +647,10 @@ class ScheduledEvent(_Printable):
     start_cycles: int | None
     duration_cycles: int | None
 
-    # The dataclass's own __init__, but with object.__setattr__ held in a
-    # global: a schedule makes an event per op, and the generated one looks
-    # __setattr__ up on object for each field.
+    # The dataclass's own __init__, written into the instance dict: a
+    # schedule makes an event per op, and a store into the dict costs less
+    # than a call of object.__setattr__ per field (the frozen check is only
+    # for assignment from outside).
     def __init__(
         self,
         kind: str,
@@ -659,11 +659,12 @@ class ScheduledEvent(_Printable):
         start_cycles: int | None,
         duration_cycles: int | None,
     ) -> None:
-        _set_field(self, "kind", kind)
-        _set_field(self, "line", line)
-        _set_field(self, "qudit", qudit)
-        _set_field(self, "start_cycles", start_cycles)
-        _set_field(self, "duration_cycles", duration_cycles)
+        fields = self.__dict__
+        fields["kind"] = kind
+        fields["line"] = line
+        fields["qudit"] = qudit
+        fields["start_cycles"] = start_cycles
+        fields["duration_cycles"] = duration_cycles
 
     @property
     def start(self) -> int:
