@@ -240,12 +240,18 @@ change that touches what a level 1 or 2 test checks, without touching the
 test's file, runs that test before it is pushed:
 `pytest <its file> --level 2`.
 
-The push to `main` and a manual run take levels 0 to 2 in one worker
+The push to `main` and a manual run build each leg once and split its
+levels 0 to 2 into 8 jobs (`SHARDS` in `ci.yml`), each in one worker
 process per CPU, an idle worker taking tests from a busy one (pytest-xdist,
-`-n auto --dist worksteal`); a pull request runs in one process. The same
-locally: `pytest tests --level 2 -n auto --dist worksteal -m "not gpu"`. A
-test that starts pytest in a child process drops `PYTEST_ADDOPTS` from the
-child's environment, so the child runs with the options the test writes.
+`-n auto --dist worksteal`); a pull request runs in one job and one process.
+`--shard I/N` keeps part I of N of the selected tests, balanced by the times
+in `tests/durations.json` (`tests/_shard.py`); the same locally:
+`pytest tests --level 2 -n auto --dist worksteal -m "not gpu" --shard 1/8`.
+Each CI job uploads its tests' times (`--durations-log`), and
+`python tools/ci/test-durations.py <logs>` writes `tests/durations.json`
+from them. A test that starts pytest in a child process drops
+`PYTEST_ADDOPTS` from the child's environment, so the child runs with the
+options the test writes.
 
 A sweep over random seeds runs a fixed list of about 20 seeds as its own
 cases and every seed in one level 3 case beside it, `<test>_at_every_seed`
@@ -984,7 +990,7 @@ for the native and python classes, which is every change that can move it.
 `tests/test_ci_changes.py` holds the classes, the condition on each job, the
 tests that `test-docs` runs and the summary.
 
-One gap: the editor-types steps of `test (linux-x86_64, py3.12)` type-check
+One gap: the editor-types steps of `test (linux-x86_64, py3.12, checks)` type-check
 the Python code blocks of the pages and do not run for a change to the pages
 alone; they run on `main` after the merge.
 

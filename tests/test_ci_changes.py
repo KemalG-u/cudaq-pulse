@@ -202,7 +202,9 @@ def _jobs(workflow):
 
 # The class a job waits for; lint and the summary wait for none.
 _CI = {
+    "build": "python == 'true'",
     "test": "python == 'true'",
+    "build-free-threaded": "python == 'true'",
     "perf-gate": "python == 'true'",
     "perf-gate-base": "python == 'true'",
     "test-free-threaded": "python == 'true'",
@@ -236,7 +238,7 @@ def test_the_editor_types_check_runs_in_one_test_leg_from_a_fresh_environment():
     steps = test.split("\n      - ")[1:]
     editor = [step for step in steps if step.startswith("name: Editor types, ")]
     assert len(editor) == 3 and editor == steps[-3:]
-    leg = "if: matrix.platform == 'linux-x86_64' && matrix.python == '3.12'\n"
+    leg = "if: matrix.platform == 'linux-x86_64' && matrix.python == '3.12' && matrix.shard == 0\n"
     assert all(leg in step and "continue-on-error" not in step for step in editor)
     install, environment, check = editor
     assert "cmake --install build/dev --component CudaqPulse --prefix installed" in install
@@ -247,7 +249,9 @@ def test_the_editor_types_check_runs_in_one_test_leg_from_a_fresh_environment():
     assert '--python "$RUNNER_TEMP/user/bin/python"' in check
     assert '--pyright "$RUNNER_TEMP/user/bin/pyright"' in check
     # The leg is in the matrix, and pyright is the version the tests use.
-    assert '- { platform: linux-x86_64, runner: ubuntu-24.04, python: "3.12" }' in test
+    assert "platform: [linux-x86_64, linux-aarch64, macos-aarch64]\n" in test
+    assert 'python: ["3.12", ' in test
+    assert "- { platform: linux-x86_64, runner: ubuntu-24.04 }" in test
     version = re.search(r'"pyright==([\d.]+)"', (_ROOT / "pyproject.toml").read_text()).group(1)
     assert f"pyright=={version} " in environment
 
@@ -314,10 +318,12 @@ def _answers(widest):
 _ALL = (
     "changes",
     "lint",
+    "build",
     "test",
     "test-docs",
     "perf-gate",
     "perf-gate-base",
+    "build-free-threaded",
     "test-free-threaded",
     "old-compilers",
 )
@@ -328,7 +334,16 @@ def _results(ran, **other):
     return {**{job: "success" if job in ran else "skipped" for job in _ALL}, **other}
 
 
-_PYTHON_JOBS = ("changes", "lint", "test", "perf-gate", "perf-gate-base", "test-free-threaded")
+_PYTHON_JOBS = (
+    "changes",
+    "lint",
+    "build",
+    "test",
+    "perf-gate",
+    "perf-gate-base",
+    "build-free-threaded",
+    "test-free-threaded",
+)
 _NATIVE_JOBS = (*_PYTHON_JOBS, "old-compilers")
 _DOCS_JOBS = ("changes", "lint", "test-docs")
 

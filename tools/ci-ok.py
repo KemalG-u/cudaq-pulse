@@ -71,8 +71,10 @@ def plan(
     return {
         "changes": not gpu_only,
         "lint": whole,
+        "build": whole and python,
         "test": whole and python,
         "perf-gate": not gpu_only and python,
+        "build-free-threaded": whole and python,
         "perf-gate-base": whole and python,
         "test-free-threaded": whole and python,
         "old-compilers": whole and native,
