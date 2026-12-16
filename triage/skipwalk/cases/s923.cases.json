@@ -1,0 +1,1 @@
+[["alap_rcp", {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}], ["alap_rcp", {"max_drives": 3, "max_readouts": 1, "switch_penalty": 2}], ["alap_rcp", {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}], ["alap", {}], ["rcp", {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}]]

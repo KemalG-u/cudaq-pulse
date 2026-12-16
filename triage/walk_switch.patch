@@ -1,0 +1,128 @@
+diff --git a/core/mlir/transforms/ScheduleAlap.cpp b/core/mlir/transforms/ScheduleAlap.cpp
+index 58b420bf3..4a01c8977 100644
+--- a/core/mlir/transforms/ScheduleAlap.cpp
++++ b/core/mlir/transforms/ScheduleAlap.cpp
+@@ -171,6 +171,12 @@ mlir::LogicalResult checkStatedPeriod(mlir::scf::ForOp loop);
+ } // namespace pulse
+ 
+ namespace {
++/// Triage only (not for main): CUDAQ_PULSE_TEST_NO_SKIP walks every loop
++/// iteration instead of skipping or regrouping.
++static bool triageNoSkip() {
++  static const bool on = std::getenv("CUDAQ_PULSE_TEST_NO_SKIP") != nullptr;
++  return on;
++}
+ 
+ constexpr int64_t kNever = std::numeric_limits<int64_t>::max() / 4;
+ 
+@@ -4937,7 +4943,7 @@ private:
+           (!Gridded || first % grid.lcm() == 0 ||
+            (lanes && regroupsOwned(loop, first, left, n, sign, *lanes, recent,
+                                    kinds)))) {
+-        regroup = Regroup{loop, n, Gridded && first % grid.lcm() != 0};
++        if (!triageNoSkip()) regroup = Regroup{loop, n, Gridded && first % grid.lcm() != 0};
+         return;
+       }
+       // Or each group by a shift of its own.
+@@ -4953,7 +4959,7 @@ private:
+           groupShifts(*groups, recent.before(n), state, kinds, sign < 0);
+       if (earlier && later && *earlier == *later &&
+           groupsMove(loop, *groups, *earlier, sign, /*ownGrids=*/false)) {
+-        regroup = Regroup{loop, n};
++        if (!triageNoSkip()) regroup = Regroup{loop, n};
+         return;
+       }
+     }
+@@ -5128,7 +5134,7 @@ private:
+       if (left < 2 * n)
+         return;
+       if (lanesMoved(history[history.size() - n], n * shift)) {
+-        regroup = Regroup{loop, n};
++        if (!triageNoSkip()) regroup = Regroup{loop, n};
+         return;
+       }
+     }
+@@ -6695,6 +6701,7 @@ private:
+       lastGroups = std::move(nowGroups);
+       llvm::SmallVector<int64_t> previous = std::move(carried);
+       carried = std::move(next);
++      if (triageNoSkip()) mixed = false;
+       if (mixed) [[unlikely]] {
+         auto distances = groupDistances(*lastGroups, count - 1 - k);
+         if (distances && extrapolateGroups(carried, previous, kinds, *groups,
+@@ -6731,6 +6738,7 @@ private:
+           break;
+         }
+       }
++      if (triageNoSkip()) steady = false;
+       if (steady && k + 1 < count) {
+         int64_t remaining = count - 1 - k;
+         int64_t distance = remaining * shift;
+@@ -6795,7 +6803,7 @@ private:
+       }
+       // Iterations that play as this one moved, short of lanes the loop
+       // has not reached (see LaneCycle).
+-      if (cycle && cycle->skip() > 0) [[unlikely]] {
++      if (!triageNoSkip() && cycle && cycle->skip() > 0) [[unlikely]] {
+         int64_t copies = cycle->skip();
+         if (skipCarried(*cycle, carried, previous, kinds, shift, false)) {
+           cycle->skipIterations();
+@@ -7058,6 +7066,7 @@ private:
+       lastGroups = std::move(nowGroups);
+       llvm::SmallVector<int64_t> previous = std::move(carried);
+       carried = std::move(next);
++      if (triageNoSkip()) mixed = false;
+       if (mixed) [[unlikely]] {
+         if constexpr (Stated)
+           for (const std::optional<int64_t> &group : *lastGroups)
+@@ -7098,6 +7107,7 @@ private:
+           break;
+         }
+       }
++      if (triageNoSkip()) steady = false;
+       if (steady && k + 1 < count) {
+         if constexpr (Stated)
+           noteRoundShift(*stated, shift);
+@@ -7161,7 +7171,7 @@ private:
+       }
+       // Iterations that play as this one moved, short of lanes the loop
+       // has not reached (see LaneCycle).
+-      if (cycle && cycle->skip() > 0) [[unlikely]] {
++      if (!triageNoSkip() && cycle && cycle->skip() > 0) [[unlikely]] {
+         int64_t copies = cycle->skip();
+         if (skipCarried(*cycle, carried, previous, kinds, shift, false)) {
+           cycle->skipIterations();
+@@ -8103,6 +8113,7 @@ private:
+         for (const std::optional<int64_t> &group : *lastGroups)
+           if (group)
+             noteRoundShift(*stated, -*group);
++      if (triageNoSkip()) mixed = false;
+       if (mixed) [[unlikely]] {
+         // A measurement from before the loop is bounded by every
+         // iteration's branches, the first iteration's the earliest: skip to
+@@ -8155,7 +8166,7 @@ private:
+       }
+       // Ops kept at their forward starts repeat only where the forward
+       // pass's did: peel the first iterations that do not.
+-      if (steady && k > 0 && !pinned.empty()) {
++      if (!triageNoSkip() && steady && k > 0 && !pinned.empty()) {
+         int64_t head =
+             pinnedHead(loop, k, [&](mlir::Operation *) { return shift; });
+         if (head > 0 && mayPeelHead && !stated) {
+@@ -8166,6 +8177,7 @@ private:
+       }
+       // A value from before the loop is bounded by every iteration, the
+       // first the earliest: skip to it and simulate it.
++      if (triageNoSkip()) steady = false;
+       if (steady && k > (readsOutside ? 1 : 0)) {
+         if (stated) [[unlikely]]
+           noteRoundShift(*stated, -shift);
+@@ -8226,7 +8238,7 @@ private:
+       }
+       // Iterations that play as this one moved, short of lanes the loop
+       // has not reached (see LaneCycle).
+-      if (cycle && cycle->skip() > 0) [[unlikely]] {
++      if (!triageNoSkip() && cycle && cycle->skip() > 0) [[unlikely]] {
+         int64_t copies = cycle->skip();
+         if (skipCarried(*cycle, carried, previous, kinds, shift, true)) {
+           cycle->skipIterations();

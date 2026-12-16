@@ -1,0 +1,32 @@
+# Temporary (triage of REVISIT.md bugs on main): builds main once, with a
+# test-only switch (triage/walk_switch.patch, off unless
+# CUDAQ_PULSE_TEST_NO_SKIP is set), and runs every repro under triage/.
+name: triage-revisit
+
+on:
+  push:
+    branches: [triage-revisit-2026-12-16]
+
+permissions:
+  contents: read
+
+jobs:
+  repros:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: ./.github/actions/mlir-toolchain
+      - name: Test-only walk switch
+        run: git apply triage/walk_switch.patch && git diff --stat
+      - run: uv run --no-sync cmake --preset dev
+      - run: uv run --no-sync cmake --build build/dev
+      - name: Repros
+        run: triage/run_all.sh "$GITHUB_WORKSPACE/.venv/bin/python"
