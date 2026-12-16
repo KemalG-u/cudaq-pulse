@@ -5116,10 +5116,15 @@ struct ControllerEventWalk : ControllerExpressions {
   /// `period` cycles: the cycle it holds at lies between the one the
   /// summary moved it to and the one it held at before, moved by the
   /// period. A later change before that takes effect at an unknown cycle
-  /// (`low`).
+  /// (`low`). Where no change of the tone was held back in the last
+  /// iteration walked (`heldLast` holds the tones of those that were),
+  /// none is in the iterations after it either: each starts a period later
+  /// than the one before, which did not hold it. The tone holds at the
+  /// later bound, exactly.
   LLVM_ATTRIBUTE_NOINLINE void
   heldBackCycles(llvm::ArrayRef<std::pair<mlir::Operation *, int64_t>> loose,
-                 int64_t later, int64_t period) {
+                 int64_t later, int64_t period,
+                 const llvm::SmallPtrSetImpl<mlir::Operation *> &heldLast) {
     for (const auto &[root, walked] : loose) {
       auto found = frames.find(root);
       if (found == frames.end())
@@ -5131,12 +5136,14 @@ struct ControllerEventWalk : ControllerExpressions {
       if (__builtin_add_overflow(walked, span, &latest))
         throw std::overflow_error("a rolled loop runs past 2**63 cycles or "
                                   "branches");
-      if (latest <= found->second.cycles)
+      bool exact = !heldLast.contains(root);
+      if (latest <= found->second.cycles && !exact)
         continue;
       // The phase is the tone's at its cycle: moving the cycle moves the
       // phase of a detuned tone with it.
       Frame tone = found->second;
-      tone.low = std::min(tone.lowest(), tone.cycles);
+      if (!exact)
+        tone.low = std::min(tone.lowest(), tone.cycles);
       tone.phase = phaseAt(tone, latest);
       tone.cycles = latest;
       setFrame(root, tone);
@@ -5310,8 +5317,14 @@ struct ControllerEventWalk : ControllerExpressions {
       if (heldBack.size() > passMark) [[unlikely]]
         loose = heldBackLoose(passMark, depth, base, end - base - 3);
       advanceTones(framesOne, end - base - 3);
-      if (!loose.empty()) [[unlikely]]
-        heldBackCycles(loose, end - base - 3, std::max<int64_t>(*period, 0));
+      if (!loose.empty()) [[unlikely]] {
+        llvm::SmallPtrSet<mlir::Operation *, 4> heldLast;
+        for (size_t i = passMark; i < heldBack.size(); ++i)
+          if (heldBack[i].iteration[depth] == base + 2)
+            heldLast.insert(heldBack[i].root);
+        heldBackCycles(loose, end - base - 3, std::max<int64_t>(*period, 0),
+                       heldLast);
+      }
     }
     // The changes held back in the last iteration walked stand for those
     // of the copies too: a loop around this one holds them back until the
