@@ -485,7 +485,7 @@ def test_each_test_job_runs_level_0_and_the_changed_files_on_a_pull_request(job)
     assert options == (
         "--durations=30 --level ${{ github.event_name == 'pull_request' && "
         "format('0 --changed-paths={0}/changed-paths.txt', runner.temp) "
-        "|| '2 -n auto --dist loadfile' }}"
+        "|| '2 -n auto --dist worksteal -v' }}"
     )
     assert text.count("PYTEST_ADDOPTS") == 1
     # The list is written before the tests, for a pull request, and the job

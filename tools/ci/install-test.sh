@@ -116,11 +116,11 @@ drop_venv() {
 
 run_pytest() {
   local markers="$1" dir parallel=()
-  # The CPU suite runs in one worker process per CPU, each test file whole
-  # in one worker (pytest-xdist); in one process it outlasts the job. The
-  # GPU tests share one device and stay in one process.
+  # The CPU suite runs in one worker process per CPU, an idle worker taking
+  # tests from a busy one (pytest-xdist); in one process it outlasts the
+  # job. The GPU tests share one device and stay in one process.
   if [[ "$markers" == "not gpu" ]]; then
-    parallel=(-n auto --dist loadfile)
+    parallel=(-n auto --dist worksteal)
   fi
   dir="${work}/tests-$(basename "$venv")"
   mkdir -p "$dir"

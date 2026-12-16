@@ -241,9 +241,9 @@ test's file, runs that test before it is pushed:
 `pytest <its file> --level 2`.
 
 The push to `main` and a manual run take levels 0 to 2 in one worker
-process per CPU, each test file whole in one worker (pytest-xdist,
-`-n auto --dist loadfile`); a pull request runs in one process. The same
-locally: `pytest tests --level 2 -n auto --dist loadfile -m "not gpu"`. A
+process per CPU, an idle worker taking tests from a busy one (pytest-xdist,
+`-n auto --dist worksteal`); a pull request runs in one process. The same
+locally: `pytest tests --level 2 -n auto --dist worksteal -m "not gpu"`. A
 test that starts pytest in a child process drops `PYTEST_ADDOPTS` from the
 child's environment, so the child runs with the options the test writes.
 
