@@ -5133,8 +5133,11 @@ struct ControllerEventWalk : ControllerExpressions {
                                   "branches");
       if (latest <= found->second.cycles)
         continue;
+      // The phase is the tone's at its cycle: moving the cycle moves the
+      // phase of a detuned tone with it.
       Frame tone = found->second;
       tone.low = std::min(tone.lowest(), tone.cycles);
+      tone.phase = phaseAt(tone, latest);
       tone.cycles = latest;
       setFrame(root, tone);
     }

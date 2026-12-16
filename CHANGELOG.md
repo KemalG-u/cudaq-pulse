@@ -3562,8 +3562,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   null. A kept loop that sets a tone's phase and then retunes
   it lists its first two rounds before the loop, since round 1 reads the
   frequency round 0 started at. On a controller without
-  `runtime_frame_update`, the `version=2` export now refuses a drive whose
-  tone it does not know, as `version=1` does.
+  `runtime_frame_update`, the `version=2` export now refuses a drive or
+  readout whose tone it does not know, as `version=1` does.
 - **`pulse.load(..., values=...)` of a function that holds a coupling line,
   on a controller with limits.** Where the controller stated `supports` or
   `max_amplitude` and a value the function is given turns a tone (or sets
