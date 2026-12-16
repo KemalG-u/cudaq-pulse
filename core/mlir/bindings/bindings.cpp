@@ -5116,34 +5116,41 @@ struct ControllerEventWalk : ControllerExpressions {
   /// `period` cycles: the cycle it holds at lies between the one the
   /// summary moved it to and the one it held at before, moved by the
   /// period. A later change before that takes effect at an unknown cycle
-  /// (`low`). Where no change of the tone was held back in the last
-  /// iteration walked (`heldLast` holds the tones of those that were),
-  /// none is in the iterations after it either: each starts a period later
-  /// than the one before, which did not hold it. The tone holds at the
-  /// later bound, exactly.
+  /// (`low`). The bound is the later of the last two iterations walked
+  /// (`framesOne` holds the tones after the first of them), each moved on
+  /// to the end: the export bounds the reach from the last iteration it
+  /// walks, which may be the first of them, so the check is never less
+  /// sure of a tone than the export.
   LLVM_ATTRIBUTE_NOINLINE void
   heldBackCycles(llvm::ArrayRef<std::pair<mlir::Operation *, int64_t>> loose,
                  int64_t later, int64_t period,
-                 const llvm::SmallPtrSetImpl<mlir::Operation *> &heldLast) {
+                 const llvm::DenseMap<mlir::Operation *, Frame> &framesOne) {
+    auto overflowed = [] {
+      return std::overflow_error("a rolled loop runs past 2**63 cycles or "
+                                 "branches");
+    };
     for (const auto &[root, walked] : loose) {
       auto found = frames.find(root);
       if (found == frames.end())
         continue;
       int64_t span = 0, latest = 0;
       if (__builtin_mul_overflow(later, period, &span))
-        throw std::overflow_error("a rolled loop runs past 2**63 cycles or "
-                                  "branches");
+        throw overflowed();
       if (__builtin_add_overflow(walked, span, &latest))
-        throw std::overflow_error("a rolled loop runs past 2**63 cycles or "
-                                  "branches");
-      bool exact = !heldLast.contains(root);
-      if (latest <= found->second.cycles && !exact)
+        throw overflowed();
+      if (auto one = framesOne.find(root); one != framesOne.end()) {
+        int64_t fromOne = 0;
+        if (__builtin_add_overflow(one->second.cycles, span, &fromOne) ||
+            __builtin_add_overflow(fromOne, period, &fromOne))
+          throw overflowed();
+        latest = std::max(latest, fromOne);
+      }
+      if (latest <= found->second.cycles)
         continue;
       // The phase is the tone's at its cycle: moving the cycle moves the
       // phase of a detuned tone with it.
       Frame tone = found->second;
-      if (!exact)
-        tone.low = std::min(tone.lowest(), tone.cycles);
+      tone.low = std::min(tone.lowest(), tone.cycles);
       tone.phase = phaseAt(tone, latest);
       tone.cycles = latest;
       setFrame(root, tone);
@@ -5317,14 +5324,9 @@ struct ControllerEventWalk : ControllerExpressions {
       if (heldBack.size() > passMark) [[unlikely]]
         loose = heldBackLoose(passMark, depth, base, end - base - 3);
       advanceTones(framesOne, end - base - 3);
-      if (!loose.empty()) [[unlikely]] {
-        llvm::SmallPtrSet<mlir::Operation *, 4> heldLast;
-        for (size_t i = passMark; i < heldBack.size(); ++i)
-          if (heldBack[i].iteration[depth] == base + 2)
-            heldLast.insert(heldBack[i].root);
+      if (!loose.empty()) [[unlikely]]
         heldBackCycles(loose, end - base - 3, std::max<int64_t>(*period, 0),
-                       heldLast);
-      }
+                       framesOne);
     }
     // The changes held back in the last iteration walked stand for those
     // of the copies too: a loop around this one holds them back until the

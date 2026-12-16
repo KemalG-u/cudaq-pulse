@@ -1834,6 +1834,45 @@ def test_a_summarized_loop_leaves_a_detuned_tone_held_back_in_its_first_rounds_a
     )
 
 
+def _phase_shift_held_back_then_retuned(hold):
+    # da's drive of *hold* cycles holds back the first rounds' phase shifts;
+    # the retune after the loop is scheduled early, before the loop ends.
+    def k(a, b, f: float):
+        da = get_drive_line(a)
+        db = get_drive_line(b)
+        drive(da, square(hold, 0.1))
+        for _ in range(100):
+            shift_phase(da.tone, 0.1)
+            drive(db, square(16, 0.1))
+        shift_frequency(da.tone, f)
+        drive(da, square(16, 0.1))
+
+    return k
+
+
+@pytest.mark.parametrize("hold", [8, 17, 24, 40, 88])
+def test_lower_and_the_export_agree_after_rounds_that_stop_holding_a_phase_shift_back(hold):
+    # lower() accepts a controller without runtime_frame_update only where
+    # version=2 knows every tone, at the phase version=1 gives it.
+    kernel = _phase_shift_held_back_then_retuned(hold)
+    one = [
+        e
+        for e in _kept_program(kernel).export_to_controller()["events"]
+        if e["kind"] == "drive" and e["line"] == 0
+    ]
+    try:
+        lacking = _kept_program(kernel, supports=_NO_TONE_CHANGES)
+    except ControllerLimitError:
+        return
+    (*_, last) = [
+        e for e in _plays(lacking.export_to_controller(version=2)["events"], []) if e["line"] == 0
+    ]
+    assert last["start_cycles"] == one[-1]["start_cycles"]
+    assert math.remainder(last["tones"][0]["phase_rad"] - one[-1]["phase_rad"], 2 * math.pi) == (
+        pytest.approx(0, abs=1e-9)
+    )
+
+
 def test_a_kept_loop_that_sets_a_phase_then_retunes_starts_from_round_2():
     # Round 1's drive reads the phase set in round 0 at round 0's starting
     # frequency; from round 2 on every drive reads 0.5.
