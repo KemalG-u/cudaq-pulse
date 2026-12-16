@@ -16,12 +16,49 @@ on:
         description: fuzz seeds (count)
         type: string
         default: "2000"
+      only_test:
+        description: only run the given test file::name, with the tests of test_sha, on main_sha's tree
+        type: string
+        default: ""
+      test_sha:
+        description: commit whose tests/test_system.py is used with only_test
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
+  one-test:
+    if: inputs.only_test != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          MAIN_SHA: ${{ inputs.main_sha }}
+          TEST_SHA: ${{ inputs.test_sha }}
+        run: |
+          git checkout --force "$MAIN_SHA"
+          git checkout "$TEST_SHA" -- tests/test_system.py
+          git log -1 --format='%h %s'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: ./.github/actions/mlir-toolchain
+      - run: uv run --no-sync cmake --preset dev
+      - run: uv run --no-sync cmake --build build/dev
+      - env:
+          PYTHONPATH: ${{ github.workspace }}/build/dev/python
+          ONLY: ${{ inputs.only_test }}
+        run: uv run --no-sync python -m pytest -p no:cacheprovider --level 3 -q "$ONLY"
+
   probes:
+    if: inputs.only_test == ''
     name: probes (${{ matrix.side }})
     runs-on: ubuntu-24.04
     timeout-minutes: 340
@@ -95,6 +132,7 @@ jobs:
           retention-days: 14
 
   callgrind:
+    if: inputs.only_test == ''
     name: callgrind (${{ matrix.side }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -152,7 +190,7 @@ jobs:
 
   compare:
     needs: [probes, callgrind]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.only_test == '' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
