@@ -57,6 +57,58 @@ jobs:
           ONLY: ${{ inputs.only_test }}
         run: uv run --no-sync python -m pytest -p no:cacheprovider --level 3 -q "$ONLY"
 
+  fuzz:
+    if: inputs.only_test == ''
+    name: fuzz (${{ matrix.side }}, ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [branch, main]
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Main's tree with the probe scripts
+        if: matrix.side == 'main'
+        env:
+          MAIN_SHA: ${{ inputs.main_sha }}
+        run: |
+          cp -r _tc_read _tc_readG1b _tc_readG1c _probe "$RUNNER_TEMP/"
+          git checkout --force "$MAIN_SHA"
+          cp -r "$RUNNER_TEMP"/_tc_read "$RUNNER_TEMP"/_tc_readG1b "$RUNNER_TEMP"/_tc_readG1c "$RUNNER_TEMP"/_probe .
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: ./.github/actions/mlir-toolchain
+      - run: uv run --no-sync cmake --preset dev
+      - run: uv run --no-sync cmake --build build/dev
+      - name: Fuzz (fuzz1, both controllers, kept and written out)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/build/dev/python
+          SEEDS: ${{ inputs.seeds }}
+          SHARD: ${{ matrix.shard }}
+          OMP_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          mkdir -p out/fz
+          per=$((SEEDS / 4)); first=$((SHARD * per)); last=$((first + per - 1))
+          ( while sleep 120; do free -m | sed -n 2p; done ) &
+          seq $first 25 $last | xargs -P 2 -I{} sh -c \
+            "timeout 2400 uv run --no-sync python -m _tc_read.fuzz1 {} \$(( {} + 25 )) out/fz/c{}.jsonl 2>out/fz/c{}.err || echo 'chunk {} exit' \$? >> out/fz/exits.txt"
+          cat out/fz/c*.jsonl | wc -l
+          cat out/fz/exits.txt 2>/dev/null || true
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-${{ matrix.side }}-${{ matrix.shard }}
+          path: out
+          retention-days: 14
+
   probes:
     if: inputs.only_test == ''
     name: probes (${{ matrix.side }})
@@ -86,18 +138,6 @@ jobs:
       - uses: ./.github/actions/mlir-toolchain
       - run: uv run --no-sync cmake --preset dev
       - run: uv run --no-sync cmake --build build/dev
-      - name: Fuzz (fuzz1, both controllers, kept and written out)
-        env:
-          PYTHONPATH: ${{ github.workspace }}/build/dev/python
-          SEEDS: ${{ inputs.seeds }}
-          OMP_NUM_THREADS: "1"
-          OPENBLAS_NUM_THREADS: "1"
-        run: |
-          mkdir -p out/fz
-          seq 0 25 $((SEEDS-1)) | xargs -P "$(nproc)" -I{} sh -c \
-            "timeout 1500 uv run --no-sync python -m _tc_read.fuzz1 {} \$(( {} + 25 )) out/fz/c{}.jsonl 2>out/fz/c{}.err || echo 'chunk {} exit' \$? >> out/fz/exits.txt"
-          cat out/fz/c*.jsonl | wc -l
-          cat out/fz/exits.txt 2>/dev/null || true
       - name: Native first unknown tone vs a scan of the events
         if: matrix.side == 'branch'
         env:
@@ -164,21 +204,23 @@ jobs:
       - run: uv sync --locked --no-default-groups --group build
       - uses: ./.github/actions/mlir-toolchain
       - run: uv run --no-sync python tools/perf-gate.py --build build/dev
-      - name: Callgrind, per v2 export and per lower() (N=20 minus N=0)
+      - name: Callgrind, per v2 export and per lower() (N=45 minus N=5)
         env:
           PYTHONPATH: ${{ github.workspace }}/build/dev/python
         run: |
           mkdir -p out
           py="$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
+          export PYTHONHASHSEED=0
+          "$py" _probe/nest1.py nested3 1 v2 > /dev/null
           for prog in nested3 qec_rounds many_loops nested_retune walked_small; do
             for what in v2 lower; do
-              for n in 0 20; do
+              for n in 5 45; do
                 setarch -R valgrind --tool=callgrind --callgrind-out-file="out/cg_${prog}_${what}_${n}.out" \
                   "$py" _probe/nest1.py "$prog" "$n" "$what" > /dev/null 2> "out/cg_${prog}_${what}_${n}.log" || echo "FAILED $prog $what $n"
               done
-              a=$(grep -m1 '^totals:' "out/cg_${prog}_${what}_0.out" | awk '{print $2}')
-              b=$(grep -m1 '^totals:' "out/cg_${prog}_${what}_20.out" | awk '{print $2}')
-              echo "$prog $what per-call $(( (b - a) / 20 ))" | tee -a out/per_call.txt
+              a=$(grep -m1 '^totals:' "out/cg_${prog}_${what}_5.out" | awk '{print $2}')
+              b=$(grep -m1 '^totals:' "out/cg_${prog}_${what}_45.out" | awk '{print $2}')
+              echo "$prog $what per-call $(( (b - a) / 40 ))" | tee -a out/per_call.txt
             done
           done
       - if: ${{ !cancelled() }}
@@ -189,7 +231,7 @@ jobs:
           retention-days: 14
 
   compare:
-    needs: [probes, callgrind]
+    needs: [fuzz, probes, callgrind]
     if: ${{ !cancelled() && inputs.only_test == '' }}
     runs-on: ubuntu-24.04
     steps:
@@ -204,7 +246,8 @@ jobs:
           {
             echo '```'
             mkdir -p cmp/br cmp/mn
-            cp art/probes-branch/fz/c*.jsonl cmp/br/ ; cp art/probes-main/fz/c*.jsonl cmp/mn/
+            cp art/fuzz-branch-*/fz/c*.jsonl cmp/br/ ; cp art/fuzz-main-*/fz/c*.jsonl cmp/mn/
+            cat art/fuzz-*/fz/exits.txt 2>/dev/null || true
             python3 _tc_read/summarize.py br mn cmp
             python3 _probe/fzcmp.py cmp/mn cmp/br
             echo "== callgrind branch"; cat art/callgrind-branch/per_call.txt
