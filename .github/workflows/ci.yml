@@ -154,14 +154,15 @@ jobs:
         run: |
           mkdir -p out/big
           ulimit -d 12000000
-          timeout 3600 uv run --no-sync python -m _tc_readG1c.r2 > out/big/G1c_r2.txt 2>&1; echo "EXIT $?" >> out/big/G1c_r2.txt
-          timeout 3600 uv run --no-sync python -m _tc_readG1c.r1 > out/big/G1c_r1.txt 2>&1; echo "EXIT $?" >> out/big/G1c_r1.txt
-          timeout 3600 uv run --no-sync python -m _tc_readG1b.probe > out/big/G1b_probe.txt 2>&1; echo "EXIT $?" >> out/big/G1b_probe.txt
+          run() { name=$1; shift; timeout 1800 uv run --no-sync python "$@" > "out/big/$name.txt" 2>&1; echo "EXIT $?" >> "out/big/$name.txt"; }
+          for c in d2 d2_long d2_sf d2_rep d2_mix d2_mif d3 d4; do run "G1c_r2_$c" -m _tc_readG1c.r2 "$c" || true; done
+          run G1c_r1 -m _tc_readG1c.r1 || true
+          run G1b_probe -m _tc_readG1b.probe || true
           for k in 66 300; do
-            timeout 1200 uv run --no-sync python -m _tc_read.split flips 100000000 $k > out/big/split_flips_$k.txt 2>&1; echo "EXIT $?" >> out/big/split_flips_$k.txt
-            timeout 1200 uv run --no-sync python -m _tc_read.split nest 100000000 $k > out/big/split_nest_$k.txt 2>&1; echo "EXIT $?" >> out/big/split_nest_$k.txt
+            run "split_flips_$k" -m _tc_read.split flips 100000000 "$k" || true
+            run "split_nest_$k" -m _tc_read.split nest 100000000 "$k" || true
           done
-          timeout 1200 uv run --no-sync python -m _tc_read.bound > out/big/bound.txt 2>&1; echo "EXIT $?" >> out/big/bound.txt
+          run bound -m _tc_read.bound || true
           tail -n 3 out/big/*.txt
       - name: Timings, loops with no held-back change
         env:
