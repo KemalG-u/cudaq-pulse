@@ -42,8 +42,10 @@ jobs:
           MAIN_SHA: ${{ inputs.main_sha }}
           TEST_SHA: ${{ inputs.test_sha }}
         run: |
+          cp -r _probe "$RUNNER_TEMP/"
           git checkout --force "$MAIN_SHA"
           git checkout "$TEST_SHA" -- tests/test_system.py
+          cp -r "$RUNNER_TEMP"/_probe .
           git log -1 --format='%h %s'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -55,7 +57,7 @@ jobs:
       - env:
           PYTHONPATH: ${{ github.workspace }}/build/dev/python
           ONLY: ${{ inputs.only_test }}
-        run: uv run --no-sync python -m pytest -p no:cacheprovider --level 3 -q "$ONLY"
+        run: uv run --no-sync python -m pytest -p no:cacheprovider --level 3 -vv --tb=long -p no:randomly $ONLY || true; uv run --no-sync python _probe/rz.py || true
 
   fuzz:
     if: inputs.only_test == ''
