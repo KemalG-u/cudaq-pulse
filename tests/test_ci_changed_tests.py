@@ -481,12 +481,11 @@ def test_each_test_job_runs_level_0_and_the_changed_files_on_a_pull_request(job)
     options = re.search(r"PYTEST_ADDOPTS: >-\n((?:            .*\n)+)", text).group(1)
     options = " ".join(options.split())
     # Level 0 on a pull request with the list of paths, levels 0 to 2 otherwise,
-    # in worker processes (pytest-xdist), one part of SHARDS per job.
+    # in worker processes (pytest-xdist).
     assert options == (
-        "--durations=30 --durations-log=${{ runner.temp }}/durations.tsv --level "
-        "${{ github.event_name == 'pull_request' && "
+        "--durations=30 --level ${{ github.event_name == 'pull_request' && "
         "format('0 --changed-paths={0}/changed-paths.txt', runner.temp) "
-        "|| format('2 -n auto --dist worksteal --shard={0}/{1}', matrix.shard, env.SHARDS) }}"
+        "|| '2 -n auto --dist worksteal' }}"
     )
     assert text.count("PYTEST_ADDOPTS") == 1
     # The list is written before the tests, for a pull request, and the job

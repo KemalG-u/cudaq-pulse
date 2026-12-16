@@ -187,7 +187,8 @@ def test_ci_gives_each_shard_its_part_of_one_shard_count(job, first):
     assert pull_request == list(range(first, 2))
     # test-macos runs the test job's steps.
     steps = _ci_job("test") if "    steps: *test-steps\n" in text else text
-    assert "--shard={0}/{1}', matrix.shard, env.SHARDS)" in steps
+    assert "|| format('{0}/{1}', matrix.shard, env.SHARDS) }}" in steps
+    assert '--shard="$SHARD" --durations-log="$RUNNER_TEMP/durations.tsv"' in steps
 
 
 def _durations_tool():
