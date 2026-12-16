@@ -26,7 +26,7 @@ from collections.abc import Mapping
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, _hide
+from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, _hide, _Printable
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -54,7 +54,7 @@ def _read(path: str) -> Any:
 _SWEET_SPOT_FLUX = {"upper": 0.0, "lower": 0.5}
 
 
-class Calibration:
+class Calibration(_Printable):
     """One measurement run of a calibration file; see the module docstring.
 
     Qubits and pairs are named by their labels (``"D4"``, ``"X2-D4"`` with

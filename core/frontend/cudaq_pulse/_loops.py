@@ -18,7 +18,7 @@ import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, overload
 
-from ._errors import UnsupportedError, _hide
+from ._errors import UnsupportedError, _hide, _Printable
 from .controller import (
     _PLAYED,
     WaveformMemoryScope,
@@ -264,13 +264,19 @@ class _Block:
             self.size += size
 
 
-class Schedule(Sequence[Any]):
+class Schedule(Sequence[Any], _Printable):
     """``ScheduledKernel.schedule`` past ``LAZY_AFTER`` events: each event built when
     read from its op and the iteration of each loop around it, whose start
     is the op's first plus each iteration's shift. ``len()`` is exact;
     indexing, slicing and iterating give what a list of every event would."""
 
-    __slots__ = ("_event", "_root")
+    # _program: the ScheduledKernel it lists, whose timeline its print
+    # draws; set by ScheduledKernel.schedule, not pickled.
+    __slots__ = ("_event", "_root", "_program")
+    _program: Any
+
+    def __getstate__(self) -> tuple[None, dict[str, Any]]:
+        return (None, {"_event": self._event, "_root": self._root})
 
     def __init__(self, nodes: Sequence[Any], event: Callable[..., Any]) -> None:
         self._root = _Block(nodes)

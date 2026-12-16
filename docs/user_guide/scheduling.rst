@@ -351,7 +351,7 @@ gives 1:
        flip = next(e for e in program.schedule if e.kind == "drive" and e.line == 1)
        measurement = next(e for e in program.schedule if e.kind == "readout")
        result = pulse.simulate(program)
-       reads_1 = sum(b.probability for b in result.branches if b.levels == (1,))
+       reads_1 = sum(b.probability for b in result.branches if b.outcomes == (1,))
        idle = program.exposure[1].idle_cycles
 
        print(

@@ -116,7 +116,7 @@ Every atom has the same coherence and the same imaging errors:
 
    Rydberg lifetime T1: 150 us
    ground-Rydberg T2*: 4 us
-   FluorescenceReadout(error_1to0=0.02, error_0to1=0.01)
+   FluorescenceReadout · error 1to0 0.02 · error 0to1 0.01
 
 A simulation relaxes the Rydberg level with T1 and dephases the two levels
 with T2*. Under ``simulate(..., readout="model")`` an image reports an atom

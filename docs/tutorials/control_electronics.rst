@@ -657,7 +657,7 @@ their timing and order on each line with the schedule:
 .. code-block:: text
    :class: output abridged
 
-   PASS play
+   PASS drive
    PASS readout
    PASS wait
    PASS sync

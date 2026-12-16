@@ -1,0 +1,8 @@
+repeated_measurement on transmon_surface17
+152 s (304,000,000,000 cycles at 2 GHz) | 200,000,000 pulses | exact timing
+rolled loop x100,000,000 of 1.52 us (3,040 cycles)
+drawn: up to the end of its first round
+              0                           1.52 us
+D1 drive   L0 #.................................. 100,000,000 pulses, 2 s busy
+D1 readout L1 ============....................... 100,000,000 pulses, 50 s busy
+              # drive  = readout  . idle

@@ -45,7 +45,7 @@ from .._device import (
     Qudit,
     Register,
 )
-from .._errors import InvalidTypeError, PulseError, _short_traceback
+from .._errors import InvalidTypeError, PulseError, _Printable, _short_traceback
 from ..compiler import (
     _DEFAULT_MACHINE,
     CompileOptions,
@@ -621,7 +621,7 @@ def _no_device(name: str) -> NoQuantumSystemError:
     )
 
 
-class Kernel[**P]:
+class Kernel[**P](_Printable):
     """A pulse kernel. ``k(*args)`` compiles it for the arguments on first use,
     simulates one shot on the CPU and returns what the kernel returns.
 
@@ -1056,7 +1056,7 @@ def _warn_static(kernel: str, params: list[str], operation: str, where: str = ""
     )
 
 
-class CompiledKernel[**P]:
+class CompiledKernel[**P](_Printable):
     """A kernel compiled ahead of its call by ``cudaq_pulse.compile``.
 
     ``ck(*args)`` runs the kernel on the quantum system of the qudit handles passed
@@ -1203,4 +1203,11 @@ class CompiledKernel[**P]:
         return (rebuilt_compiled, (self.kernel, d.options, self.quantum_system, d.general))
 
     def __repr__(self) -> str:
-        return f"<compiled pulse kernel {self.kernel.__qualname__}{self.kernel.__signature__}>"
+        d = self._dispatch
+        system = self.quantum_system
+        on = f" for {system.name}" if system is not None else ""
+        compiled = d.misses
+        return (
+            f"<CompiledKernel {self.kernel.__qualname__}{self.kernel.__signature__}{on}: "
+            f"{d.options.schedule}, {compiled} compiled>"
+        )

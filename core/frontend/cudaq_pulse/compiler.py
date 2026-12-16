@@ -31,6 +31,8 @@ from ._errors import (
     PulseError,
     _closest,
     _hide,
+    _long_repr,
+    _Printable,
     _short_traceback,
 )
 from ._native import PackedValueError, PulseModuleBuilder
@@ -623,7 +625,7 @@ def _unlisted_link() -> classical.Link:
 
 
 @dataclass(frozen=True)
-class ScheduledEvent:
+class ScheduledEvent(_Printable):
     """One timed operation of a compiled kernel.
 
     ``line`` numbers the kernel's drive, readout and coupling lines in
@@ -711,7 +713,7 @@ class Segment:
 
 
 @dataclass()
-class CompileMetrics:
+class CompileMetrics(_Printable):
     """Per-stage timing of one compilation (milliseconds) and its size."""
 
     #: Milliseconds spent tracing the kernel's bytecode into the packed
@@ -956,7 +958,7 @@ def _bind_checked(parameters: tuple[str, ...], values: Any) -> list[Any]:
     return out
 
 
-class ScheduledKernel:
+class ScheduledKernel(_Printable):
     """One compiled module of a kernel: read-only text, schedule and metrics.
 
     ``kernel.lower(*args)`` and ``compiled.lower(*args)`` return the module
@@ -1451,10 +1453,14 @@ class ScheduledKernel:
         with self._lock:
             events = module.event_tree(_LISTED_EVENTS)
         if type(events) is list:
-            return [ScheduledEvent(*event) for event in events]
+            listed = _EventList(ScheduledEvent(*event) for event in events)
+            listed._program = self
+            return listed
         from ._loops import Schedule
 
-        return Schedule(events[0], ScheduledEvent)
+        lazy = Schedule(events[0], ScheduledEvent)
+        lazy._program = self
+        return lazy
 
     @property
     def lines(self) -> tuple[Line, ...]:
@@ -1785,10 +1791,26 @@ class ScheduledKernel:
         return program_reduce(self)
 
     def __repr__(self) -> str:
-        params = f", parameters={list(self.parameters)}" if self.parameters else ""
-        return (
-            f"<ScheduledKernel {self.metrics.op_count} ops on {self.quantum_system.name}{params}>"
-        )
+        # Its kernel, quantum system, length, lines and pulses, from its
+        # rolled loops: cudaq_pulse._text.
+        return _long_repr(self)
+
+
+class _EventList(list[ScheduledEvent], _Printable):
+    """``ScheduledKernel.schedule`` up to ``_LISTED_EVENTS`` events: a list,
+    whose print draws its program's timeline and counts the events rather
+    than listing them."""
+
+    __slots__ = ("_program",)
+
+    _program: ScheduledKernel | None
+
+    def __repr__(self) -> str:
+        return f"<{len(self)} scheduled events>"
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # The events; the program they came from is not pickled with them.
+        return (_EventList, (list(self),))
 
 
 class _View(ScheduledKernel):

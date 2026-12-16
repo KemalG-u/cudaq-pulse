@@ -17,7 +17,7 @@ __all__ = ["Capability"]
 class Capability(enum.StrEnum):
     """What a controller can do, for ``Controller.supports``.
 
-    ``play`` a drive; ``readout`` a qudit; ``wait``, of any length: one
+    ``DRIVE`` a line; ``readout`` a qudit; ``wait``, of any length: one
     fixed when the program compiles, one a call binds, and one computed
     while the QPU runs; ``sync`` lines; ``call`` a classical function and
     take its ``answer``; ``branch`` on an outcome or an answer;
@@ -31,7 +31,8 @@ class Capability(enum.StrEnum):
     pulse count goes up.
     """
 
-    PLAY = "play"
+    # The /2 export spells a drive "play"; that value is frozen.
+    DRIVE = "play"
     READOUT = "readout"
     WAIT = "wait"
     SYNC = "sync"
@@ -41,3 +42,10 @@ class Capability(enum.StrEnum):
     RUNTIME_FRAME_UPDATE = "runtime_frame_update"
     FORWARD_OUTCOME = "forward_outcome"
     LOOP = "loop"
+
+    def __str__(self) -> str:
+        # The API word; the value stays the frozen export string.
+        return "drive" if self is Capability.DRIVE else self.value
+
+    def __format__(self, spec: str) -> str:
+        return format(str(self), spec)

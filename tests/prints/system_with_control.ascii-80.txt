@@ -1,0 +1,14 @@
+QuantumSystem transmon_surface17 | 4 of 17 qudits | 24 couplings | clock 2 GHz
+TransmonModel | calibration 2022-main
+
+ qudit           f01       T1      T2*  couplings
+ D1     0  3.885 GHz  29.1 us    35 us          2
+ D2     1  3.994 GHz    33 us  13.5 us          3
+ D3     2  3.952 GHz  65.5 us  33.9 us          2
+ D4     3  3.878 GHz  59.3 us  74.3 us          3
+
+0 couplings among these qudits, of 24 in the system
+
+control system: 2 controllers, link 'feedback'
+  controllers[0]: reference.controller 1, drive D1 D2, readout D1 D2
+  controllers[1]: reference.controller 1, drive D3 D4, readout D3 D4

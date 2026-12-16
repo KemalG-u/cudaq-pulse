@@ -138,7 +138,7 @@ if __name__ == "__main__":
     for branch in sorted(result.branches, key=lambda branch: -branch.probability):
         mean, sigma, _, _ = branch.answers("frequency_estimator")[-1]
         print(
-            f"  outcomes {branch.levels}  p = {branch.probability:.3f}"
+            f"  outcomes {branch.outcomes}  p = {branch.probability:.3f}"
             f"  estimate {mean / 1e3:+7.0f} +- {sigma / 1e3:.0f} kHz"
         )
     expected = sum(

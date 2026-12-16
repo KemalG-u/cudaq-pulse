@@ -1,0 +1,18 @@
+QuantumSystem transmon_surface17 | 17 qudits | 24 couplings | clock 2 GHz | TransmonModel | calibration 2022-main
+no control system (one ideal controller per line)
+
+ qudit            f01       T1      T2*  couplings |  qudit            f01       T1      T2*  couplings
+ D1      0  3.885 GHz  29.1 us    35 us          2 |  X1      9  6.097 GHz  12.4 us   5.6 us          2
+ D2      1  3.994 GHz    33 us  13.5 us          3 |  X2     10  5.885 GHz  17.4 us  14.3 us          4
+ D3      2  3.952 GHz  65.5 us  33.9 us          2 |  X3     11  6.022 GHz  18.5 us  20.7 us          4
+ D4      3  3.878 GHz  59.3 us  74.3 us          3 |  X4     12  6.049 GHz  12.6 us  28.9 us          2
+ D5      4  3.895 GHz  32.2 us  46.1 us          4 |  Z1     13  6.328 GHz    17 us  29.3 us          2
+ D6      5   3.74 GHz  60.2 us  78.1 us          3 |  Z2     14  6.192 GHz  42.7 us  33.1 us          4
+ D7      6  4.056 GHz    36 us  74.8 us          2 |  Z3     15  5.956 GHz  29.7 us    48 us          4
+ D8      7  3.993 GHz  33.1 us  41.4 us          3 |  Z4     16  6.037 GHz  27.5 us  28.9 us          2
+ D9      8  4.143 GHz  25.9 us  31.7 us          2 |
+
+couplings (24; 5.667 MHz-6.081 MHz; calibrated CZ)
+  D1 - X2 Z1          D2 - X1 X2 Z3       D3 - X1 Z3          D4 - X2 Z1 Z2
+  D5 - X2 X3 Z2 Z3    D6 - X3 Z3 Z4       D7 - X4 Z2          D8 - X3 X4 Z2
+  D9 - X3 Z4

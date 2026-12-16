@@ -1,0 +1,7 @@
+active_reset on transmon_surface17 | 280 ns (560 cycles at 2 GHz) | 3 pulses
+exact timing
+              0                                     280 ns
+Z4 drive   L0 ######................................?????? 2 pulses, 80 ns busy
+Z4 readout L1 ......================================...... 1 pulse, 200 ns busy
+              # drive  = readout  ? if a readout or answer says so  . idle
+feedback: 0 cycles from a readout's end to what it decides

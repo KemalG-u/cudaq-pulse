@@ -102,7 +102,7 @@ def test_a_controller_checks_its_wiring_fields():
         pulse.Controller(clock_skew_cycles=-1)
     box = pulse.Controller(drive_lines=range(3), supports=["play", pulse.Capability.SYNC])
     assert box.drive_lines == (DriveLine(0), DriveLine(1), DriveLine(2))
-    assert box.supports == (pulse.Capability.PLAY, pulse.Capability.SYNC)
+    assert box.supports == (pulse.Capability.DRIVE, pulse.Capability.SYNC)
     assert box.supports_capability(pulse.Capability.SYNC)
     assert not box.supports_capability(pulse.Capability.BRANCH)
     assert pulse.Controller().supports_capability(pulse.Capability.BRANCH)
@@ -834,7 +834,7 @@ def loops(q):
 # For each capability, a program that needs it and the qudits it runs on:
 # two on one controller, or (0, 2) across two.
 _NEEDING = {
-    pulse.Capability.PLAY: (plays, (0,)),
+    pulse.Capability.DRIVE: (plays, (0,)),
     pulse.Capability.READOUT: (acquires, (0,)),
     pulse.Capability.WAIT: (waits_for_an_answer, (0,)),
     pulse.Capability.SYNC: (syncs, (0,)),

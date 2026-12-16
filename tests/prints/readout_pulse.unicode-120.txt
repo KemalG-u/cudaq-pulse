@@ -1,0 +1,3 @@
+ReadoutPulse · duration 300 ns · sigma 10 ns · integration 400 ns · gaussian_square
+  I ▁▃▅▇█████████████████████████████████████████████████████████▆▄▂  0.1353 to 1
+  (1 sample per ns; 300 ns)

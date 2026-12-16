@@ -27,7 +27,13 @@ print(f"0-1 transition: {frequency_ghz} GHz")
 print(f"clock:          {system.clock_ghz} GHz")
 
 # Prints:
-#   <Qudit 0 -> qudit 0 of transmon_surface17>
+#   Qudit D1 (0) of transmon_surface17 · f01 3.885 GHz · anharmonicity -184 MHz · T1 29.1 us · T2* 35 us
+#     T2 echo 46.2 us · thermal population 0.021
+#     drive: MicrowaveDrive
+#     readout: DispersiveReadout · frequency 6.769 GHz · dispersive shift -2 MHz · linewidth 6.3 MHz
+#       confusion ((0.9987, 0.001282), (0.001282, 0.9987))
+#     tuning: FluxTuning · ec 165.2 MHz · ej max 26.01 GHz · asymmetry 0.479 · idle flux 0.5
+#     calibrated: x, readout, x on 1-2
 #   0-1 transition: 3.885 GHz
 #   clock:          2.0 GHz
 

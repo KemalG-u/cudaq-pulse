@@ -42,6 +42,7 @@ from .._errors import (
     _count,
     _hide,
     _positive_int,
+    _Printable,
     _short_traceback,
 )
 from ..compiler import _dispatch_keys
@@ -85,7 +86,7 @@ __all__ = [
 
 
 @dataclass(frozen=True)
-class Transport:
+class Transport(_Printable):
     """The delay of one direction of a link: ``fixed_ns + bytes /
     bytes_per_ns`` plus a jitter drawn from an exponential with mean
     ``jitter_ns`` (0 for none)."""
@@ -106,7 +107,7 @@ class Transport:
         return delay
 
 
-class InProcess:
+class InProcess(_Printable):
     """A channel to services in this process: handlers by function name,
     called on the decoded request. A handler named for a function whose
     list lengths come from its calls serves each of its versions.
@@ -312,12 +313,15 @@ def _served(
     raise NotFoundError(f"no function served at dispatch key {key:#x} for decoder {route}")
 
 
-class RealtimeChannel:
+class RealtimeChannel(_Printable):
     """A channel through the CUDA-Q Realtime host library, which dispatches
     requests to registered GPU or host services. Not available yet: use
     ``InProcess`` (with ``wire.native`` handlers for compiled code) or
     ``UdpChannel``. The requests and answers are already in its wire
     format, so a channel built on it drops in here."""
+
+    def __repr__(self) -> str:
+        return "<RealtimeChannel (not available yet)>"
 
     def __init__(self, library: str, *args: Any, **kwargs: Any) -> None:
         raise UnsupportedError(
@@ -346,7 +350,7 @@ _BAD_REQUEST = 2
 _INTERNAL_ERROR = 3
 
 
-class UdpChannel:
+class UdpChannel(_Printable):
     """A channel to a service reached over UDP: ``serve_udp``, or any server
     that answers in the wire format, such as a CUDA-QX decoding server.
 
@@ -404,7 +408,7 @@ class UdpChannel:
 
 
 @dataclass(frozen=True)
-class CallTrace:
+class CallTrace(_Printable):
     """One call in an emulated shot. Times in ns of the shot's timeline.
 
     ``budget_ns`` is how long after ``submit_ns`` the answer may arrive: until
@@ -421,7 +425,7 @@ class CallTrace:
 
 
 @dataclass
-class EmulationResult:
+class EmulationResult(_Printable):
     """Per shot, the measurement outcomes (in time order) and the calls."""
 
     outcomes: list[list[int]] = field(default_factory=list)

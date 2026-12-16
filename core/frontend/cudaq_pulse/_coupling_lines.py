@@ -22,7 +22,7 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar, NoReturn
 
-from ._errors import InvalidTypeError, InvalidValueError, Problem, _hide, _ranges
+from ._errors import InvalidTypeError, InvalidValueError, Problem, _hide, _Printable, _ranges
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -94,7 +94,7 @@ def _own_limit(given: Any, name: str, least: int, shown: str) -> int | float:
     return given
 
 
-class CouplingLine:
+class CouplingLine(_Printable):
     """A coupling line of a controller (``Controller.coupling_lines``): an
     output that plays a baseband waveform, with no tone, on a control of
     the quantum system.

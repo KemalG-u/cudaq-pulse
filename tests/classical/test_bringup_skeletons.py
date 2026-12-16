@@ -502,7 +502,7 @@ def test_k18_readout_models_on_the_target(target):
     ideal = {b.levels: b.probability for b in pulse.simulate(lowered, dt_ns=1.0, levels=2).branches}
     model = pulse.simulate(lowered, dt_ns=1.0, readout="model", levels=2)
     decay = pulse.simulate(lowered, dt_ns=1.0, readout="model_with_decay", levels=2)
-    reported_zero = lambda r: sum(b.probability for b in r.branches if b.levels == (0,))  # noqa: E731
+    reported_zero = lambda r: sum(b.probability for b in r.branches if b.outcomes == (0,))  # noqa: E731
     # Asymmetric errors: |1> is reported 0 at confusion[1][0] (plus the
     # little it decayed before the readout); decay during the window adds more.
     p1 = ideal.get((1,), 0.0)

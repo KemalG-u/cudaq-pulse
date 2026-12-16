@@ -60,7 +60,7 @@ import typing
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol, Required, TypedDict, Unpack, overload
 
-from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, _closest
+from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, _closest, _Printable
 from .._units import Time, as_nanoseconds
 
 if TYPE_CHECKING:
@@ -316,7 +316,7 @@ if typing.TYPE_CHECKING:
     Bits: typing.TypeAlias = list[int]  # noqa: UP040
 else:
 
-    class Bits(list):
+    class Bits(list, _Printable):
         """Measurements read as bits (``outcome != 0``), bit-packed on the wire.
 
         A kernel passes a list of measurements, ``fn.submit([m0, m1])``; the
@@ -736,7 +736,7 @@ def _not_a_message(name: str, what: str, fix: str = "give it another name") -> N
     )
 
 
-class ClassicalFunction[**P, R]:
+class ClassicalFunction[**P, R](_Printable):
     """A classical function a pulse kernel can call while the QPU runs.
 
     Made by ``@pulse.classical(...)`` or ``@pulse.classical.external(...)``.

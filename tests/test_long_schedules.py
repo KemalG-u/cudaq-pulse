@@ -41,7 +41,7 @@ def test_a_long_schedule_gives_what_the_list_of_every_event_would(name, schedule
 
 def test_up_to_10_000_events_the_schedule_is_a_list():
     lowered = pulse.compile(_loops(100)["close"], unroll_threshold=0).lower(Q[0])
-    assert type(lowered.schedule) is list and lowered.schedule == _every_event(lowered)
+    assert isinstance(lowered.schedule, list) and lowered.schedule == _every_event(lowered)
 
 
 def test_a_loop_of_10_15_iterations_is_read_without_its_iterations():

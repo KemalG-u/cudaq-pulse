@@ -83,7 +83,7 @@ def test_a_coupling_given_no_operator_is_a_plain_coupling():
         assert type(c) is Coupling
         assert c.operator is None
         assert c == Coupling((0, 1), 3.0e6)
-        assert repr(c) == "Coupling(qudits=(0, 1), strength_hz=3000000.0, calibrations={})"
+        assert repr(c) == "Coupling(qudits=(0, 1), strength_hz=3000000.0)"
     assert Coupling.operator is None
 
 

@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 
 # The kinds whose timing and order a backend reports and is checked on: the
 # others (waits, syncs, loops) follow from them.
-_TIMED = frozenset({Event.PLAY, Event.READOUT, Event.CALL, Event.ANSWER})
+_TIMED = frozenset({Event.DRIVE, Event.READOUT, Event.CALL, Event.ANSWER})
 _QUDITS = 2
 
 
@@ -273,7 +273,7 @@ def _build(stretch: int = 1) -> dict[str, Kernel[[Qudit, Qudit]]]:
         readout(b, square(80 * s, 0.05))
 
     return {
-        Event.PLAY: plays,
+        Event.DRIVE: plays,
         Event.READOUT: acquires,
         Event.WAIT: waits,
         Event.SYNC: syncs,
@@ -506,7 +506,7 @@ def _expected(program: Mapping[str, Any]) -> tuple[int, dict[Any, list[tuple[Any
         kind = _KINDS.get(event["kind"], event["kind"])
         if kind in _TIMED and event["start_cycles"] is not None:
             line = event["line"]
-            if kind in (Event.PLAY, Event.READOUT):
+            if kind in (Event.DRIVE, Event.READOUT):
                 line = line_of.get(line, line)
             by_line.setdefault(_place(kind, line), []).append(
                 (kind, event["start_cycles"], event["duration_cycles"])
@@ -557,7 +557,7 @@ def _limits(
     if limits is None:
         return None
     played = sum(
-        1 for events in emitted.values() for e in events if e[0] in (Event.PLAY, Event.READOUT)
+        1 for events in emitted.values() for e in events if e[0] in (Event.DRIVE, Event.READOUT)
     )
     # A controller that runs loops holds a rolled body once, and emits it
     # once per iteration.
@@ -566,7 +566,7 @@ def _limits(
     for line, events in emitted.items():
         if line in toned:
             continue
-        starts = sorted(e[1] for e in events if e[0] in (Event.PLAY, Event.READOUT))
+        starts = sorted(e[1] for e in events if e[0] in (Event.DRIVE, Event.READOUT))
         for a, b in zip(starts, starts[1:], strict=False):
             if b - a < limits.instruction_cycles:
                 return (
@@ -581,7 +581,7 @@ def _simulated(lowered: ScheduledKernel) -> list[float]:
     result = pulse.simulate(lowered)
     p = [0.0] * len(result.measurements)
     for branch in result.branches:
-        for k, level in enumerate(branch.levels):
+        for k, level in enumerate(branch.outcomes):
             if level == 1:
                 p[k] += branch.probability
     return p

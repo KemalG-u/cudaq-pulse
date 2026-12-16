@@ -168,7 +168,7 @@ class Event(StrEnum):
     """The kind of an event of a format /2 program: what the controller
     does, named alike for every modality.
 
-    ``PLAY`` plays a waveform on a line and ``READOUT`` plays one and
+    ``DRIVE`` drives a waveform on a line and ``READOUT`` drives one and
     acquires a measurement result; ``WAIT`` idles a line, ``SYNC`` aligns
     lines and ``LOOP`` repeats its body. ``CALL`` sends a request to a
     classical function over a link and ``ANSWER`` takes its answer. An event
@@ -176,10 +176,12 @@ class Event(StrEnum):
     phase and frequency are carried by the events that play on it, and
     ``FRAME_UPDATE`` is a phase or frequency change that no later event
     plays with on some path, at its place on the timeline. The export holds
-    the plain strings, so ``Event.PLAY == "play"``.
+    the plain strings, and the format is frozen, so a drive keeps its /2
+    value: ``Event.DRIVE == "play"``, while ``str(Event.DRIVE)`` is
+    ``"drive"``.
     """
 
-    PLAY = "play"
+    DRIVE = "play"
     READOUT = "readout"
     WAIT = "wait"
     SYNC = "sync"
@@ -187,6 +189,13 @@ class Event(StrEnum):
     CALL = "call"
     ANSWER = "answer"
     FRAME_UPDATE = "frame_update"
+
+    def __str__(self) -> str:
+        # The API word; the value stays the frozen export string.
+        return "drive" if self is Event.DRIVE else self.value
+
+    def __format__(self, spec: str) -> str:
+        return format(str(self), spec)
 
 
 _EVENT_KINDS = frozenset(Event)

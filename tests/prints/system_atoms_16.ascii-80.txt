@@ -1,0 +1,13 @@
+QuantumSystem atom_array:16:grid | 16 qudits | 0 couplings | clock 1 GHz
+NeutralAtomModel
+no control system (one ideal controller per line)
+
+ qudit        f01      T1   T2*  couplings
+ A0-A15  x16    -  150 us  4 us          0
+
+no couplings
+sites
+   A0   A1   A2   A3
+   A4   A5   A6   A7
+   A8   A9  A10  A11
+  A12  A13  A14  A15

@@ -38,7 +38,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .._errors import InvalidValueError, _hide
+from .._errors import InvalidValueError, _hide, _Printable
 from .._units import Time, as_nanoseconds
 
 # pytest leaves this module's lines out of a PulseError's traceback.
@@ -250,7 +250,7 @@ _INVPHI = (math.sqrt(5) - 1) / 2
 
 
 @dataclass(frozen=True)
-class GoldenSection:
+class GoldenSection(_Printable):
     """The state of a golden-section search on [lo, hi].
 
     ``c`` and ``d`` are the interior points, ``fc`` and ``fd`` their costs
@@ -346,7 +346,7 @@ _INIT, _REFLECT, _EXPAND, _CONTRACT, _SHRINK = range(5)
 
 
 @dataclass(frozen=True)
-class NelderMead:
+class NelderMead(_Printable):
     """The state of a Nelder-Mead search in ``dim`` dimensions.
 
     ``simplex`` holds dim + 1 vertices and ``costs`` their costs (NaN until

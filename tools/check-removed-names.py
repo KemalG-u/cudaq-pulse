@@ -74,6 +74,7 @@ _PATTERNS = [
         "pulse.systems (pulse.systems.cat_chain(3), pulse.systems.available_quantum_systems())",
     ),
     (re.compile(r"\b(?:Event|Capability)\.ACQUIRE\b"), "ACQUIRE", "READOUT"),
+    (re.compile(r"\b(?:Event|Capability)\.PLAY\b"), "PLAY", "DRIVE"),
     (
         re.compile(r"\bgates\.(?:SX|MEASURE)\b"),
         "gates.SX / gates.MEASURE",

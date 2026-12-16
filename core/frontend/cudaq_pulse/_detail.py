@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ._errors import _hide
+from ._errors import _hide, _long_repr, _Printable
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -30,7 +30,7 @@ __all__ = ["Acquisition", "Detail", "Pulse", "ToneChange", "Wait"]
 
 
 @dataclass(frozen=True)
-class Pulse:
+class Pulse(_Printable):
     """A drive, readout or probe as it plays: on ``line`` (of ``qudit``) from
     ``start_cycles`` for ``duration_cycles``, its envelope ``waveform`` (a
     waveform tree, as ``controller.sample_waveform`` takes) at its tone's
@@ -54,6 +54,9 @@ class Pulse:
     phase_rad: float | None
     iteration: tuple[int, ...]
     conditions: tuple[Mapping[str, Any], ...]
+
+    # Its kind, line, cycles and shape, not the waveform's tree.
+    __repr__ = _long_repr
 
 
 @dataclass(frozen=True)
@@ -110,7 +113,7 @@ class Acquisition:
 
 
 @dataclass(frozen=True)
-class Detail:
+class Detail(_Printable):
     """A scheduled program as records: its ``lines`` (as the export lists
     them, each with the ``native_frequency_hz`` its tone starts every shot
     at, also in a program whose qudits are bound per call), its clock, every
@@ -121,6 +124,9 @@ class Detail:
     lines: tuple[Mapping[str, Any], ...]
     events: tuple[Pulse | Wait | ToneChange, ...]
     acquisitions: tuple[Acquisition, ...]
+
+    # Its program's timeline and a count of its events, never the events.
+    __repr__ = _long_repr
 
 
 def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
@@ -194,6 +200,9 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
                     tuple(tuple(row) for row in found["levels"]),
                 )
             )
-    return Detail(
+    made = Detail(
         float(program["clock_ghz"]), tuple(program["lines"]), tuple(events), tuple(acquisitions)
     )
+    # The program, whose timeline its print draws: not a field.
+    object.__setattr__(made, "_program", lowered)
+    return made

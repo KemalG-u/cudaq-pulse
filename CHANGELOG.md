@@ -13,6 +13,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Readable prints for every public type.** `print(x)` draws what the
+  object holds and `repr(x)` is one line of what it is and its defining
+  numbers. A scheduled program prints a timeline per line, with identical
+  lines folded and a rolled loop drawn as one round beside the totals of
+  the whole program, so a program of 100 qudits and 1e8 rounds prints in a
+  few milliseconds and a few lines; its `schedule` and `detail()` print the
+  same timeline and an event count. A quantum system prints a table of its
+  qudits and its coupling graph (a grid when its qudits lie on one) and its
+  controllers; a control system draws its controllers and links as boxes; a
+  simulation result its populations, density matrix, readout histograms and
+  branches; a kernel map its superoperator; an emulation result its answer
+  latencies against the budget; a DRAG or readout pulse its I and Q.
+  Values built from a constructor (a `Controller`, a `Coupling`, a
+  `PhysicalQudit`) keep a constructor repr that leaves out fields at their
+  defaults. The format spec sets the width, plain ASCII and no line cap:
+  `f"{x:120}"`, `f"{x:ascii}"`, `f"{x:full}"`, or `f"{x:ascii,full,120}"`;
+  without one a print fits the terminal (100 columns off a terminal), stops
+  at about 60 lines and says how to see the rest, and uses plain ASCII
+  where the output cannot encode Unicode or `CUDAQ_PULSE_ASCII=1` is set.
+  Notebooks show the same text. The drawing code loads on the first print,
+  so importing and compiling cost nothing more.
+- **`Branch.outcomes`: the readout results a branch reports.** A branch's
+  `levels` are the qudits' true levels; `outcomes` are what its readouts
+  gave the program, which differ where a readout model (`readout="model"`)
+  misreads; under a readout model `levels` now holds the true levels where
+  it held the reported ones. `postselect` and the shot records go by
+  `outcomes`, and a printed result marks each misread branch.
+
 - **A simulation scaling benchmark, `benchmarks/simulation/simulate_scaling.py`.**
   It times `pulse.simulate` on the CPU backend against the number of qudits,
   the levels per qudit, the program's rounds and the shots, at one pinned
@@ -2101,6 +2129,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   simulator is unchanged.
 
 ### Changed
+
+- **`Event.PLAY` and `Capability.PLAY` are `Event.DRIVE` and
+  `Capability.DRIVE`.** They print `drive`; their `value` stays `"play"`,
+  the word the `/2` export writes.
 
 - **The shipped quantum systems are functions in a new namespace,
   `pulse.systems`.** `pulse.systems.transmon_surface17(calibration=...)`,

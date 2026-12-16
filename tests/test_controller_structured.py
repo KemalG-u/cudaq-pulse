@@ -539,12 +539,12 @@ def test_every_structured_event_kind_is_an_event_and_exported_as_a_plain_string(
         seen.update(_kinds(program["events"]))
     assert seen <= set(pulse.Event)
     assert {"play", "readout", "sync", "loop", "call", "answer"} <= seen
-    assert pulse.Event.PLAY == "play" and pulse.Event("readout") is pulse.Event.READOUT
+    assert pulse.Event.DRIVE == "play" and pulse.Event("readout") is pulse.Event.READOUT
 
 
 # Each kind of /2 event, its string, and the /1 kind it unrolls to.
 _EVENT_TABLE = [
-    (pulse.Event.PLAY, "play", "drive"),
+    (pulse.Event.DRIVE, "play", "drive"),
     (pulse.Event.READOUT, "readout", "readout"),
     (pulse.Event.WAIT, "wait", "wait"),
     (pulse.Event.SYNC, "sync", "sync"),
@@ -569,7 +569,9 @@ def _executions(events, times, counts):
 )
 def test_each_event_kind_is_its_string_and_unrolls_to_its_flat_kind(member, text, flat):
     assert [m for m, _, _ in _EVENT_TABLE] == list(pulse.Event)
-    assert member == text and str(member) == text and pulse.Event(text) is member
+    # A drive keeps the frozen /2 value "play"; its str is the API word.
+    word = "drive" if member is pulse.Event.DRIVE else text
+    assert member == text and str(member) == word and pulse.Event(text) is member
     exported = 0
     for name in _CASES:
         lowered, export = _lower(name)

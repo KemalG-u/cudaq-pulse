@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, Any
 # their annotations in: it is imported first.
 import cudaq_pulse.controller  # noqa: F401
 
-from ._errors import InvalidTypeError, _hide
+from ._errors import InvalidTypeError, _hide, _Printable
 from ._units import as_nanoseconds
 
 # pytest leaves this module's lines out of a PulseError's traceback.
@@ -108,7 +108,7 @@ _REGISTER_BYTES = 8
 
 
 @dataclass(frozen=True)
-class FunctionCost:
+class FunctionCost(_Printable):
     """The static cost of one classical function's body.
 
     ``ops`` counts the operations of the longest path through the body by
@@ -800,7 +800,7 @@ _HEADER_BYTES = 24
 
 
 @dataclass(frozen=True)
-class LinkUsage:
+class LinkUsage(_Printable):
     """One link's use in one shot, in ``UsageReport.links``: its calls,
     the most requests it holds at once against its slots, its largest
     message against its slot size, and the bytes of all its requests and
@@ -983,7 +983,7 @@ def _link_usage(lowered: _Kernel, calls: Sequence[Any], found: _Found) -> tuple[
 
 
 @_dataclass_when_used(frozen=True)
-class FunctionUsage:
+class FunctionUsage(_Printable):
     """One classical function on a processor: on the processor that runs it
     in ``ScheduledKernel.controller_usage``, or on its own, ``processor.usage(fn)``.
 
@@ -1021,7 +1021,7 @@ class FunctionUsage:
 
 
 @_dataclass_when_used(frozen=True)
-class ProcessorUsage:
+class ProcessorUsage(_Printable):
     """What one processor runs (``functions``) and its totals: the
     operations and state bytes of all its functions, its calls and their
     bytes per shot, and the most calls it computes at once; ``processor``
@@ -1042,7 +1042,7 @@ class ProcessorUsage:
 
 
 @_dataclass_when_used(frozen=True)
-class ControllerUsage:
+class ControllerUsage(_Printable):
     """One controller of the system, by its index, and its processors."""
 
     __module__ = "cudaq_pulse.controller"
@@ -1053,7 +1053,7 @@ class ControllerUsage:
 
 
 @_dataclass_when_used(frozen=True)
-class LimitExceeded:
+class LimitExceeded(_Printable):
     """A limit of a processor or a link that a program exceeds, in
     ``UsageReport.exceeded``: the function, the processor or the link that
     exceeds it (``where``), the limit (a ``Processor`` or ``Link`` field, or
@@ -1075,7 +1075,7 @@ class LimitExceeded:
 
 
 @_dataclass_when_used(frozen=True)
-class UsageReport:
+class UsageReport(_Printable):
     """What a program's classical functions use of its control system
     (``ScheduledKernel.controller_usage``): one row per controller with processors,
     the functions that run off them (``off_board``, by name, whose links

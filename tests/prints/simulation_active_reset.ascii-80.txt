@@ -1,0 +1,21 @@
+SimulationResult Z4 (3 levels) | 0-280 ns | 1 readout | 5 branches | 400 shots
+populations at 280 ns
+  |0>  0.9979  ########################################
+  |1>  0.0016
+  |2>  0.0005
+density matrix |rho|, 3x3
+                      |0>      |1>      |2>
+  ##         |0>   0.9979   0.0015   0.0115
+             |1>   0.0015   0.0016   0.0000
+             |2>   0.0115   0.0000   0.0005
+  ' ' below 0.125, '.' 0.125+, ':' 0.375+, '*' 0.625+, '#' 0.875+
+  trace 1.0000 | purity 0.9961
+readout 0 | Z4 | 40-240 ns | 400 shots
+    0         7  # 1.8%
+    1       393  ####################################### 98.2%
+branches (5, by probability)
+  levels (1,)  0.98195
+  levels (0,)  0.01680
+  levels (1,)  read (0,) x 1 misread  0.00087
+  levels (2,)  0.00036
+  levels (0,)  read (1,) x 1 misread  0.00001

@@ -32,6 +32,7 @@ import warnings
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import MISSING, dataclass, field, fields
+from enum import Enum
 from functools import partial
 from itertools import repeat
 from operator import attrgetter, itemgetter, methodcaller
@@ -48,6 +49,7 @@ from ._errors import (
     _closest,
     _count,
     _hide,
+    _Printable,
     _ranges,
 )
 from ._units import Time, as_nanoseconds
@@ -518,7 +520,7 @@ class _Line(tuple[Any, ...]):
         return {"qudit": qudit, "delay_ns": delay} if delay else qudit
 
 
-class DriveLine(_Line):
+class DriveLine(_Line, _Printable):
     """A drive line of a controller (``Controller.drive_lines``); see
     ``ReadoutLine``. A bare carrier index in ``drive_lines`` is an undelayed
     ``DriveLine``. A line whose one tone reaches several qudits at once is a
@@ -589,7 +591,7 @@ class DriveLine(_Line):
     _role = "drive"
 
 
-class ReadoutLine(_Line):
+class ReadoutLine(_Line, _Printable):
     """A readout line of a controller (``Controller.readout_lines``):
     ``ReadoutLine(5, delay_ns=12.0)`` reads out qudit 5, its pulses played
     12 ns early. A bare carrier index in ``readout_lines`` is an undelayed
@@ -605,7 +607,7 @@ class ReadoutLine(_Line):
 
 
 @_dataclass_when_used(frozen=True)
-class UpdateBus:
+class UpdateBus(_Printable):
     """A bus that carries the updates of a group of a controller's lines
     (``Controller.update_buses``) one at a time, each holding it for the
     ``cycles_per_update`` of the controller's cycles before the update takes
@@ -935,7 +937,7 @@ def _dispatch_keys(given: Any, owner: str) -> Mapping[str, int]:
 
 
 @_dataclass_when_used(frozen=True)
-class Processor:
+class Processor(_Printable):
     """A classical processor on a controller, which runs the classical
     functions called on its ``links`` (link names of the control system, or
     link ids). A link belongs to at most one processor of a system; a
@@ -1090,14 +1092,25 @@ class Processor:
         return data
 
 
-def _non_default_repr(obj: Any, cls: type | None = None, *, always: Collection[str] = ()) -> str:
+def _non_default_repr(
+    obj: Any,
+    cls: type | None = None,
+    *,
+    always: Collection[str] = (),
+    written: Mapping[str, str] | None = None,
+) -> str:
     """Repr naming only fields whose values differ from their defaults, in field order:
     the fields of *cls*, by default the class of *obj*. A field named in *always*
-    is named at its default too."""
+    is named at its default too; one in *written* is written as it gives. A
+    sequence of enum members is written as their values, which the field
+    takes back."""
     cls = type(obj) if cls is None else cls
     parts: list[str] = []
     for f in fields(cls):
         if not f.repr:
+            continue
+        if written is not None and f.name in written:
+            parts.append(f"{f.name}={written[f.name]}")
             continue
         value = getattr(obj, f.name)
         if f.default is not MISSING:
@@ -1116,6 +1129,10 @@ def _non_default_repr(obj: Any, cls: type | None = None, *, always: Collection[s
         ):
             continue
         shown = dict(value) if isinstance(value, MappingProxyType) else value
+        if isinstance(value, tuple) and value and all(isinstance(v, Enum) for v in value):
+            members = ", ".join(f"{type(v).__name__}.{v.name}" for v in value)
+            parts.append(f"{f.name}=[{members}]")
+            continue
         parts.append(f"{f.name}={shown!r}")
     return f"{cls.__name__}({', '.join(parts)})"
 
@@ -1170,7 +1187,7 @@ def _backend_eq(made: Callable[[Any, Any], Any]) -> Callable[[Any, Any], Any]:
 
 
 @_dataclass_when_used(frozen=True)
-class Controller:
+class Controller(_Printable):
     """One controller: what it can play, its wiring and its processors;
     every limit is in its own clock cycles.
 
@@ -1896,7 +1913,10 @@ class Controller:
         elif not isinstance(peers := self.peer_latency_cycles, int):
             data["peer_latency_cycles"] = {str(k): v for k, v in sorted(peers.items())}
         if self.supports is not None:
-            data["supports"] = [str(c) for c in self.supports]
+            from ._capability import Capability
+
+            # The values: str() of a drive says "drive", the format "play".
+            data["supports"] = [Capability(c).value for c in self.supports]
         if self.processors:
             data["processors"] = [p.as_dict() for p in self.processors]
         else:
@@ -2139,7 +2159,7 @@ class _Controllers:
 
 
 @dataclass(frozen=True)
-class ControlSystem:
+class ControlSystem(_Printable):
     """The controllers of one QPU and what connects them; see the module
     docstring.
 
@@ -2211,7 +2231,25 @@ class ControlSystem:
         _shares = False
 
     def __repr__(self) -> str:
-        return _non_default_repr(self)
+        # A link names the controllers it joins by their place in
+        # ``controllers``, not by writing each one again.
+        if not self.links:
+            return _non_default_repr(self)
+        links = []
+        for name, link in dict(self.links).items():
+            ends = getattr(link, "controllers", None)
+            if ends:
+                named = []
+                for end in ends:
+                    k = next((k for k, c in enumerate(self.controllers) if c is end), None)
+                    if k is None:
+                        k = next((k for k, c in enumerate(self.controllers) if c == end), None)
+                    named.append(repr(end) if k is None else f"controllers[{k}]")
+                text = _non_default_repr(link, written={"controllers": f"[{', '.join(named)}]"})
+            else:
+                text = repr(link)
+            links.append(f"{name!r}: {text}")
+        return _non_default_repr(self, written={"links": "{" + ", ".join(links) + "}"})
 
     def __post_init__(self) -> None:
         from .compiler import _NO_DELAYS, _MachineModel
@@ -3344,14 +3382,16 @@ class ControlSystem:
             label = (
                 _label(index, controller) if len(self.controllers) > 1 else f"controllers[{index}]"
             )
-            needs = f"{label}: {where(event)} needs {capability!r}"
+            # Said in the API's word: the format's "play" is a drive.
+            word = "drive" if capability == "play" else capability
+            needs = f"{label}: {where(event)} needs {word!r}"
             lacks = (
                 f"{needs}, which the one Controller compile() was given does not support; "
-                f"write that part of the program without {capability!r}, or {_DESCRIBE}"
+                f"write that part of the program without {word!r}, or {_DESCRIBE}"
                 if getattr(self._machine, "_bare", False)
                 else f"{needs}, which the controller does not support; run that part of the "
                 "program on a controller that supports it, or write it without "
-                f"{capability!r}"
+                f"{word!r}"
             )
             # An answer is met as itself and as what a branch tests: once.
             if lacks not in lacked:

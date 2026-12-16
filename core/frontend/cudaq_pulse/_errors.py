@@ -53,6 +53,61 @@ class _Unset:
 UNSET: Final[Any] = _Unset()
 
 
+class _Printable:
+    """``print()``, ``format()`` and IPython's display of a public type: the
+    text ``cudaq_pulse._text`` draws, loaded on the first print. A format
+    spec is a width in columns, ``ascii``, ``unicode`` or ``full``, joined
+    by commas (``f"{program:ascii,120}"``); ``str()`` is the empty spec."""
+
+    __slots__ = ()
+
+    def __str__(self) -> str:
+        return self.__format__("")
+
+    def __format__(self, spec: str) -> str:
+        from . import _text
+
+        return _text.render(self, spec)
+
+    # IPython and Jupyter show what print() does (a repr on a cycle).
+    def _repr_pretty_(self, printer: Any, cycle: bool) -> None:
+        printer.text(repr(self) if cycle else str(self))
+
+
+def _long_repr(self: Any) -> str:
+    """The one-line repr ``cudaq_pulse._text`` writes, of a type whose repr
+    reads more than its own fields."""
+    from . import _text
+
+    return _text.short(self)
+
+
+def _value_repr(self: Any) -> str:
+    """The constructor call that makes this dataclass, its fields at their
+    defaults left out."""
+    from dataclasses import MISSING, fields
+
+    parts = []
+    for f in fields(self):
+        if not f.repr or not f.init:
+            continue
+        value = getattr(self, f.name)
+        if f.default is not MISSING:
+            default: Any = f.default
+        elif f.default_factory is not MISSING:
+            default = f.default_factory()
+        else:
+            parts.append(f"{f.name}={value!r}")
+            continue
+        try:
+            same = type(value) is type(default) and bool(value == default)
+        except (TypeError, ValueError):
+            same = False
+        if not same:
+            parts.append(f"{f.name}={value!r}")
+    return f"{type(self).__name__}({', '.join(parts)})"
+
+
 # What ``dataclass(frozen=True)`` sets on a class whose body does not.
 _DATACLASS_NAMES = frozenset(
     (
@@ -232,7 +287,7 @@ else:
 
 
 @_made_when_used(frozen=True)
-class Problem:
+class Problem(_Printable):
     """One thing that is wrong, where it is, and how to fix it.
 
     ``message`` says what is wrong; ``path`` where, in the terms of what the

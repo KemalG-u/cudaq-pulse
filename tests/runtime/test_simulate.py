@@ -921,21 +921,19 @@ def test_the_latest_timed_end_of_a_schedule_is_that_of_its_timed_events():
 def test_a_simulation_result_prints_on_one_line():
     result = _run(_rabi(_PI))
     assert repr(result) == (
-        "<SimulationResult qudits (0,), dims (2,), 0 measurements, 1 branch, no records, "
-        "0.0 to 20.0 ns>"
+        "<SimulationResult qudit 0 (2 levels), 0-20 ns, 0 readouts, 1 branch, no shots>"
     )
     shot = _run(_active_reset(_HALF_PI), shots_count=4, seed=2)
-    start, end = shot.times_ns
+    end = pulse.Time(shot.times_ns[1])
     assert repr(shot) == (
-        "<SimulationResult qudits (0,), dims (2,), 1 measurement, 2 branches, 4 records, "
-        f"{start} to {end} ns>"
+        f"<SimulationResult qudit 0 (2 levels), 0-{end}, 1 readout, 2 branches, 4 shots>"
     )
-    kept = shot.postselect(lambda b: b.levels[0] == 0)
+    kept = shot.postselect(lambda b: b.outcomes[0] == 0)
     n = len(kept.records)
-    records = f"{n} record" if n == 1 else f"{n} records"
+    shots = f"{n} shot" if n == 1 else f"{n} shots"
     assert repr(kept) == (
-        f"<SimulationResult qudits (0,), dims (2,), 1 measurement, 1 branch, {records}, "
-        f"{start} to {end} ns, acceptance 0.5>"
+        f"<SimulationResult qudit 0 (2 levels), 0-{end}, 1 readout, 1 branch, {shots}, "
+        "acceptance 0.5>"
     )
 
 

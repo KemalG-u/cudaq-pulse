@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from ._errors import InvalidTypeError, InvalidValueError, _hide
+from ._errors import InvalidTypeError, InvalidValueError, _hide, _Printable
 from ._waits import _GridWaitLengths, _WaitLengths
 
 # pytest leaves this module's lines out of a PulseError's traceback.
@@ -22,7 +22,7 @@ __tracebackhide__ = _hide
 __all__ = ["MoveLine"]
 
 
-class MoveLine:
+class MoveLine(_Printable):
     """A line of a controller that carries qudits from the sites they sit
     at to other sites of the quantum system (``Controller(move_lines=[...])``).
     A kernel takes it with ``get_move_line()``, or ``get_move_line(line=name)``

@@ -421,11 +421,12 @@ def _simulated(
             outcomes[column[key]] = k
         weight = float(np.real(np.trace(density)))
         weights.append(weight)
-        out_branches.append(Branch(tuple(outcomes), weight))
+        # The level each measured qudit was in, beside what it reported.
+        true = [-1] * len(measurements)
+        for key, _ in path:
+            true[column[key]] = truth[key]
+        out_branches.append(Branch(tuple(true), weight, (), tuple(outcomes)))
         if true_rows is not None:
-            true = [-1] * len(measurements)
-            for key, _ in path:
-                true[column[key]] = truth[key]
             true_rows.append(true)
     shots = None
     records = true_records = None
@@ -435,7 +436,7 @@ def _simulated(
         shots = rng.multinomial(shots_count, p / p.sum()) if shots_count else np.zeros(len(p))
         rows = []
         for branch, count in zip(out_branches, shots.tolist(), strict=True):
-            rows.extend([list(branch.levels)] * int(count))
+            rows.extend([list(branch.outcomes)] * int(count))
         width = len(measurements)
         records = np.array(rows, dtype=np.int64).reshape(len(rows), width)
         if true_rows is None:

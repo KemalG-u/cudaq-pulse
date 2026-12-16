@@ -454,7 +454,7 @@ def _read_excited(q):
 
 
 def _reported(result, level):
-    return sum(b.probability for b in result.branches if b.levels == (level,))
+    return sum(b.probability for b in result.branches if b.outcomes == (level,))
 
 
 def test_model_readout_reproduces_the_published_two_state_errors(cal):

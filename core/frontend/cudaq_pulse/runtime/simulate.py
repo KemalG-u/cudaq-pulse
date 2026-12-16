@@ -38,9 +38,10 @@ from .._errors import (
     NotFoundError,
     PulseError,
     UnsupportedError,
-    _count,
     _hide,
+    _long_repr,
     _positive_int,
+    _Printable,
     _short_traceback,
 )
 from .._native._cudaq_pulse_native import evaluate_callback
@@ -93,7 +94,7 @@ class BranchCoverage(StrEnum):
 
 
 @dataclass(frozen=True)
-class Measurement:
+class Measurement(_Printable):
     """One execution of a readout: which one, on which (quantum system) qudit, and
     when."""
 
@@ -114,19 +115,26 @@ class Measurement:
 
 
 @dataclass(frozen=True)
-class Branch:
-    """One path of the ensemble: the levels its measurements gave, its
-    probability, and the classical calls it made.
+class Branch(_Printable):
+    """One path of the ensemble: the levels its measurements found, the
+    outcomes they reported, its probability, and the classical calls it
+    made.
 
-    ``levels`` holds one entry per entry of ``SimulationResult.measurements``,
-    -1 where this branch did not measure. With ``branches="sampled"``,
-    ``probability`` is the fraction of the shots that took the branch.
-    ``values`` holds the value of each expectation the kernel takes
-    (``expectation(...)``) on this branch, ordered by the statement's
-    number (its place among the kernel's statements), NaN where the branch
-    did not reach it; it is empty for a program that takes none."""
+    ``levels`` and ``outcomes`` hold one entry per entry of
+    ``SimulationResult.measurements``, -1 where this branch did not measure.
+    ``levels`` is the level each measured qudit was in; ``outcomes`` is what
+    the readout reported, the value the program saw (a measured ``if``, a
+    call, ``records``). They differ only under a readout model
+    (``simulate(readout=...)``), where two branches can find the same level
+    and report different outcomes, or the reverse. With
+    ``branches="sampled"``, ``probability`` is the fraction of the shots
+    that took the branch. ``values`` holds the value of each expectation the
+    kernel takes (``expectation(...)``) on this branch, ordered by the
+    statement's number (its place among the kernel's statements), NaN where
+    the branch did not reach it; it is empty for a program that takes
+    none."""
 
-    #: The level each measurement gave, one per entry of
+    #: The level each measured qudit was in, one per entry of
     #: ``SimulationResult.measurements``; -1 where this branch did not measure.
     levels: tuple[int, ...]
     #: The branch's probability; with ``branches="sampled"``, the fraction of
@@ -134,9 +142,27 @@ class Branch:
     probability: float
     #: The classical calls this branch made, in time order.
     calls: tuple[CallRecord, ...] = ()
+    #: What each measurement reported, the value the program saw, one per
+    #: entry of ``SimulationResult.measurements``; -1 where this branch did
+    #: not measure. Equal to ``levels`` unless a readout model misread a
+    #: level; left out, it is ``levels``.
+    outcomes: tuple[int, ...] = ()
     # Set on the branches of a program that takes an expectation; not a
     # field, so a branch of any other program is made as before.
     values: ClassVar[tuple[Any, ...]] = ()
+
+    def __post_init__(self) -> None:
+        if not self.outcomes and self.levels:
+            object.__setattr__(self, "outcomes", self.levels)
+
+    def __repr__(self) -> str:
+        # The constructor call, without calls or outcomes it does not have.
+        parts = [f"levels={self.levels!r}", f"probability={self.probability!r}"]
+        if self.calls:
+            parts.append(f"calls={self.calls!r}")
+        if self.outcomes != self.levels:
+            parts.append(f"outcomes={self.outcomes!r}")
+        return f"Branch({', '.join(parts)})"
 
     def answers(self, function: str) -> list[Any]:
         """The answers of this branch's calls to *function* (its name), in
@@ -166,7 +192,7 @@ class Branch:
 
 
 @dataclass(repr=False)
-class SimulationResult:
+class SimulationResult(_Printable):
     """The ensemble final state, and per-shot records if shots were taken.
 
     The state spans the qudits the program uses, ``qudits`` (quantum system
@@ -212,28 +238,18 @@ class SimulationResult:
     _states: list[Any] = field(default_factory=list, repr=False)
 
     def __repr__(self) -> str:
-        paths = len(self.branches)
-        parts = [
-            f"qudits {self.qudits}",
-            f"dims {self.dims}",
-            _count(len(self.measurements), "measurement"),
-            f"{paths} branch" if paths == 1 else f"{paths} branches",
-            "no records" if self.records is None else _count(len(self.records), "record"),
-            f"{self.times_ns[0]} to {self.times_ns[1]} ns",
-        ]
-        if self.acceptance != 1.0:
-            parts.append(f"acceptance {self.acceptance:g}")
-        return f"<SimulationResult {', '.join(parts)}>"
+        # Its qudits, times, readouts, branches and shots: cudaq_pulse._text.
+        return _long_repr(self)
 
     def postselect(self, keep: Callable[[Branch], bool], /) -> SimulationResult:
         """The result over the branches *keep* accepts, a test of a
-        ``Branch``, as ``lambda b: b.levels[0] == 0`` or ``lambda b:
+        ``Branch``, as ``lambda b: b.outcomes[0] == 0`` or ``lambda b:
         b.answers("herald")[-1]``: its state is theirs, normalized, each
         kept branch's probability is divided by their total, which is the
         result's ``acceptance`` (times this result's), and ``records``
-        holds the kept branches' shots. Where branches of the same levels
+        holds the kept branches' shots. Where branches of the same outcomes
         are both kept and not (calls that took IQ points, or timeouts with
-        ``latency_branching``), a shot's levels do not say which it took,
+        ``latency_branching``), a shot's outcomes do not say which it took,
         and ``records`` is ``None``.
 
         A test that keeps no branch raises ``InvalidValueError``. A result
@@ -251,7 +267,7 @@ class SimulationResult:
 
             qs = cudaq_pulse.quantum_system("transmon_surface17")
             result = cudaq_pulse.simulate(half_pi, qs.qudits[0])
-            kept = result.postselect(lambda b: b.levels[0] == 0)
+            kept = result.postselect(lambda b: b.outcomes[0] == 0)
             print(round(kept.acceptance, 3))                        # 0.5
             print([round(p, 3) for p in kept.level_populations()])  # [1.0, 0.0, 0.0]"""
         if not callable(keep):
@@ -284,8 +300,9 @@ class SimulationResult:
         records = self.records
         true_records = self.true_records
         if records is not None:
-            taken = {b.levels for b, k in zip(branches, kept, strict=True) if k}
-            if taken.isdisjoint(b.levels for b, k in zip(branches, kept, strict=True) if not k):
+            # The records hold what each shot reported: its branch's outcomes.
+            taken = {b.outcomes for b, k in zip(branches, kept, strict=True) if k}
+            if taken.isdisjoint(b.outcomes for b, k in zip(branches, kept, strict=True) if not k):
                 rows = [tuple(row) in taken for row in records.tolist()]
                 if rows:
                     chosen = np.array(rows, dtype=bool)
@@ -311,6 +328,8 @@ class SimulationResult:
             true_records=true_records,
             _states=[s for s, k in zip(states, kept, strict=True) if k],
         )
+        if "_labels" in self.__dict__:
+            vars(out)["_labels"] = self.__dict__["_labels"]
         if "_expected" in self.__dict__:
             from ._expectations import kept as with_values
 
@@ -765,7 +784,7 @@ def simulate(
                     f"got {type(program).__name__}"
                 )
             lowered = program.lower(*args)
-        return _simulate_lowered(
+        result = _simulate_lowered(
             lowered,
             levels=levels,
             initial_state=initial_state,
@@ -782,9 +801,21 @@ def simulate(
             quantum_system=quantum_system,
             branches=branches,
         )
+        _label(result, lowered.quantum_system)
+        return result
     except PulseError as error:
         _short_traceback(error)
         raise
+
+
+def _label(result: SimulationResult, system: Any) -> None:
+    """Keep on *result* the label of each qudit it holds, which its print
+    names them by: not a field."""
+    physical = system.physical_qudits
+    try:
+        vars(result)["_labels"] = {q: physical[q].label for q in result.qudits}
+    except (IndexError, KeyError, AttributeError, TypeError):
+        pass
 
 
 def _simulate_lowered(
@@ -1969,15 +2000,22 @@ def _simulate_tree(
         outcomes = [-1] * len(measurements)
         for key, k in leaf.path:
             outcomes[column[key]] = k
+        # The level each measured qudit was in; under a readout model the
+        # path holds what was reported.
+        true = list(outcomes)
+        if leaf.truth:
+            for key, k in leaf.path:
+                true[column[key]] = leaf.truth.get(key, k)
         branches.append(
-            Branch(tuple(outcomes), float(np.real(np.trace(density))), tuple(leaf.calls))
+            Branch(
+                tuple(true),
+                float(np.real(np.trace(density))),
+                tuple(leaf.calls),
+                tuple(outcomes),
+            )
         )
         rows.extend([outcomes] * leaf.count)
         if true_rows is not None:
-            true = [-1] * len(measurements)
-            truth = leaf.truth or {}
-            for key, k in leaf.path:
-                true[column[key]] = truth.get(key, k)
             true_rows.append(true)
             shots.append(leaf.count)
     records = true_records = None

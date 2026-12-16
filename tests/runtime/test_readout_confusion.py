@@ -62,7 +62,7 @@ def measure(q):
 def _by_levels(result):
     total: dict = {}
     for branch in result.branches:
-        total[branch.levels] = total.get(branch.levels, 0.0) + branch.probability
+        total[branch.outcomes] = total.get(branch.outcomes, 0.0) + branch.probability
     return total
 
 
@@ -148,8 +148,8 @@ def test_a_matrix_given_to_simulate_replaces_the_quantum_systems():
     for key in (0, q0, np.int64(0)):
         result = pulse.simulate(low, readout={key: [[1.0, 0.0], [0.0, 1.0]]}, levels=2)
         by_qudit = {m.qudit: i for i, m in enumerate(result.measurements)}
-        reported_one = sum(b.probability for b in result.branches if b.levels[by_qudit[0]] == 1)
-        other = sum(b.probability for b in result.branches if b.levels[by_qudit[1]] == 1)
+        reported_one = sum(b.probability for b in result.branches if b.outcomes[by_qudit[0]] == 1)
+        other = sum(b.probability for b in result.branches if b.outcomes[by_qudit[1]] == 1)
         assert reported_one == pytest.approx(0.0) and other == pytest.approx(0.5)
     # The system's matrix is untouched.
     assert qs.physical_qudits[0].readout.confusion == ((0.5, 0.5), (0.5, 0.5))
@@ -234,7 +234,7 @@ def test_postselection_keeps_the_true_levels_of_the_shots_it_keeps():
     qs = _system(M)
     low = pulse.compile(flip_on_report, quantum_system=qs).lower(qs.qudits[0])
     run = pulse.simulate(low, readout="model", levels=2, shots_count=2000, seed=5)
-    kept = run.postselect(lambda b: b.levels[0] == 1)
+    kept = run.postselect(lambda b: b.outcomes[0] == 1)
     assert kept.records is not None and len(kept.records) == len(kept.true_records)
     assert set(kept.records[:, 0].tolist()) == {1}
     assert np.array_equal(kept.true_records[:, 1], np.ones(len(kept.records), dtype=np.int64))

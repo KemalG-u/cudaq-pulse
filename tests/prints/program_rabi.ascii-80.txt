@@ -1,0 +1,6 @@
+rabi_with_readout on transmon_surface17 | 550 ns (1,100 cycles at 2 GHz)
+2 pulses | exact timing
+              0                                     550 ns
+D1 drive   L0 ####........................................ 1 pulse, 50 ns busy
+D1 readout L1 ....======================================== 1 pulse, 500 ns busy
+              # drive  = readout  . idle

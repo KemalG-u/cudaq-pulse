@@ -59,7 +59,14 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .._device import QuantumSystem, Qudit, _Handles
-from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _count, _hide
+from .._errors import (
+    InvalidTypeError,
+    InvalidValueError,
+    UnsupportedError,
+    _hide,
+    _long_repr,
+    _Printable,
+)
 from .._units import Time
 from ..compiler import _COPIED_SLOTS, _copied_slots
 from .base import (
@@ -325,7 +332,7 @@ class _Switches:
 
 
 @dataclasses.dataclass(frozen=True)
-class OrnsteinUhlenbeck:
+class OrnsteinUhlenbeck(_Printable):
     """An offset that wanders and returns: a stationary Gaussian process of
     standard deviation ``sigma`` (in the parameter's unit) and correlation
     time ``correlation_time``, at 0 at age 0 (a freshly calibrated chip).
@@ -351,7 +358,7 @@ class OrnsteinUhlenbeck:
 
 
 @dataclasses.dataclass(frozen=True)
-class Telegraph:
+class Telegraph(_Printable):
     """A value switching at random between its calibrated value and
     ``low_fraction`` of it, staying a mean ``dwell_time`` in each and
     starting at the calibrated value, as T1 does when a two-level defect
@@ -378,7 +385,7 @@ class Telegraph:
 
 
 @dataclasses.dataclass(frozen=True)
-class RandomWalk:
+class RandomWalk(_Printable):
     """A random walk from the calibrated value: ``sigma`` (in the
     parameter's unit) per square root of ``per``, so its variance at age t
     is ``sigma**2 * t / per``."""
@@ -400,7 +407,7 @@ class RandomWalk:
 
 
 @dataclasses.dataclass(frozen=True)
-class ConstantRate:
+class ConstantRate(_Printable):
     """A drift at a constant rate, drawn once per parameter: normal with
     standard deviation ``sigma`` (in the parameter's unit) per ``per``, so
     the value at age t is the calibrated one plus ``rate * t / per``."""
@@ -420,7 +427,7 @@ class ConstantRate:
 
 
 @dataclasses.dataclass(frozen=True)
-class LogWalk:
+class LogWalk(_Printable):
     """The calibrated value times ``exp`` of a random walk of ``sigma`` per
     square root of ``per``: a value that stays positive and whose spread
     grows with age, with mean ``exp(sigma**2 * t / per / 2)`` times the
@@ -481,7 +488,7 @@ def _hour() -> Time:
 
 
 @dataclasses.dataclass(frozen=True)
-class ParameterDrift:
+class ParameterDrift(_Printable):
     """Typical transmon laws for one qudit: its frequency, T1 and drive
     amplitude drift independently, each part ``None`` to leave it fixed.
     ``Drift({4: ParameterDrift()})`` gives them to qudit 4, and
@@ -573,7 +580,7 @@ def _target_name(target: Any) -> str:
     return f"qudit {target}" if target.__class__ is int else f"the coupling {target}"
 
 
-class Drift:
+class Drift(_Printable):
     """A function from time to quantum system: laws on named parameters
     and a seed (see the module docstring). ``drift(qs, age)`` is *qs* at
     *age*, a ``Time`` of 0 or more: it compiles as *qs* and ``simulate``
@@ -914,10 +921,7 @@ class _DriftingQuantumSystem(QuantumSystem):
         return (_rebuilt, (self._twin, self._true, self._true_couplings, self._age_ns))
 
     def __repr__(self) -> str:
-        return (
-            f"<QuantumSystem {self.name} ({_count(len(self.layout), 'qudit')}) at drift age "
-            f"{Time(self._age_ns)}>"
-        )
+        return f"{_long_repr(self)[:-1]}, at drift age {Time(self._age_ns)}>"
 
 
 _WITH_DEFINITIONS: list[type[_DriftingQuantumSystem]] = []

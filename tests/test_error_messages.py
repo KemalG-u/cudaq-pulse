@@ -322,4 +322,4 @@ def test_registers_of_a_systems_qudits_index_as_before():
     assert register[np.int64(3)] is register[-1] is handles[3]
     assert register[[1, 0]] == handles[[1, 0]]
     assert register[1:] == handles[1:4]
-    assert repr(register) == "Register([0, 1, 2, 3])"
+    assert repr(register) == "<Register of 4 qudits D1-D4 of transmon_surface17>"

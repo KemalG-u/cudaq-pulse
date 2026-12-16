@@ -82,7 +82,15 @@ Build the pair with a 3 MHz coupling between them:
 .. code-block:: text
    :class: output
 
-   <QuantumSystem my_pair (2 qudits)>
+   QuantumSystem my_pair · 2 qudits · 1 coupling · clock 2 GHz · TransmonModel
+   no control system (one ideal controller per line)
+
+    qudit        f01     T1    T2*  couplings
+    0        5.1 GHz  60 us  40 us          1
+    1        5.3 GHz  45 us  30 us          1
+
+   couplings (1; 3 MHz)
+     0 ─ 1
 
 What the numbers mean:
 

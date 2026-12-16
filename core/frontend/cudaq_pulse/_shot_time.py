@@ -19,7 +19,7 @@ from dataclasses import dataclass, fields
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from ._errors import InvalidTypeError, InvalidValueError, _hide
+from ._errors import InvalidTypeError, InvalidValueError, _hide, _Printable
 from ._units import Time, as_nanoseconds
 
 # pytest leaves this module's lines out of a PulseError's traceback.
@@ -34,7 +34,7 @@ __all__ = ["Shot"]
 
 
 @dataclass(frozen=True, kw_only=True)
-class Shot:
+class Shot(_Printable):
     """What one shot costs a controller beside its program
     (``Controller(shot=Shot(...))``), each a time or a number of ns, held
     in ns: ``Shot(overhead=2 * pulse.us, result_transfer=50 * pulse.ns,

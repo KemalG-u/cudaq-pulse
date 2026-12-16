@@ -94,7 +94,7 @@ def test_the_repr_of_a_systems_qudits_names_the_system_and_the_count():
     big = pulse.quantum_system("transmon_lattice:1000").qudits
     assert "object at" not in repr(big)
     assert len(repr(big)) < 60
-    assert repr(big[0:3]) == "Register([0, 1, 2])"
+    assert repr(big[0:3]) == "<Register of 3 qudits Q0-Q2 of transmon_lattice:1000>"
 
 
 @pytest.mark.level3

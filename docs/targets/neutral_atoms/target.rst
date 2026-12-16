@@ -152,7 +152,7 @@ with both atoms in level 2 by h V and moves no other state:
 .. code-block:: text
    :class: output
 
-   ResidualZZ(qudits=(0, 1), rate_hz=50000000.0, levels=(2, 2))
+   ResidualZZ · qudits (0, 1) · rate 50 MHz · levels (2, 2)
 
 Both atoms start in level 1 and are driven at once on their 1-2 tones.
 Without the term each turns on its own, and the pair ends mostly with both

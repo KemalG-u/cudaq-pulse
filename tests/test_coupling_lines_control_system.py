@@ -385,12 +385,12 @@ def test_a_check_leaves_the_kernel_as_it_was():
 
 def test_what_a_controller_supports_is_asked_of_a_coupling_line():
     assert _refused(flux, _box(CouplingLine(0), supports=["readout"])) == [
-        "controllers[0]: the drive on line 1 (qudit 1) at cycle 20 needs 'play', which the "
+        "controllers[0]: the drive on line 1 (qudit 1) at cycle 20 needs 'drive', which the "
         "controller does not support; run that part of the program on a controller that "
-        "supports it, or write it without 'play'",
-        "controllers[0]: the drive on line 0 (coupling of qudit 0) at cycle 0 needs 'play', "
+        "supports it, or write it without 'drive'",
+        "controllers[0]: the drive on line 0 (coupling of qudit 0) at cycle 0 needs 'drive', "
         "which the controller does not support; run that part of the program on a controller "
-        "that supports it, or write it without 'play'",
+        "that supports it, or write it without 'drive'",
     ]
 
     @pulse.kernel

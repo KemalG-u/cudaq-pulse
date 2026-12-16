@@ -414,7 +414,10 @@ def test_the_system_at_an_age_compiles_as_the_system_it_was_made_from():
     assert aged == qs and hash(aged) == hash(qs) and aged.fingerprint == qs.fingerprint
     assert aged.calibration == qs.calibration and aged.as_dict() == qs.as_dict()
     assert aged.physical_qudits == qs.physical_qudits
-    assert repr(aged) == "<QuantumSystem transmon_surface17 (17 qudits) at drift age 3600 s>"
+    assert repr(aged) == (
+        "<QuantumSystem transmon_surface17: 17 qudits D1-D9 X1-X4 Z1-Z4, 24 couplings, 2 GHz, "
+        "at drift age 3600 s>"
+    )
     # A system without drift has its calibrated values as true ones.
     assert qs.true_qudits is qs.physical_qudits and qs.true_couplings == qs.couplings
     # A system at an age gives another age from its own calibrated values.
@@ -457,11 +460,13 @@ def test_programs_are_shared_and_bound_to_the_system_lowered_for():
 
 def test_a_quantum_system_of_one_qudit_says_qudit_in_its_repr():
     one = pulse.quantum_system("transmon_lattice:1")
-    assert repr(one) == "<QuantumSystem transmon_lattice:1 (1 qudit)>"
+    assert repr(one) == "<QuantumSystem transmon_lattice:1: 1 qudit Q0, 0 couplings, 2 GHz>"
     two = pulse.quantum_system("transmon_lattice:2")
-    assert repr(two) == "<QuantumSystem transmon_lattice:2 (2 qudits)>"
+    assert repr(two) == "<QuantumSystem transmon_lattice:2: 2 qudits Q0 Q1, 1 coupling, 2 GHz>"
     aged = Drift({0: ParameterDrift()}, seed=1)(one, H)
-    assert repr(aged) == "<QuantumSystem transmon_lattice:1 (1 qudit) at drift age 3600 s>"
+    assert repr(aged) == (
+        "<QuantumSystem transmon_lattice:1: 1 qudit Q0, 0 couplings, 2 GHz, at drift age 3600 s>"
+    )
 
 
 def test_simulate_plays_the_true_values_and_moves_no_time():

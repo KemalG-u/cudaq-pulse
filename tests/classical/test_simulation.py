@@ -66,7 +66,7 @@ def _by_outcome(result):
     report but different true levels are separate branches)."""
     total: dict = {}
     for branch in result.branches:
-        total[branch.levels] = total.get(branch.levels, 0.0) + branch.probability
+        total[branch.outcomes] = total.get(branch.outcomes, 0.0) + branch.probability
     return total
 
 

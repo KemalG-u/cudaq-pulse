@@ -25,6 +25,7 @@ from ._errors import (
     UnsupportedError,
     _closest,
     _hide,
+    _Printable,
 )
 from .compiler import _DEFAULT_MACHINE, CompileOptions
 from .kernel._kernel import CompiledKernel
@@ -173,7 +174,7 @@ def _stagger(value: Any) -> bool | tuple[tuple[Qudit, ...], ...]:
     return groups
 
 
-class IdleReplacement:
+class IdleReplacement(_Printable):
     """What ``compiled.replace_idle(rule)`` replaces idle time with.
 
     *fill* is a ``@pulse.kernel`` that takes ``(qudit, window)``: the idle

@@ -70,7 +70,19 @@ The kernel here is the calibrated X of ``transmon_surface17``:
 .. code-block:: text
    :class: output
 
-   <KernelMap of qudits (0,) at levels (3,)>
+   KernelMap qudit 0 (3 levels), closest gate X, error 7.57e-04 · leakage 1.45e-04
+   Pauli error X 3.45e-04, Y 3.05e-04, Z 2.68e-04
+   superoperator |S|, 9×9
+             ██
+           ██
+               ██
+       ██
+     ██
+         ██
+                   ██
+                 ██
+                     ██
+     ' ' below 0.125, '░' 0.125+, '▒' 0.375+, '▓' 0.625+, '█' 0.875+
    error 7.57e-04, leakage 1.45e-04
    X: 3.45e-04
    Y: 3.05e-04
@@ -338,7 +350,7 @@ of the outcomes from the same branch probabilities.
    result.density_matrix   # ensemble state at the end
    result.level_population(1)   # P(1) of the one qudit; level_population(1, qudit=q) for one of several
    result.level_populations()   # [P(0), P(1), P(2)] for a three-level qudit
-   result.branches         # [Branch(levels=(0,), probability=0.5, calls=()), ...]
+   result.branches         # [Branch(levels=(0,), probability=0.5), ...]; print(result) draws them
    result.records          # one row of outcomes per shot
 
 ``density_matrix`` is given in the reference that rotates at each simulated
@@ -365,7 +377,7 @@ post-selected on its outcome or on a classical call's answer:
 
 .. code-block:: python
 
-   kept = result.postselect(lambda b: b.levels[0] == 0)   # the shots that read 0
+   kept = result.postselect(lambda b: b.outcomes[0] == 0)   # the shots that read 0
    kept.acceptance            # their probability, 0 to 1
    kept.density_matrix        # their state, of trace 1
    kept.level_populations()

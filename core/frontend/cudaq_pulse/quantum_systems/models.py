@@ -22,7 +22,7 @@ from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _hide
+from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _hide, _Printable
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 __all__ = ["OscillatorModel", "SimulationModel", "TransmonModel"]
 
 
-class SimulationModel:
+class SimulationModel(_Printable):
     """A model of a system's qudits, with ``levels`` levels each.
 
     The base model describes qudits by their 0-1 frequency alone, as evenly

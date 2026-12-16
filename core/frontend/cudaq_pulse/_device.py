@@ -34,6 +34,8 @@ from ._errors import (
     _closest,
     _count,
     _hide,
+    _long_repr,
+    _Printable,
     _public_name,
     _ranges,
     _short_traceback,
@@ -185,7 +187,7 @@ def _fingerprint(target: _Description, layout: tuple[int, ...], calibration: Any
     return _blake2b(repr(content).encode(), digest_size=16).hexdigest()
 
 
-class Qudit:
+class Qudit(_Printable):
     """A handle naming one carrier of a quantum system.
 
     ``index`` is the carrier's index in the quantum system (the layout is applied
@@ -243,9 +245,8 @@ class Qudit:
         return None
 
     def __repr__(self) -> str:
-        return (
-            f"<Qudit {self.logical} -> {self.carrier} {self.index} of {self.quantum_system.name}>"
-        )
+        # Its label, index and quantum system: cudaq_pulse._text.
+        return _long_repr(self)
 
     if TYPE_CHECKING:
 
@@ -278,7 +279,7 @@ class Qudit:
         return self.quantum_system._description.qudits[self.index].get_calibration(gate, transition)
 
 
-class Register(Sequence[Qudit]):
+class Register(Sequence[Qudit], _Printable):
     """An ordered selection of qudit handles of one quantum system.
 
     Make one from a system's qudits: ``qs.qudits[0:4]`` takes the first
@@ -356,7 +357,7 @@ class Register(Sequence[Qudit]):
         return (type(self), (self._qudits,))
 
     def __repr__(self) -> str:
-        return f"Register({[q.logical for q in self._qudits]})"
+        return _long_repr(self)
 
 
 # A register of *qudits*, handles of a register already, so not checked again.
@@ -366,7 +367,7 @@ def _register(qudits: Sequence[Qudit]) -> Register:
     return register
 
 
-class _Handles:
+class _Handles(_Printable):
     """``qs.qudits``: index with an int, a list of ints or a slice."""
 
     __slots__ = ("_all",)
@@ -392,10 +393,9 @@ class _Handles:
     def __reduce__(self) -> tuple[Any, ...]:
         return (_Handles, (self._all._qudits,))
 
-    # One line for any size; a system with no qudits has no handle to name it.
+    # One line for any size: the labels, cut short.
     def __repr__(self) -> str:
-        n = _count(len(self), "qudit")
-        return f"<{n} of {self._all._qudits[0].quantum_system.name}>" if len(self) else f"<{n}>"
+        return _long_repr(self)
 
 
 class _DeviceRegister(Register):
@@ -438,7 +438,7 @@ def _not_an_index(index: Any) -> InvalidTypeError:
     )
 
 
-class QuantumSystem:
+class QuantumSystem(_Printable):
     """A read-only machine description; see the module docstring.
 
     ``clock_ghz`` is the program clock: kernels count time in its cycles.
@@ -1040,7 +1040,8 @@ class QuantumSystem:
         return device_reduce(self)
 
     def __repr__(self) -> str:
-        return f"<QuantumSystem {self.name} ({_count(len(self.layout), 'qudit')})>"
+        # Its qudits, couplings, clock and control system: cudaq_pulse._text.
+        return _long_repr(self)
 
 
 # The types of readout frequencies that are frequencies in Hz (or none

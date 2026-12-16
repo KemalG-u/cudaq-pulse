@@ -1105,6 +1105,8 @@ def _capabilities(
             return
         name = _label(index, controller) if several else f"controllers[{index}]"
         line = event["line"]
+        # Said in the API's word: the format's "play" is a drive.
+        word = "drive" if capability == "play" else capability
         if line in coupling:
             where = f"the {event['kind']} on line {line} ({_what(table[line].qudits)})"
         else:
@@ -1112,19 +1114,19 @@ def _capabilities(
         if bare:
             tail = (
                 f", which the one Controller compile() was given does not support; write "
-                f"that part of the program without {capability!r}, or {_DESCRIBE}"
+                f"that part of the program without {word!r}, or {_DESCRIBE}"
             )
         else:
             tail = (
                 ", which the controller does not support; run that part of the "
-                f"program on a controller that supports it, or write it without {capability!r}"
+                f"program on a controller that supports it, or write it without {word!r}"
             )
         start = event["start_cycles"]
         if start is None:
-            text = keys.say(lambda: f"{name}: {where} needs {capability!r}{tail}")
+            text = keys.say(lambda: f"{name}: {where} needs {word!r}{tail}")
         else:
             text = keys.say(
-                lambda s: f"{name}: {where} at cycle {s} needs {capability!r}{tail}",
+                lambda s: f"{name}: {where} at cycle {s} needs {word!r}{tail}",
                 (start, keys(event)),
             )
         seen = text if type(text) is str else text.render(0)

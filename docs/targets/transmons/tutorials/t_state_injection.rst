@@ -84,7 +84,7 @@ This tutorial uses D5, the middle data qubit of the 17-qubit model:
 .. code-block:: text
    :class: output
 
-   VirtualZ(phase_rad=0.7853981633974483)
+   VirtualZ · phase 0.7854 rad
 
 Preparing ``|T>`` takes a π/2 pulse about Y, which turns the ground state
 into ``|+>``, and then the T gate. List what the schedule plays:

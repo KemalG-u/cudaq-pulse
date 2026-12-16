@@ -114,13 +114,11 @@ each such point is a *break*:
    :class: fragment
 
    scheduled = pulse.compile(follow, control_system=control_system).lower(q0, q1)
-   print(scheduled)
    print(scheduled.timing)
 
 .. code-block:: text
    :class: output
 
-   <ScheduledKernel 13 ops on transmon_surface17>
    elastic: timing can move at 1 point; exact up to cycle 1224
      follow.py:18  wait on q1.drive, its length an answer of next_gap (40 to 200 cycles)
          what follows starts 0 to 160 cycles later

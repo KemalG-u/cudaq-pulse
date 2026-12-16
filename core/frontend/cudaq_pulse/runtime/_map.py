@@ -35,6 +35,8 @@ from .._errors import (
     PulseError,
     UnsupportedError,
     _hide,
+    _long_repr,
+    _Printable,
     _short_traceback,
 )
 
@@ -78,7 +80,7 @@ _GATES: dict[str, Callable[[], npt.NDArray[np.complex128]]] = {
 }
 
 
-class KernelMap:
+class KernelMap(_Printable):
     """What one run of a program does to any state of its qudits, seen from
     the program's tones (``pulse.simulate_map`` makes one).
 
@@ -260,7 +262,8 @@ class KernelMap:
         }
 
     def __repr__(self) -> str:
-        return f"<KernelMap of qudits {self.qudits} at levels {self.levels}>"
+        # Its qudits, levels and the gate it is closest to: cudaq_pulse._text.
+        return _long_repr(self)
 
 
 # The outcome paths a map walks to find the tones at the end; past this, a

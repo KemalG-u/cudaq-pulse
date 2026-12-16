@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .._errors import InvalidTypeError, InvalidValueError, _hide
+from .._errors import InvalidTypeError, InvalidValueError, _hide, _Printable
 from .._units import Time
 
 # pytest leaves this module's lines out of a PulseError's traceback.
@@ -24,7 +24,7 @@ __all__ = ["Link"]
 
 
 @dataclass(frozen=True)
-class Link:
+class Link(_Printable):
     """What one link to a classical service costs, for scheduling.
 
     ``fixed_ns`` is the fixed cost of sending a request and ``bytes_per_ns``

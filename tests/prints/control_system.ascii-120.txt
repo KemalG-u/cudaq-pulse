@@ -1,0 +1,9 @@
+ControlSystem | 2 controllers | 1 link
++- controllers[0] ------------------+                  +- controllers[1] ------------------+
+| reference.controller 1            |    'feedback'    | reference.controller 1            |
+| drive lines   0 1                 | <--------------> | drive lines   2 3                 |
+| readout lines 0 1                 |   40 ns fixed    | readout lines 2 3                 |
+| waveform memory 1,048,576 samples |  20 ns to feed   | waveform memory 1,048,576 samples |
+| up to 16 tones a line             |     64 slots     | up to 16 tones a line             |
++-----------------------------------+                  +-----------------------------------+
+supports: drive, readout, wait, sync, call, answer, branch, runtime tone update, forward outcome, loop

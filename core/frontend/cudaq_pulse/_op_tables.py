@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import FrozenInstanceError
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from ._errors import InvalidValueError, NotFoundError, _hide
+from ._errors import InvalidValueError, NotFoundError, _hide, _Printable
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -36,7 +36,7 @@ _COUNTED = (
 _PROCESSOR_OPS = (*_COUNTED, "loop")
 
 
-class _OpTable:
+class _OpTable(_Printable):
     """A read-only value per class of operation: ``table.div``, or
     ``table[pulse.controller.OpClass.DIV]``."""
 

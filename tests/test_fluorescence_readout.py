@@ -40,7 +40,7 @@ def measure(q):
 def _by_outcome(result):
     total: dict = {}
     for branch in result.branches:
-        total[branch.levels] = total.get(branch.levels, 0.0) + branch.probability
+        total[branch.outcomes] = total.get(branch.outcomes, 0.0) + branch.probability
     return total
 
 

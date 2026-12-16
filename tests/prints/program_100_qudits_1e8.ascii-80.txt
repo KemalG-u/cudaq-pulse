@@ -1,0 +1,8 @@
+rounds_of_all on transmon_lattice:100:grid
+22 s (44,000,000,000 cycles at 2 GHz) | 20,000,000,000 pulses | exact timing
+rolled loop x100,000,000 of 220 ns (440 cycles)
+drawn: up to the end of its first round
+                    0                 220 ns
+Q0-Q99 drive   x100 ##...................... 100,000,000 pulses, 2 s busy each
+Q0-Q99 readout x100 ..====================== 100,000,000 pulses, 20 s busy each
+                    # drive  = readout  . idle

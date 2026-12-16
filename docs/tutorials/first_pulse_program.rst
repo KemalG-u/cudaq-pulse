@@ -123,7 +123,13 @@ machine. It holds:
       .. code-block:: text
          :class: output
 
-         <Qudit 0 -> qudit 0 of transmon_surface17>
+         Qudit D1 (0) of transmon_surface17 · f01 3.885 GHz · anharmonicity -184 MHz · T1 29.1 us · T2* 35 us
+           T2 echo 46.2 us · thermal population 0.021
+           drive: MicrowaveDrive
+           readout: DispersiveReadout · frequency 6.769 GHz · dispersive shift -2 MHz · linewidth 6.3 MHz
+             confusion ((0.9987, 0.001282), (0.001282, 0.9987))
+           tuning: FluxTuning · ec 165.2 MHz · ej max 26.01 GHz · asymmetry 0.479 · idle flux 0.5
+           calibrated: x, readout, x on 1-2
          0-1 transition: 3.885 GHz
          clock:          2.0 GHz
 
@@ -233,7 +239,10 @@ machine. It holds:
       .. code-block:: text
          :class: output
 
-         <Qudit 0 -> qudit 0 of one-atom>
+         Qudit 0 of one-atom · T1 150 us · T2* 4 us
+           drive: Drive · amplitude scale 0.01257 rad/ns
+           readout: FluorescenceReadout · error 1to0 0.02 · error 0to1 0.01
+           site 0
          NeutralAtomModel(c6_hz_um6=862690000000.0)
          clock: 1.0 GHz
 

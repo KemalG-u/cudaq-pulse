@@ -27,7 +27,7 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 
-from .._errors import InvalidValueError, _hide
+from .._errors import InvalidValueError, _hide, _Printable
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -41,7 +41,7 @@ _GOLDEN = (math.sqrt(5.0) - 1.0) / 2.0
 
 
 @dataclass(frozen=True)
-class TransmonCircuit:
+class TransmonCircuit(_Printable):
     """An asymmetric-SQUID transmon; ``asymmetry`` is d = (E_J2 - E_J1) / E_JSigma.
 
     Flux is in flux quanta; f01 falls monotonically from Phi = 0 to Phi = 1/2,
@@ -140,7 +140,7 @@ class TransmonCircuit:
 
 
 @dataclass(frozen=True)
-class ChargeCoupledPair:
+class ChargeCoupledPair(_Printable):
     """Two transmons coupled by g_c n_a n_b. Product states are ``|i_a i_b>``.
 
     With the data (lower-frequency) transmon as ``a`` and the auxiliary as

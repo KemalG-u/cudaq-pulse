@@ -30,6 +30,7 @@ from .._errors import (
     UnsupportedError,
     _count,
     _hide,
+    _Printable,
 )
 from .models import OscillatorModel, SimulationModel, TransmonModel
 
@@ -69,7 +70,7 @@ class _Field(int):
         return component._values[self]
 
 
-class _Component:
+class _Component(_Printable):
     """A read-only value of named fields (``_fields``, the keywords of its
     ``__init__``), held in ``_values`` and read through ``_Field``
     descriptors, compared, hashed, pickled and printed by them.
@@ -835,6 +836,21 @@ def _rabi_rate(qudit: PhysicalQudit, at: tuple[int, int]) -> float:
     return scale
 
 
+# What a PhysicalQudit's repr names at their defaults too, and the defaults.
+_ALWAYS_SHOWN = frozenset(("index", "frequency_hz", "t1_us", "t2_star_us"))
+_QUDIT_DEFAULTS: dict[str, Any] = {
+    "anharmonicity_hz": None,
+    "label": "",
+    "drive": None,
+    "readout": None,
+    "t2_echo_us": None,
+    "thermal_population": 0.0,
+    "calibrations": {},
+    "metadata": {},
+    "site": None,
+}
+
+
 class _QuditFields:
     """The fields of a ``PhysicalQudit``, which its ``__init__`` stores through
     this class: the same layout, without PhysicalQudit's read-only ``__setattr__``."""
@@ -896,7 +912,7 @@ _QuditFields._circuit_hz = _QuditFields.__dict__["frequency_hz"]
 _QUDIT_STATE = attrgetter(*_QuditFields.__slots__[:-2])
 
 
-class PhysicalQudit(_QuditFields):
+class PhysicalQudit(_QuditFields, _Printable):
     """One qudit of a quantum system.
 
     ``frequency_hz`` is its 0-1 frequency, more than 0. ``None`` says the
@@ -1035,12 +1051,14 @@ class PhysicalQudit(_QuditFields):
         return hash((self.index, self.frequency_hz, self.label))
 
     def __repr__(self) -> str:
-        shown = ", ".join(
-            f"{n.lstrip('_')}={_plain_value(getattr(self, n))!r}"
-            for n in _QuditFields.__slots__
-            if n != "site" or self.site is not None
-        )
-        return f"{type(self).__name__}({shown})"
+        # The four fields every qudit gives, then those not at their defaults.
+        shown = []
+        for n in _QuditFields.__slots__:
+            value = _plain_value(getattr(self, n))
+            if n not in _ALWAYS_SHOWN and value == _QUDIT_DEFAULTS.get(n.lstrip("_")):
+                continue
+            shown.append(f"{n.lstrip('_')}={value!r}")
+        return f"{type(self).__name__}({', '.join(shown)})"
 
     def __reduce__(self) -> tuple[Any, ...]:
         # Most fields are keyword-only: a new instance takes them as state.
@@ -1181,6 +1199,12 @@ class Offset(float):
 
     __slots__ = ()
 
+    def __str__(self) -> str:
+        from .._text import hz
+
+        value = float(self)
+        return f"{'+' if value >= 0 else ''}{hz(value)} offset"
+
     def __eq__(self, other: object) -> bool:
         if other.__class__ is Offset:
             return float.__eq__(self, other)
@@ -1309,7 +1333,7 @@ class _OwnCarrierQudit(_HeldQudit):
     _frame_hz = 0.0
 
 
-class Coupling:
+class Coupling(_Printable):
     """A coupling of the qudits ``qudits`` of a quantum system: two in this
     release, by the system's qudit index, in the order the coupling names
     them (``transmon_surface17``'s are (auxiliary, data)).
@@ -1427,10 +1451,10 @@ class Coupling:
         return hash((self.qudits, self.strength_hz))
 
     def __repr__(self) -> str:
-        return (
-            f"{type(self).__name__}(qudits={self.qudits!r}, strength_hz={self.strength_hz!r}, "
-            f"calibrations={_plain_value(self._calibrations)!r})"
-        )
+        calibrations = _plain_value(self._calibrations)
+        given = f", calibrations={calibrations!r}" if calibrations else ""
+        name = type(self).__name__
+        return f"{name}(qudits={self.qudits!r}, strength_hz={self.strength_hz!r}{given})"
 
     def __reduce__(self) -> tuple[Any, ...]:
         return (type(self), (self.qudits, self.strength_hz, self._calibrations))
@@ -1494,7 +1518,7 @@ class Coupling:
 
 
 @_dataclass_when_used(frozen=True)
-class ResidualZZ:
+class ResidualZZ(_Printable):
     """Residual ZZ between the qudits ``qudits`` (two, by the system's qudit
     index), in addition to what the couplings produce.
 
@@ -1538,7 +1562,7 @@ class ResidualZZ:
 
 
 @_dataclass_when_used(frozen=True)
-class ReadoutCrosstalk:
+class ReadoutCrosstalk(_Printable):
     """The shift a readout of qudit ``resonator_of`` gives qudit ``qudit``
     (each by the system's qudit index) through the photons in its resonator.
 

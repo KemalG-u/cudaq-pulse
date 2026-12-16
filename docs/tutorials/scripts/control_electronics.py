@@ -706,7 +706,7 @@ report = backends.validate("sequencer")
 print(report)
 
 # Prints, wrapped here, with ... for text left out:
-#   PASS play
+#   PASS drive
 #   PASS readout
 #   PASS wait
 #   PASS sync

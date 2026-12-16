@@ -355,4 +355,6 @@ exp(-i phase_rad)``: a backend that renders samples multiplies by
 
 **Readout results.** A readout's result is the level measured, 1 for a
 qudit found excited, and ``if result:`` takes its arm then:
-``SimulationResult.branches`` gives the levels of each path.
+``SimulationResult.branches`` gives each path's true levels
+(``Branch.levels``) and the results the program read (``Branch.outcomes``);
+they differ only where a readout model misreads.

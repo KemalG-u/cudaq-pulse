@@ -53,7 +53,10 @@ print(system.model)
 print(f"clock: {system.clock_ghz} GHz")
 
 # Prints:
-#   <Qudit 0 -> qudit 0 of one-atom>
+#   Qudit 0 of one-atom · T1 150 us · T2* 4 us
+#     drive: Drive · amplitude scale 0.01257 rad/ns
+#     readout: FluorescenceReadout · error 1to0 0.02 · error 0to1 0.01
+#     site 0
 #   NeutralAtomModel(c6_hz_um6=862690000000.0)
 #   clock: 1.0 GHz
 

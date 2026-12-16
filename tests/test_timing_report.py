@@ -152,7 +152,9 @@ def test_a_wait_whose_length_is_an_answer_is_one_break_at_its_kernel_line():
     )
     assert repr(timing) == "<Timing elastic: 1 break>"
     # The program's own repr reads nothing of this: it is what it was.
-    assert repr(scheduled) == f"<ScheduledKernel {scheduled.metrics.op_count} ops on ladder:256>"
+    assert repr(scheduled) == (
+        "<ScheduledKernel answer_wait on ladder:256: 692 ns, 3 lines (0 1), 4 pulses>"
+    )
 
 
 @pulse.kernel

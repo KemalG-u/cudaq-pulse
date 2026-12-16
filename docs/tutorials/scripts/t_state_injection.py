@@ -22,7 +22,7 @@ t_gate = qubit.get_calibration(pulse.gates.T)
 print(t_gate)
 
 # Prints:
-#   VirtualZ(phase_rad=0.7853981633974483)
+#   VirtualZ · phase 0.7854 rad
 
 
 @pulse.kernel

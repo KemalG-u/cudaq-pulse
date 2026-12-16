@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import _build_config
-from .._errors import ExecutionError, _hide, _public_name
+from .._errors import ExecutionError, _hide, _Printable, _public_name
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -108,7 +108,7 @@ class GpuDeviceUnavailableError(GpuRuntimeError):
 
 
 @dataclass(frozen=True)
-class GpuRuntime:
+class GpuRuntime(_Printable):
     """A loaded cuDensityMat runtime with at least one usable device."""
 
     #: The cudaq-pulse GPU runtime library, loaded from ``path``. It is the

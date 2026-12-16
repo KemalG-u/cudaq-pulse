@@ -41,7 +41,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import MISSING, asdict, dataclass, fields
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, _hide
+from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, _hide, _Printable
 from . import ClassicalFunction
 
 # pytest leaves this module's lines out of a PulseError's traceback.
@@ -54,7 +54,7 @@ __all__ = ["Estimate", "EstimateLog", "ParameterStore", "Update"]
 
 
 @dataclass(frozen=True)
-class Update:
+class Update(_Printable):
     """One change of a parameter: its new value, the store's version after
     it, and the loop iteration that made it."""
 
@@ -64,7 +64,7 @@ class Update:
     iteration: int | None
 
 
-class ParameterStore:
+class ParameterStore(_Printable):
     """Named calibration parameters, versioned on every change.
 
     ``store[name]`` reads one; ``values(*names)`` reads several in order, for
@@ -175,7 +175,7 @@ class ParameterStore:
 
 
 @dataclass(frozen=True)
-class Estimate:
+class Estimate(_Printable):
     """One estimate of a quantity, with what was true if known."""
 
     iteration: int
@@ -199,7 +199,7 @@ def _number(value: Any, what: str) -> float:
         raise InvalidTypeError(f"{what} must be a number, got {value!r}") from None
 
 
-class EstimateLog:
+class EstimateLog(_Printable):
     """Every estimate a loop made, by quantity."""
 
     def __init__(self) -> None:

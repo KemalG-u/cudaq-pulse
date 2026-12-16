@@ -20,7 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidTypeError, InvalidValueError, _hide
+from .._errors import InvalidTypeError, InvalidValueError, _hide, _Printable
 from ..classical import ClassicalFunction
 
 # pytest leaves this module's lines out of a PulseError's traceback.
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class CallRecord:
+class CallRecord(_Printable):
     """One call a path made: what went in, what came back, in time.
 
     ``function`` is the name it is declared with and ``compiled_name`` the

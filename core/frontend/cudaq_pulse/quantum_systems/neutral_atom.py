@@ -13,7 +13,14 @@ import math
 import numbers
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from .._errors import InvalidTypeError, InvalidValueError, Problem, UnsupportedError, _hide
+from .._errors import (
+    InvalidTypeError,
+    InvalidValueError,
+    Problem,
+    UnsupportedError,
+    _hide,
+    _Printable,
+)
 from .base import Readout, ResidualZZ, _Field, _finite
 from .models import OscillatorModel, SimulationModel
 
@@ -26,7 +33,7 @@ if TYPE_CHECKING:
 __all__ = ["FluorescenceReadout", "NeutralAtomModel"]
 
 
-class NeutralAtomModel(SimulationModel):
+class NeutralAtomModel(SimulationModel, _Printable):
     """Atoms of two levels each, the ground level 0 and a Rydberg level 1,
     which interact only when both are in the Rydberg level.
 
