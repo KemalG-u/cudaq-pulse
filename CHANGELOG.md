@@ -3162,6 +3162,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.load` loads a program on a broadcast drive line, and a compiled
+  program saved as text.** `load` refused any control system with
+  `DriveLine([...], broadcast=True)`, and an entry that allocates its qudits
+  (`pulse.qudit_alloc`), which is how `program.mlir()` writes a program
+  compiled for its qudits. An entry may now allocate them: `qudits=` gives
+  every qudit it allocates (`program.qudits`), and the program loads again as
+  it was compiled, the same schedule, export and simulated state. A broadcast
+  line is named by its lowest qudit or by all its qudits, lowest first, and
+  gets the control system's line and tone; other qudits, or such a line on a
+  control system without one, are a `CompilationError`. The neutral-atom
+  examples (`examples/neutral_atom/`) round-trip.
+
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the

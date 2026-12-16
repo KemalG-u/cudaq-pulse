@@ -115,6 +115,25 @@ def load(
     as for ``compile``; without it, the quantum system's own control system
     is used.
 
+    An entry that takes no qudit may allocate the quantum system's qudits
+    instead (``pulse.qudit_alloc {qudit = k}``), as the module of a program
+    compiled for its qudits does (``program.mlir()``): *qudits* then gives
+    every qudit it allocates, by its index (``program.qudits``), and a
+    qudit it allocates that *qudits* does not give is refused. So a
+    compiled program saved as text loads again as the same program::
+
+        restored = pulse.load(
+            program.mlir(), entry="main",
+            qudits=[system.qudits[k] for k in program.qudits],
+        )
+
+    Such an entry may get a broadcast drive line by all its qudits, lowest
+    first (``pulse.get_drive_line %q0, %q1, %q2``), as a compiled program's
+    module names it, or by its lowest qudit: the line is the control
+    system's, with its tone's frequency, and qudits that are not all those
+    of one broadcast line, or such a line on a control system without one,
+    are refused.
+
     A value argument is an ``f64`` or an ``i64`` that the module names in
     its ``pulse.param_names``, a list of one name per value argument in
     argument order, so that one function loads with any numbers. *values*
@@ -258,11 +277,11 @@ def load(
     refused in its words.
 
     The function and
-    the functions it calls play on the qudits the entry takes and allocate
-    none. A line, a tone and a link stay one from where they start: a
-    branch whose arms give two as one result, a loop that yields another
-    than it takes in, one made by anything but a Pulse or classical
-    operation, ``scf.if`` or ``scf.for``, and a qudit picked by another
+    the functions it calls play on the qudits the entry takes or allocates,
+    and a function the entry calls allocates none. A line, a tone and a
+    link stay one from where they start: a branch whose arms give two as
+    one result, a loop that yields another than it takes in, one made by
+    anything but a Pulse or classical operation, ``scf.if`` or ``scf.for``, and a qudit picked by another
     operation or passed through a branch or a loop are refused. What the
     function returns is dropped: read a record from its
     readout in the export. Attributes another compiler put on the function
@@ -444,8 +463,18 @@ def load(
                 }
                 # A rebind keeps its read and loads a copy; a first load takes it.
                 load_held = builder.load_function if again is None else builder.load_function_from
+                # A function that allocates its qudits gets a drive line of
+                # several qudits only on a control system with a broadcast line.
+                shares = machine._system._shares if machine._system is not None else False
                 generic: Any = load_held(
-                    held, named, target.clock_ghz, len(placed), latencies, keys, devices
+                    held,
+                    named,
+                    target.clock_ghz,
+                    carriers,
+                    latencies,
+                    keys,
+                    devices,
+                    shares is not False and shares.__name__.endswith("_broadcast_lines"),
                 )
                 _, frequencies, readouts = target._frequency_tables(max(carriers) + 1)
                 bound = generic.place_carriers(carriers, frequencies, readouts)
@@ -483,7 +512,14 @@ def load(
                     if isinstance(error, PulseError):
                         raise
                     raise CompilationError(str(error), code="wrong_argument") from None
-            fine_delays = machine._clocked_module(bound, target, clocks, None)
+            try:
+                fine_delays = machine._clocked_module(bound, target, clocks, None)
+            except (RuntimeError, ValueError) as error:
+                if isinstance(error, PulseError):
+                    raise
+                # A broadcast line the function names by qudits that are not
+                # all those of one line of the control system.
+                raise CompilationError(str(error), code="wrong_argument") from None
             if schedule is not None:
                 # Scheduled where a compiled program is: bound, with the control
                 # system's links and clocks on it; the calls the passes placed are

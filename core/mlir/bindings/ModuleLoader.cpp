@@ -197,6 +197,52 @@ public:
   /// and the deepest its calls may nest.
   static constexpr int64_t kMostWritten = int64_t(1) << 20;
   static constexpr size_t kMostCallDepth = 256;
+  /// An entry that allocates its qudits, made to take them: `main` takes
+  /// one slot per carrier, in their order, and each qudit it allocates is
+  /// the slot of its carrier, as an entry that takes its qudits is. A qudit
+  /// that is not among the carriers is refused, and so is a drive line of
+  /// several qudits where the control system has no `broadcast` line. Run
+  /// once `main` is verified: a drive line of several qudits names
+  /// allocations until the slots are bound (place_carriers).
+  static void takeAllocated(mlir::func::FuncOp main,
+                            const std::vector<int64_t> &carriers,
+                            bool broadcast, const std::string &entry) {
+    llvm::SmallVector<pulse::QuditAllocOp> allocations;
+    main.walk([&](pulse::QuditAllocOp alloc) { allocations.push_back(alloc); });
+    mlir::Block &body = main.getBody().front();
+    mlir::MLIRContext *ctx = main.getContext();
+    auto type = pulse::QuditType::get(ctx);
+    unsigned first = body.getNumArguments();
+    for (size_t i = 0; i < carriers.size(); ++i)
+      body.addArgument(type, main.getLoc());
+    for (pulse::QuditAllocOp alloc : allocations) {
+      int64_t index = alloc.getQuditAttr().getInt();
+      auto at = std::find(carriers.begin(), carriers.end(), index);
+      if (at == carriers.end())
+        throw std::invalid_argument(
+            "load: " + entry + " allocates qudit " + std::to_string(index) +
+            ", which load(qudits=) does not give; give every qudit the "
+            "function allocates");
+      if (!broadcast)
+        for (mlir::Operation *user : alloc->getUsers())
+          if (auto line = mlir::dyn_cast<pulse::GetDriveLineOp>(user);
+              line && !line.getOthers().empty())
+            throw std::invalid_argument(
+                "load: " + entry +
+                " gets a drive line of several qudits, and the control "
+                "system has no broadcast drive line (DriveLine([...], "
+                "broadcast=True))");
+      alloc.getResult().replaceAllUsesWith(body.getArgument(
+          first + static_cast<unsigned>(at - carriers.begin())));
+      alloc.erase();
+    }
+    main.setType(mlir::FunctionType::get(ctx, body.getArgumentTypes(), {}));
+    mlir::Builder builder(ctx);
+    for (size_t i = 0; i < carriers.size(); ++i)
+      main.setArgAttr(first + static_cast<unsigned>(i), "pulse.slot",
+                      builder.getI64IntegerAttr(static_cast<int64_t>(i)));
+  }
+
   /// What a function of a loaded module may not hold, whether it is the
   /// entry or a function the entry calls: a qudit of its own (the program's
   /// qudits are the entry's arguments), a function taken as a value, a raw
@@ -802,14 +848,13 @@ public:
 
   /// `source` (a module read() gave, which this takes and changes) loaded
   /// as `entry`: see loader::function().
-  mlir::OwningOpRef<mlir::ModuleOp>
-  load_function(mlir::OwningOpRef<mlir::ModuleOp> source,
-                const std::string &entry, double clock_ghz, int64_t qudits,
-                const std::map<std::string, std::array<double, 3>> &latencies,
-                const std::map<std::string, int64_t> &keys,
-                const std::map<int64_t, int64_t> &devices,
-                const std::string &schedule, const GivenValues &given,
-                bool copies = false) {
+  mlir::OwningOpRef<mlir::ModuleOp> load_function(
+      mlir::OwningOpRef<mlir::ModuleOp> source, const std::string &entry,
+      double clock_ghz, const std::vector<int64_t> &carriers, bool broadcast,
+      const std::map<std::string, std::array<double, 3>> &latencies,
+      const std::map<std::string, int64_t> &keys,
+      const std::map<int64_t, int64_t> &devices, const std::string &schedule,
+      const GivenValues &given, bool copies = false) {
     auto controlSystem = pulse::controlSystemAt(ctx_, clock_ghz);
     if (!controlSystem)
       throw std::invalid_argument("load: clock_ghz " +
@@ -852,7 +897,17 @@ public:
       else
         refuseArgument(entry, type);
     }
-    if (taken != qudits)
+    const auto qudits = static_cast<int64_t>(carriers.size());
+    // An entry that takes no qudit may allocate the quantum system's own, as
+    // a compiled program's module does: it then takes one per qudit given
+    // once it is loaded (takeAllocated).
+    bool allocates = false;
+    if (taken == 0)
+      found.walk([&](pulse::QuditAllocOp) {
+        allocates = true;
+        return mlir::WalkResult::interrupt();
+      });
+    if (taken != qudits && !allocates)
       throw std::invalid_argument("load: " + entry + " takes " +
                                   std::to_string(taken) + " qudit(s), and " +
                                   std::to_string(qudits) + " were given");
@@ -878,7 +933,8 @@ public:
       keptNames = bindValues(*source, found, valued, names, given, putIn);
     if (putIn)
       refuseRunTimeLengths(found, entry);
-    refuseUnsupported(found, /*called=*/false);
+    refuseUnsupported(found, /*called=*/false, /*written=*/false,
+                      /*bound=*/allocates);
     // With a policy to schedule it by, the function is one that is not
     // scheduled, and its caller schedules what this returns.
     pulse::ScheduleState state = pulse::scheduleStateOf(found);
@@ -985,7 +1041,8 @@ public:
         putInLengths(main, entry, wrote, /*kept=*/false);
     }
     if (wrote)
-      refuseUnsupported(main, /*called=*/false, /*written=*/true);
+      refuseUnsupported(main, /*called=*/false, /*written=*/true,
+                        /*bound=*/allocates);
     // One walk finds the links the function gets and what its lines, tones,
     // links and qudits go through. An operation of the Pulse dialect makes
     // one or continues the ones it takes, each result the operand in its
@@ -1097,6 +1154,8 @@ public:
     }
     if (!joins.empty())
       refuseSwitched(joins, entry);
+    if (allocates)
+      takeAllocated(main, carriers, broadcast, entry);
     return module;
   }
 
@@ -2482,8 +2541,8 @@ std::string entryOf(PyObject *entry, std::string &schedule, GivenValues &given,
 
 mlir::OwningOpRef<mlir::ModuleOp>
 function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
-         double clockGHz, int64_t qudits, PyObject *latencies, PyObject *keys,
-         PyObject *devices) {
+         double clockGHz, const std::vector<int64_t> &carriers, bool broadcast,
+         PyObject *latencies, PyObject *keys, PyObject *devices) {
   std::string schedule;
   GivenValues given;
   bool copies = false;
@@ -2509,9 +2568,9 @@ function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
   });
   Released released;
   mlir::MLIRContext *ctx = module->getContext();
-  return Loader(ctx).load_function(std::move(module), name, clockGHz, qudits,
-                                   stated, dispatch, links, schedule, given,
-                                   copies);
+  return Loader(ctx).load_function(std::move(module), name, clockGHz, carriers,
+                                   broadcast, stated, dispatch, links, schedule,
+                                   given, copies);
 }
 
 bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module) {

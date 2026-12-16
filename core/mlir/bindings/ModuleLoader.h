@@ -63,7 +63,14 @@ PyObject *submissions(mlir::MLIRContext *ctx, PyObject *module);
 
 /// The scheduled function `entry` (a str) of `module`, which read() gave
 /// and this takes, as a module of its own (in the same context) whose `main`
-/// takes the function's qudits as slots, in argument order.
+/// takes the function's qudits as slots, in argument order. `carriers` are
+/// the indices of the quantum system's qudits the function plays on, one per
+/// qudit it takes. An entry that takes no qudit may allocate them instead
+/// (pulse.qudit_alloc), as a compiled program's module does: each qudit it
+/// allocates is then one of `carriers`, and `main` takes one slot per
+/// carrier, in their order. Such an entry gets a drive line of several
+/// qudits (a broadcast line) only where `broadcast` says the control system
+/// has one.
 /// `latencies`, `keys` and `devices` are dicts that replace what the module
 /// states for its classical functions: (min, nominal, max) latency in ns
 /// and dispatch key by function name, and link id by the module's link id.
@@ -77,8 +84,8 @@ PyObject *submissions(mlir::MLIRContext *ctx, PyObject *module);
 /// arguments of `main`, which its module names in pulse.param_names.
 mlir::OwningOpRef<mlir::ModuleOp>
 function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
-         double clockGHz, int64_t qudits, PyObject *latencies, PyObject *keys,
-         PyObject *devices);
+         double clockGHz, const std::vector<int64_t> &carriers, bool broadcast,
+         PyObject *latencies, PyObject *keys, PyObject *devices);
 
 /// For a `module` whose main function() gave to be scheduled with the
 /// functions its calls run beside it, once it is scheduled: writes every

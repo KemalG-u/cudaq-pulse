@@ -55,3 +55,19 @@ module @unlisted {
     return
   }
 }
+
+// -----
+
+// A loaded program names a listed line by all its qudits already: it gets
+// the frequency of the line's tone, its qudits as they are.
+// CHECK-LABEL: module @named_in_full
+// CHECK-NOT: pulse.broadcast_lines
+// CHECK: pulse.get_drive_line %{{.*}}, %{{.*}} {frequency_hz = 5.300000e+09 : f64} : (!pulse.qudit, !pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+module @named_in_full attributes {pulse.broadcast_lines = [{qudits = [3, 4], frequency_hz = 5.3e9 : f64}]} {
+  func.func @main() {
+    %q3 = pulse.qudit_alloc {qudit = 3 : i64} : !pulse.qudit
+    %q4 = pulse.qudit_alloc {qudit = 4 : i64} : !pulse.qudit
+    %d, %t = pulse.get_drive_line %q3, %q4 {frequency_hz = 5.000000e+09 : f64} : (!pulse.qudit, !pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+    return
+  }
+}

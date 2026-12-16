@@ -14,6 +14,11 @@
 // runs it. Where two lines reach one qudit, each entry and each acquisition
 // carries `line = n`, its line's place among the lines of that qudit (none:
 // 0), and an acquisition takes the entry of its own line.
+//
+// A loaded program names a line by all its qudits already, as a compiled
+// one's module writes it: such an acquisition is one of a listed line, the
+// same qudits, and gets the frequency of the line's tone; any other is an
+// error.
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
@@ -103,12 +108,40 @@ struct BroadcastLinesPass
     }
 
     llvm::SmallVector<pulse::GetDriveLineOp> acquisitions;
+    bool failed = false;
     module.walk([&](pulse::GetDriveLineOp op) {
       auto alloc = op.getQudit().getDefiningOp<pulse::QuditAllocOp>();
       if (alloc && op.getOthers().empty() &&
           lines.count({alloc.getQuditAttr().getInt(), numberOf(op)}))
         acquisitions.push_back(op);
+      if (op.getOthers().empty())
+        return;
+      // Named by all its qudits: those of a listed line, lowest first.
+      llvm::SmallVector<int64_t, 4> named;
+      for (mlir::Value qudit : op->getOperands()) {
+        auto of = qudit.getDefiningOp<pulse::QuditAllocOp>();
+        named.push_back(of ? of.getQuditAttr().getInt() : -1);
+      }
+      auto line = lines.find({named.front(), numberOf(op)});
+      if (line == lines.end() || llvm::ArrayRef<int64_t>(line->second.qudits) !=
+                                     llvm::ArrayRef<int64_t>(named)) {
+        std::string shown;
+        for (int64_t qudit : named)
+          shown += (shown.empty() ? "" : ", ") +
+                   (qudit < 0 ? std::string("?") : std::to_string(qudit));
+        op.emitError("a drive line of several qudits names qudits [")
+            << shown
+            << "], which are not those of a broadcast drive line of the "
+               "control system, lowest first";
+        failed = true;
+        return;
+      }
+      op->setAttr("frequency_hz",
+                  mlir::Builder(op->getContext())
+                      .getF64FloatAttr(line->second.frequencyHz));
     });
+    if (failed)
+      return signalPassFailure();
     for (pulse::GetDriveLineOp op : acquisitions) {
       auto first = op.getQudit().getDefiningOp<pulse::QuditAllocOp>();
       const BroadcastLine &line =

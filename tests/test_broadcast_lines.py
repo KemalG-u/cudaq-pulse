@@ -749,7 +749,59 @@ def test_the_emulator_export_lists_the_qudits_of_a_broadcast_drive():
     assert json.dumps(with_beam) == json.dumps(without)
 
 
-def test_a_loaded_function_is_refused_a_broadcast_line():
+def _restored(program, qs, box):
+    """*program* saved as text and loaded again on the qudits it plays on."""
+    return pulse.load(
+        program.mlir(),
+        entry="main",
+        qudits=[qs.qudits[k] for k in program.qudits],
+        control_system=box,
+    )
+
+
+def _same(program, restored):
+    assert restored.qudits == program.qudits
+    assert restored.schedule == program.schedule
+    assert restored.export_to_controller() == program.export_to_controller()
+    assert np.allclose(
+        pulse.simulate(restored).density_matrix,
+        pulse.simulate(program).density_matrix,
+        atol=1e-12,
+    )
+
+
+@pytest.mark.parametrize(
+    ("beam", "step_hz"),
+    [(BEAM, 0.0), (DriveLine([0, 1, 2], broadcast=True, frequency_hz=5.1e9), 2.0e7)],
+)
+def test_a_program_on_a_broadcast_line_loads_as_it_was_compiled(beam, step_hz):
+    qs = _qudits(4, step_hz)
+    box = _box(beam, 3, readout_lines=(0, 1, 2, 3))
+    for kernel, indices in ((by_one, (1,)), (by_all, (0, 1, 2)), (by_two_names, (0, 2))):
+        program = _lowered(kernel, qs, box, *indices)
+        restored = _restored(program, qs, box)
+        # The line is the control system's, its tone at the line's frequency.
+        assert _acquisitions(restored) == _acquisitions(program)
+        _same(program, restored)
+
+
+def test_a_loaded_function_gets_a_broadcast_line_of_the_control_system():
+    qs = _qudits(4)
+    box = _box(BEAM, 3, readout_lines=(0, 1, 2, 3))
+    text = _lowered(by_all, qs, box, 0, 1, 2).mlir()
+    with pytest.raises(pulse.CompilationError, match="allocates qudit 2, which load.qudits="):
+        pulse.load(text, entry="main", qudits=qs.qudits[:2], control_system=box)
+    # On a control system without a broadcast line.
+    dedicated = _box(0, 1, 2, 3, readout_lines=(0, 1, 2, 3))
+    with pytest.raises(pulse.CompilationError, match="has no broadcast drive line"):
+        pulse.load(text, entry="main", qudits=qs.qudits[:3], control_system=dedicated)
+    # Qudits that are not all those of one broadcast line.
+    two = _box(DriveLine([0, 1], broadcast=True), 2, 3, readout_lines=(0, 1, 2, 3))
+    with pytest.raises(pulse.CompilationError, match=r"names qudits \[0, 1, 2\], which are not"):
+        pulse.load(text, entry="main", qudits=qs.qudits[:3], control_system=two)
+
+    # A function that takes its qudit plays on a dedicated line beside the
+    # broadcast one; a drive line of several qudits names allocations.
     line = "!pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone"
     module = (
         "func.func @round(%a : !pulse.qudit) attributes "
@@ -765,12 +817,7 @@ def test_a_loaded_function_is_refused_a_broadcast_line():
         "  return\n"
         "}\n"
     )
-    qs = _qudits(4)
-    box = _box(BEAM, 3, readout_lines=(0, 1, 2, 3))
-    with pytest.raises(pulse.UnsupportedError, match="load.. does not give a loaded function"):
-        pulse.load(module, entry="round", qudits=[qs.qudits[3]], control_system=box)
-    dedicated = _box(0, 1, 2, 3, readout_lines=(0, 1, 2, 3))
-    program = pulse.load(module, entry="round", qudits=[qs.qudits[3]], control_system=dedicated)
+    program = pulse.load(module, entry="round", qudits=[qs.qudits[3]], control_system=box)
     assert program.export_to_controller()["lines"][0]["qudit"] == 3
     several = module.replace(
         "(%a : !pulse.qudit)", "(%a : !pulse.qudit, %b : !pulse.qudit)"
@@ -779,7 +826,7 @@ def test_a_loaded_function_is_refused_a_broadcast_line():
         "pulse.get_drive_line %a, %b : (!pulse.qudit, !pulse.qudit)",
     )
     with pytest.raises(pulse.CompilationError, match="a drive line of several qudits names"):
-        pulse.load(several, entry="round", qudits=qs.qudits[:2], control_system=dedicated)
+        pulse.load(several, entry="round", qudits=qs.qudits[:2], control_system=box)
 
 
 def test_unrolling_a_broadcast_line_is_refused():

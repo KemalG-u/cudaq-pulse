@@ -329,14 +329,11 @@ def _clocked_builder(self: Any, builder: Any, target: Any) -> Any:
     line that reaches it."""
     from .compiler import _MachineModel
 
-    if not hasattr(builder, "_next_id"):
-        # pulse.load: a function written by another compiler, not traced here.
-        raise UnsupportedError(
-            "load() does not give a loaded function a broadcast drive line yet, and this "
-            "control system has one (DriveLine([...], broadcast=True)); load on a control "
-            "system whose drive lines each reach one qudit or have a tone per qudit"
-        )
     clocks = _MachineModel._clocked_builder(self, builder, target)
+    if not hasattr(builder, "_next_id"):
+        # pulse.load: a function that is traced already, and names each
+        # broadcast line by all its qudits or by its lowest (_clocked_module).
+        return clocks
     reached: dict[int, _Reached] = {}
     for found in dict.fromkeys(_lines(self._system).values()):
         entry = _Reached(found[0], _tone_hz(found, target)[1], builder)
