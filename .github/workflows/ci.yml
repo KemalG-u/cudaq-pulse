@@ -99,7 +99,7 @@ jobs:
           per=$((SEEDS / 4)); first=$((SHARD * per)); last=$((first + per - 1))
           ( while sleep 120; do free -m | sed -n 2p; done ) &
           seq $first 25 $last | xargs -P 2 -I{} sh -c \
-            "timeout 2400 uv run --no-sync python -m _tc_read.fuzz1 {} \$(( {} + 25 )) out/fz/c{}.jsonl 2>out/fz/c{}.err || echo 'chunk {} exit' \$? >> out/fz/exits.txt"
+            "ulimit -d 6500000; timeout 2400 uv run --no-sync python -m _tc_read.fuzz1 {} \$(( {} + 25 )) out/fz/c{}.jsonl 2>out/fz/c{}.err || echo 'chunk {} exit' \$? >> out/fz/exits.txt"
           cat out/fz/c*.jsonl | wc -l
           cat out/fz/exits.txt 2>/dev/null || true
       - if: ${{ !cancelled() }}
@@ -142,12 +142,16 @@ jobs:
         if: matrix.side == 'branch'
         env:
           PYTHONPATH: ${{ github.workspace }}/build/dev/python
-        run: timeout 1800 uv run --no-sync python -m _tc_read.unknown_cmp 0 400 2>&1 | tee out/unknown_cmp.txt || true
+        run: |
+          mkdir -p out
+          ulimit -d 12000000
+          timeout 1800 uv run --no-sync python -m _tc_read.unknown_cmp 0 400 2>&1 | tee out/unknown_cmp.txt || true
       - name: 1e8-round probes
         env:
           PYTHONPATH: ${{ github.workspace }}/build/dev/python
         run: |
           mkdir -p out/big
+          ulimit -d 12000000
           timeout 3600 uv run --no-sync python -m _tc_readG1c.r2 > out/big/G1c_r2.txt 2>&1; echo "EXIT $?" >> out/big/G1c_r2.txt
           timeout 3600 uv run --no-sync python -m _tc_readG1c.r1 > out/big/G1c_r1.txt 2>&1; echo "EXIT $?" >> out/big/G1c_r1.txt
           timeout 3600 uv run --no-sync python -m _tc_readG1b.probe > out/big/G1b_probe.txt 2>&1; echo "EXIT $?" >> out/big/G1b_probe.txt
@@ -161,6 +165,8 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/build/dev/python
         run: |
+          mkdir -p out
+          ulimit -d 12000000
           timeout 1800 uv run --no-sync python _tc_readG1c/bench.py 9 2>&1 | tee out/bench_G1c.txt || true
           timeout 1800 uv run --no-sync python _tc_readG1b/bench.py 2>&1 | tee out/bench_G1b.txt || true
           timeout 900 uv run --no-sync python -m _tc_read.v2cost 2>&1 | tee out/v2cost.txt || true
