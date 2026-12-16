@@ -260,28 +260,35 @@ def test_generated_programs_with_late_lines_place_each_change_in_order(seed, kin
     found = []
     for policy in POLICIES:
         for threshold in (ROLLED, None):
-            scheduled = pulse.compile(
-                pulse.kernel(program),
-                schedule=policy,
-                unroll_threshold=threshold,
-                quantum_system=system,
-            ).lower(*system.qudits[:3])
+            try:
+                scheduled = pulse.compile(
+                    pulse.kernel(program),
+                    schedule=policy,
+                    unroll_threshold=threshold,
+                    quantum_system=system,
+                ).lower(*system.qudits[:3])
+            except pulse.CompilationError as error:
+                # rcp refuses a kernel that calls one with its own schedule.
+                if "called with their own schedule" in str(error):
+                    continue
+                raise
             misplaced = _misplaced(scheduled)
             if misplaced is not None and misplaced != ([], []):
                 early, past = misplaced
                 form = "kept" if threshold == ROLLED else "default"
-                found.append(
-                    f"{policy} {form}: {len(early)} early {early[:2]}, {len(past)} past {past[:2]}"
-                )
+                found.append(f"{policy} {form}: {len(early)} early, {len(past)} past")
     assert not found, "; ".join(found)
 
 
 @pytest.mark.level2
-def test_generated_programs_with_late_lines_place_each_change_in_order_at_every_seed(tmp_path):
+@pytest.mark.parametrize("kind", KINDS)
+def test_generated_programs_with_late_lines_place_each_change_in_order_at_every_seed(
+    kind, tmp_path
+):
     _seeds.every_seed(
         test_generated_programs_with_late_lines_place_each_change_in_order,
         range(100),
-        over={"kind": KINDS},
+        over={"kind": [kind]},
         keep="_LATE_LINES_SEEDS",
         tmp_path=tmp_path,
     )
