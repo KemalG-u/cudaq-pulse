@@ -5042,7 +5042,8 @@ struct ControllerEventWalk : ControllerExpressions {
   /// and `base + 2` of the loop at `depth` are held back alike in the
   /// `more` iterations after them, which a summary moves on as the second
   /// moved from the first: each held back by as many cycles in both, or to
-  /// one cycle that stays ahead of its start in the last.
+  /// one cycle its start in the last is not past (a change that starts at
+  /// that cycle takes effect there too).
   bool heldBackAlike(size_t mark, size_t depth, int64_t base,
                      int64_t more) const {
     for (const auto &[op, pair] : heldBackByOp(mark, depth, base))
@@ -5057,13 +5058,13 @@ struct ControllerEventWalk : ControllerExpressions {
       const HeldBack &a = *pair.one[k], &b = *pair.two[k];
       int64_t step = b.start - a.start, span = 0;
       // Held to one cycle while the last copy it stands for, in a loop
-      // inside, starts before it.
+      // inside, starts at it or before.
       bool oneCycle =
           b.cycles == a.cycles && step >= 0 && sameRoundInside(a, b, depth);
       if (__builtin_mul_overflow(more, step, &span))
         oneCycle = false;
       if (b.cycles - b.start != a.cycles - a.start &&
-          !(oneCycle && b.cycles - b.lastStart > span))
+          !(oneCycle && b.cycles - b.lastStart >= span))
         return false;
     }
     return true;
@@ -5140,8 +5141,9 @@ struct ControllerEventWalk : ControllerExpressions {
         throw overflowed();
       if (auto one = framesOne.find(root); one != framesOne.end()) {
         int64_t fromOne = 0;
-        if (__builtin_add_overflow(one->second.cycles, span, &fromOne) ||
-            __builtin_add_overflow(fromOne, period, &fromOne))
+        if (__builtin_add_overflow(one->second.cycles, span, &fromOne))
+          throw overflowed();
+        if (__builtin_add_overflow(fromOne, period, &fromOne))
           throw overflowed();
         latest = std::max(latest, fromOne);
       }

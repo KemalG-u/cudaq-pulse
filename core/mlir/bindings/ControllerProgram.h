@@ -1501,13 +1501,6 @@ struct ControllerWalk : ControllerExpressions {
         phases().read = pulse::Turns::unknown();
         readSet = true;
       }
-      if (std::getenv("PULSE_DBG_HELD"))
-        std::fprintf(
-            stderr,
-            "DBG drive start=%lld held=%d reach=%lld earlier=%d f=%g ff=%g\n",
-            (long long)(start ? *start : -1), (int)frame.held,
-            (long long)frame.reach, (int)frame.earlier, frame.frequencyHz,
-            frame.frameFrequencyHz);
       if (drive) {
         // The tone is held at the drive's end from here on.
         if (start && duration) {
@@ -1898,13 +1891,6 @@ struct ControllerWalk : ControllerExpressions {
                                         llvm::StringRef name, double value,
                                         int64_t start) {
     bool timed = !independentOfTime(tone, name);
-    if (std::getenv("PULSE_DBG_HELD"))
-      std::fprintf(stderr,
-                   "DBG heldBack %s start=%lld reach=%lld earlier=%d timed=%d "
-                   "rolling=%d root=%p\n",
-                   name.str().c_str(), (long long)start, (long long)tone.reach,
-                   (int)tone.earlier, (int)timed, (int)rolling,
-                   (void *)toneRoots(op->getOperand(0)));
     if (rolling)
       heldBackTones.push_back(
           {toneRoots(op->getOperand(0)), timed, false,
@@ -1955,14 +1941,6 @@ struct ControllerWalk : ControllerExpressions {
         frameChange(op, name.drop_front(6));
       std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
       // A change that starts before `reach` takes effect there (heldBack).
-      if (std::getenv("PULSE_DBG_HELD"))
-        std::fprintf(stderr,
-                     "DBG change %s start=%lld reach=%lld earlier=%d held=%d "
-                     "iter=%zu root=%p\n",
-                     name.str().c_str(), (long long)(start ? *start : -1),
-                     (long long)frame.reach, (int)frame.earlier,
-                     (int)frame.held, iteration.size(),
-                     (void *)toneRoots(op->getOperand(0)));
       if (!(start && *start < frame.reach) ||
           !heldBack(op, frame, name, value, *start)) [[likely]] {
         frame.advanceTo(start);
@@ -2425,15 +2403,9 @@ struct ControllerWalk : ControllerExpressions {
                 int64_t periods,
                 const llvm::SmallPtrSetImpl<mlir::Operation *> &moved,
                 const llvm::SmallPtrSetImpl<mlir::Operation *> &heldLast) {
-    if (std::getenv("PULSE_DBG_HELD"))
-      std::fprintf(stderr, "DBG heldBackReach? root=%p moved=%d heldLast=%d\n",
-                   (void *)root, (int)moved.contains(root), (int)heldLast.contains(root));
     if (!moved.contains(root))
       return;
     int64_t latest = std::max(tone.reach, walked + periods);
-    if (std::getenv("PULSE_DBG_HELD"))
-      std::fprintf(stderr, "DBG heldBackReach root=%p reach=%lld walked=%lld periods=%lld latest=%lld\n",
-                   (void *)root, (long long)tone.reach, (long long)walked, (long long)periods, (long long)latest);
     if (!heldLast.contains(root)) {
       tone.reach = walked + periods;
       return;
@@ -2449,8 +2421,9 @@ struct ControllerWalk : ControllerExpressions {
   /// `more` rounds on as round `first + 1` moved from round `first`. A
   /// change held back in both by as many cycles is held back so in every
   /// round; one in the loop's own body held back in both to one reach stays
-  /// so while that reach is ahead of its start in the last round. Any other in
-  /// those rounds is `moved`; a round before `first` is exported as walked.
+  /// so while its start in the last round is not past that reach (a change
+  /// that starts at the reach takes effect there too). Any other in those
+  /// rounds is `moved`; a round before `first` is exported as walked.
   LLVM_ATTRIBUTE_NOINLINE void heldBackMoved(size_t mark, size_t depth,
                                              int64_t first, int64_t more) {
     for (auto &[op, pair] : heldBackByOp(mark, depth, first, false)) {
@@ -2459,13 +2432,13 @@ struct ControllerWalk : ControllerExpressions {
         const HeldBack &a = *pair.one[k], &b = *pair.two[k];
         int64_t step = b.start - a.start, span = 0;
         // Held to one reach while the last round it stands for, in a loop
-        // inside, starts before it.
+        // inside, starts at it or before.
         bool oneReach =
             b.reach == a.reach && step >= 0 && sameRoundInside(a, b, depth);
         if (__builtin_mul_overflow(more, step, &span))
           oneReach = false;
         alike = b.reach - b.start == a.reach - a.start ||
-                (oneReach && b.reach - b.lastStart > span);
+                (oneReach && b.reach - b.lastStart >= span);
       }
       if (alike)
         continue;
@@ -2879,13 +2852,6 @@ struct ControllerWalk : ControllerExpressions {
     // The state after the last iteration: every number moves by the same
     // amount per iteration from the first exported one on.
     int64_t more = left - first - 2;
-    if (std::getenv("PULSE_DBG_HELD"))
-      std::fprintf(stderr,
-                   "DBG rolled trips=%lld first=%lld more=%lld period=%lld "
-                   "held=%zu mark=%zu\n",
-                   (long long)trips, (long long)first, (long long)more,
-                   (long long)(period ? *period : -1), heldBackTones.size(),
-                   heldBackMark);
     if (segments && !segments->skip(more, marks[first + 1]))
       throw std::overflow_error("a rolled loop opens more than 2**63 segments");
     // A frame moves as from the next-to-last iteration walked to the last:

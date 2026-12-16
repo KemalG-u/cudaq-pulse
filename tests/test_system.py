@@ -1835,8 +1835,10 @@ def test_a_summarized_loop_leaves_a_detuned_tone_held_back_in_its_first_rounds_a
 
 
 def _phase_shift_held_back_then_retuned(hold):
-    # da's drive of *hold* cycles holds back the first rounds' phase shifts;
-    # the retune after the loop is scheduled early, before the loop ends.
+    # da's drive of *hold* cycles is scheduled to end with the loop, at
+    # 1584, where the last round starts: every round's phase shift of its
+    # tone takes effect at 1584, the last one at its start. The retune after
+    # the loop starts there too.
     def k(a, b, f: float):
         da = get_drive_line(a)
         db = get_drive_line(b)
@@ -1850,24 +1852,21 @@ def _phase_shift_held_back_then_retuned(hold):
     return k
 
 
-@pytest.mark.parametrize("hold", [8, 17, 24, 40, 88])
-def test_lower_and_the_export_agree_after_rounds_that_stop_holding_a_phase_shift_back(hold):
-    # lower() accepts a controller without runtime_frame_update only where
-    # version=2 knows every tone, at the phase version=1 gives it.
+@pytest.mark.parametrize("hold", [8, 88])
+def test_rounds_held_to_one_reach_their_last_round_starts_at_keep_the_tone_known(hold):
+    # lower() and version=2 accept a controller without runtime_frame_update
+    # alike, the last drive at the phase version=1 gives it.
     kernel = _phase_shift_held_back_then_retuned(hold)
     one = [
         e
         for e in _kept_program(kernel).export_to_controller()["events"]
         if e["kind"] == "drive" and e["line"] == 0
     ]
-    try:
-        lacking = _kept_program(kernel, supports=_NO_TONE_CHANGES)
-    except ControllerLimitError:
-        return
+    lacking = _kept_program(kernel, supports=_NO_TONE_CHANGES)
     (*_, last) = [
         e for e in _plays(lacking.export_to_controller(version=2)["events"], []) if e["line"] == 0
     ]
-    assert last["start_cycles"] == one[-1]["start_cycles"]
+    assert last["start_cycles"] == one[-1]["start_cycles"] == 1584
     assert math.remainder(last["tones"][0]["phase_rad"] - one[-1]["phase_rad"], 2 * math.pi) == (
         pytest.approx(0, abs=1e-9)
     )
