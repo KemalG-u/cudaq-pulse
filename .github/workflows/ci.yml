@@ -257,6 +257,21 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      # A wheel's tests run from a copy of the test sources outside the
+      # checkout (tests/_sources.py). A test that reads a file the copy does
+      # not hold fails there at collection, which only the wheels workflow
+      # would see; collecting from the copy here catches it on the PR.
+      - name: A wheel's tests collect from their copy
+        env:
+          PYTHONPATH: ${{ github.workspace }}/build/dev/python
+        run: |
+          copy="$RUNNER_TEMP/wheel-tests"
+          uv run --no-sync python tests/_sources.py copy "$copy"
+          cd "$copy"
+          uv run --no-sync --project "$GITHUB_WORKSPACE" python -m pytest \
+            --collect-only -q -m "not gpu" --level 2 > collected.txt \
+            || { tail -40 collected.txt; exit 1; }
+
       - name: Every pass has a lit test
         if: matrix.shard == 0
         run: uv run --no-sync python tools/check-pass-lit-tests.py build/dev/bin/cudaq-pulse-opt

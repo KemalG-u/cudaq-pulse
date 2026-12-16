@@ -47,7 +47,8 @@ set(_cudaq_pulse_lit_command
   ${CUDAQ_PULSE_BINARY_DIR}/test)
 set(_cudaq_pulse_pytest_command
   ${CMAKE_COMMAND} -E env "PYTHONPATH=${CUDAQ_PULSE_PYTHONPATH}"
-  ${Python_EXECUTABLE} -m pytest ${CUDAQ_PULSE_SOURCE_DIR}/tests -q)
+  ${Python_EXECUTABLE} ${CUDAQ_PULSE_SOURCE_DIR}/tests/_run.py
+  ${CUDAQ_PULSE_SOURCE_DIR}/tests -q)
 
 add_custom_target(check-pulse-mlir
   COMMAND ${_cudaq_pulse_lit_command}

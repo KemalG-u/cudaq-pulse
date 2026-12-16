@@ -10,8 +10,9 @@ from cudaq_pulse.quantum_systems._registry import ENV_VAR, register_quantum_syst
 from cudaq_pulse.runtime.gpu import GpuRuntimeError, require_gpu_runtime
 
 import tests.property_settings  # noqa: F401  (loads the hypothesis profile)
-from tests import _levels, _shard
+from tests import _levels, _quarantine, _shard
 from tests._handles import ladder_target
+from tests._quarantine import pytest_terminal_summary  # noqa: F401  (a hook)
 
 # ``quantum_system()`` without an argument returns the process quantum system.
 register_quantum_system("ladder", lambda arg: ladder_target(int(arg) if arg else 64))
@@ -99,6 +100,9 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if item.get_closest_marker("nightly"):
                 item.add_marker(skip)
+    # A quarantined test runs and is reported, but its failure never fails
+    # the run (tests/_quarantine.py).
+    _quarantine.mark(items)
     if not any(item.get_closest_marker("gpu") for item in items):
         return
     try:

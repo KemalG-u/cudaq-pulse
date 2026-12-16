@@ -48,6 +48,7 @@ from cudaq_pulse.compiler import ScheduledEvent
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
 from tests._handles import Q
+from tests._sources import whole_tree
 from tests.test_calls_kept import LIMITS, POLICIES, PROGRAMS, _rounds_of_x_and_rz
 
 ns = pulse.ns
@@ -965,7 +966,9 @@ def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path):
     )
     found = json.loads(out.read_text())
     assert found["differing"] == 0, found["differ"]
-    assert found["programs"] >= 300
+    # A wheel's copy of the tests lacks the files some of those tests read,
+    # and they skip there.
+    assert found["programs"] >= (300 if whole_tree() else 200)
     assert {"for", "if", "sync", "submit", "answer", "wait", "shift_phase"} <= set(found["kinds"])
 
 

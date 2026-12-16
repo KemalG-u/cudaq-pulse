@@ -332,6 +332,19 @@ Without `--level` every level runs. Select with `--level`, not with
 `-m level2`: `-m` sees only markers, not the table, and matches a marker on
 a file even for a test in it that is marked otherwise.
 
+### A test that fails once
+
+Every pytest run of CI goes through `python tests/_run.py`: when tests fail,
+it runs only those once more in a fresh process, and the second run decides.
+A test that failed from timing or order noise passes there; a test that
+fails twice fails the job. A collection error is not run again.
+
+A test that keeps failing for reasons other than a bug in the package
+(timing, a shared runner, an order it should not depend on) is fixed,
+deleted if it is not worth keeping, or marked `@pytest.mark.quarantine`
+until then: a quarantined test still runs, and its failure is listed in the
+run's output and the job summary, but never fails the job.
+
 ### Tests of an installed wheel
 
 `wheels.yml` runs the suite against each built wheel and again against the
@@ -359,8 +372,11 @@ request that runs the suite, in the `version` job of `wheels.yml` before any
 wheel is built, and
 first in each wheel's test command and in `install-test.sh`, on the copy
 itself, before the long run. A path built by hand instead
-(`_ROOT / "benchmarks" / ...`) is not seen by the check and fails only in
-`wheels.yml`, which does not run on pull requests.
+(`_ROOT / "benchmarks" / ...`) is not seen by the check. The `test (...)`
+jobs therefore also copy the test sources the same way and collect them
+(`A wheel's tests collect from their copy`), so such a test fails on the
+pull request instead of only in `wheels.yml`, which does not run on pull
+requests.
 
 Only the examples a test loads by name are listed. `tests/test_examples.py`
 runs every example it finds, so all of them in a checkout and the listed

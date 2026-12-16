@@ -14,6 +14,7 @@ import runpy
 from pathlib import Path
 
 import cudaq_pulse as pulse
+import pytest
 from cudaq_pulse import backends
 
 from tests import test_load_coupling_definitions as cz
@@ -28,6 +29,8 @@ def test_the_example_of_the_backend_page_prints_what_the_page_shows(tmp_path):
     """The flux CZ of "Coupling lines" in docs/user_guide/writing_backends.rst,
     run as written on the page, prints the lists its comments show."""
     page = Path(__file__).resolve().parents[1] / "docs" / "user_guide" / "writing_backends.rst"
+    if not page.is_file():
+        pytest.skip("needs the source tree's docs/")
     blocks = page.read_text().split(".. code-block:: python")
     block = next(b for b in blocks if "def flux_cz" in b)
     code = []

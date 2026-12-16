@@ -963,13 +963,16 @@ def test_a_z_on_tones_a_kept_loop_swaps_each_round_is_refused_at_any_length():
     found = str(driver) if driver.exists() else shutil.which("cudaq-pulse-opt")
     if found is None:
         pytest.skip("cudaq-pulse-opt is neither in the build tree nor on PATH")
-    source = (
+    path = (
         Path(__file__).resolve().parents[2]
         / "test"
         / "Dialect"
         / "Pulse"
         / "swapped_tones_in_kept_loops.mlir"
-    ).read_text()
+    )
+    if not path.is_file():
+        pytest.skip("needs the source tree's test/Dialect/Pulse/")
+    source = path.read_text()
     for rounds in range(3, 41):
         text = source.replace(
             "%c3 = arith.constant 40 : index", f"%c3 = arith.constant {rounds} : index"

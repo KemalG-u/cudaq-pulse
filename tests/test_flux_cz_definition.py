@@ -22,7 +22,6 @@ from __future__ import annotations
 import math
 import subprocess
 import sys
-from pathlib import Path
 
 import cudaq_pulse as pulse
 import numpy as np
@@ -31,9 +30,9 @@ from cudaq_pulse import backends
 from cudaq_pulse.quantum_systems.transmon import transmon_surface17_flux_cz
 from cudaq_pulse.runtime._map import _end_tones
 
-_EXAMPLE = (
-    Path(__file__).resolve().parents[1] / "examples" / "transmon" / "transmon_surface17_flux_cz.py"
-)
+from tests._sources import source_file
+
+_EXAMPLE = source_file("examples/transmon/transmon_surface17_flux_cz.py")
 
 
 def _definitions() -> dict:
