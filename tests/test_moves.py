@@ -924,7 +924,7 @@ def test_simulate_runs_to_the_end_of_the_last_move():
     result = pulse.simulate(low)
     # A move is ideal: the qudit's state does not change, and time passes
     # until the move ends.
-    assert "to 40200.0 ns" in repr(result)
+    assert "0-40.2 us" in repr(result)
 
 
 # ── A drive line that reaches qudits in transit ───────────────────────────

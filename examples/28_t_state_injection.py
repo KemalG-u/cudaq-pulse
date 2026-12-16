@@ -154,9 +154,9 @@ def t_tomography(q, axis: int):
 
 
 def last_readout(branch):
-    """The level the last readout a shot took reported. A readout in an arm
-    the shot didn't take has no outcome, which ``levels`` holds as -1."""
-    return [level for level in branch.levels if level >= 0][-1]
+    """The outcome the last readout a shot took reported. A readout in an arm
+    the shot didn't take has no outcome, which ``outcomes`` holds as -1."""
+    return [level for level in branch.outcomes if level >= 0][-1]
 
 
 def bloch_component(result):
@@ -582,7 +582,7 @@ def injected_t(
 # [start logical]
 def code_readouts(branch):
     """The last three readouts a shot took: first, source, second."""
-    return [min(level, 1) for level in branch.levels if level >= 0][-3:]
+    return [min(level, 1) for level in branch.outcomes if level >= 0][-3:]
 
 
 def parity(result):

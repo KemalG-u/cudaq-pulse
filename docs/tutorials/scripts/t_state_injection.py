@@ -94,8 +94,8 @@ def t_tomography(qudit, axis: int):
 
 # %% From readouts to fidelity
 def last_readout(branch):
-    """The level the last readout a shot took reported."""
-    return [level for level in branch.levels if level >= 0][-1]
+    """The outcome the last readout a shot took reported."""
+    return [level for level in branch.outcomes if level >= 0][-1]
 
 
 def bloch_component(result):
@@ -460,7 +460,7 @@ def encode_and_measure(
 
 def code_readouts(branch):
     """The last three readouts a shot took: first, source, second."""
-    return [min(level, 1) for level in branch.levels if level >= 0][-3:]
+    return [min(level, 1) for level in branch.outcomes if level >= 0][-3:]
 
 
 def parity(result):

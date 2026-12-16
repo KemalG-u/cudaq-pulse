@@ -228,8 +228,8 @@ make the Bloch vector, and its overlap with ``|T>``'s gives the fidelity:
 .. code-block:: python
 
    def last_readout(branch):
-       """The level the last readout a shot took reported."""
-       return [level for level in branch.levels if level >= 0][-1]
+       """The outcome the last readout a shot took reported."""
+       return [level for level in branch.outcomes if level >= 0][-1]
 
 
    def bloch_component(result):
@@ -250,8 +250,9 @@ make the Bloch vector, and its overlap with ``|T>``'s gives the fidelity:
        unit = bloch / length
        return (1 + float(unit @ T_BLOCH)) / 2
 
-A branch lists a level for each readout of the program, and -1 for a
-readout its shot didn't reach. This kernel has one readout; the kernels
+A branch lists the outcome each readout of the program reported
+(``outcomes``), and -1 for a readout its shot didn't reach; ``levels``
+holds the level the qubit was in, which a modelled readout can misreport. This kernel has one readout; the kernels
 further down have readouts in the arms of an ``if``.
 
 A simulation reads out ideally unless told otherwise: every outcome is the

@@ -90,7 +90,7 @@ for branch in result.branches:
     if branch.probability < 0.01:
         continue
     probability = round(branch.probability, 3)
-    print(f"readouts {branch.levels}: {probability}")
+    print(f"readouts {branch.outcomes}: {probability}")
 
 # Prints:
 #   readouts (0, 0): 0.505

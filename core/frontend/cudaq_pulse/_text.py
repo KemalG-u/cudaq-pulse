@@ -212,6 +212,10 @@ def render(obj: Any, spec: str = "") -> str:
         if own is not _Printable.__str__:
             # A type that writes its own text: that text, at this width.
             return _finish(own(obj).splitlines() or [""], s)
+        if not _fields(obj) and _find(_SHORT, obj) is None:
+            # A value with no fields to list prints as its constructor
+            # call, whole, so that what is printed reads back.
+            return repr(obj)
         draw = _plain
     lines = draw(obj, s)
     return _finish(lines, s)
@@ -1874,6 +1878,12 @@ def _draw_link(link: Any, s: Style) -> list[str]:
 
 def _level_names(result: Any) -> dict[int, str]:
     found = vars(result).get("_labels") if hasattr(result, "__dict__") else None
+    if found is not None and not isinstance(found, Mapping):
+        try:
+            physical = found.physical_qudits
+            found = {q: physical[q].label for q in result.qudits}
+        except (IndexError, KeyError, AttributeError, TypeError):
+            found = None
     return {q: str(v) for q, v in found.items() if v} if isinstance(found, Mapping) else {}
 
 
@@ -2017,7 +2027,9 @@ def _short_map(m: Any) -> str:
     who = ", ".join(f"qudit {q}" for q in m.qudits)
     levels = "/".join(map(str, m.levels))
     best = _closest_gate(m)
-    near = f", closest gate {best[0]}, error {num(best[1], 3)}" if best else ""
+    # An error within rounding of 0 (1e-16 on one machine, 0 on another) is 0.
+    error = num(best[1], 3) if best and abs(best[1]) >= 1e-12 else "0"
+    near = f", closest gate {best[0]}, error {error}" if best else ""
     return f"<KernelMap {who} ({levels} levels){near}>"
 
 

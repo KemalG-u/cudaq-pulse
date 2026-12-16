@@ -114,7 +114,7 @@ class Measurement(_Printable):
     end_ns: float
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class Branch(_Printable):
     """One path of the ensemble: the levels its measurements found, the
     outcomes they reported, its probability, and the classical calls it
@@ -151,9 +151,20 @@ class Branch(_Printable):
     # field, so a branch of any other program is made as before.
     values: ClassVar[tuple[Any, ...]] = ()
 
-    def __post_init__(self) -> None:
-        if not self.outcomes and self.levels:
-            object.__setattr__(self, "outcomes", self.levels)
+    def __init__(
+        self,
+        levels: tuple[int, ...],
+        probability: float,
+        calls: tuple[CallRecord, ...] = (),
+        outcomes: tuple[int, ...] = (),
+    ) -> None:
+        # Written out rather than generated, so that outcomes left out are
+        # the levels without a __post_init__ call per branch.
+        set_ = object.__setattr__
+        set_(self, "levels", levels)
+        set_(self, "probability", probability)
+        set_(self, "calls", calls)
+        set_(self, "outcomes", outcomes or levels)
 
     def __repr__(self) -> str:
         # The constructor call, without calls or outcomes it does not have.
@@ -236,10 +247,25 @@ class SimulationResult(_Printable):
     #: where every level is reported as it is.
     true_records: npt.NDArray[np.int64] | None = None
     _states: list[Any] = field(default_factory=list, repr=False)
+    # What its print names the qudits by: the quantum system simulated, or,
+    # once pickled or copied, the label of each qudit of ``qudits``.
+    _labels: Any = field(default=None, repr=False, compare=False)
 
     def __repr__(self) -> str:
         # Its qudits, times, readouts, branches and shots: cudaq_pulse._text.
         return _long_repr(self)
+
+    def __getstate__(self) -> dict[str, Any]:
+        # The qudits' labels rather than the quantum system they came from.
+        state = dict(vars(self))
+        system = state.get("_labels")
+        if system is not None and not isinstance(system, dict):
+            try:
+                physical = system.physical_qudits
+                state["_labels"] = {q: physical[q].label for q in self.qudits}
+            except (IndexError, KeyError, AttributeError, TypeError):
+                state["_labels"] = None
+        return state
 
     def postselect(self, keep: Callable[[Branch], bool], /) -> SimulationResult:
         """The result over the branches *keep* accepts, a test of a
@@ -328,8 +354,7 @@ class SimulationResult(_Printable):
             true_records=true_records,
             _states=[s for s, k in zip(states, kept, strict=True) if k],
         )
-        if "_labels" in self.__dict__:
-            vars(out)["_labels"] = self.__dict__["_labels"]
+        out._labels = self._labels
         if "_expected" in self.__dict__:
             from ._expectations import kept as with_values
 
@@ -801,21 +826,11 @@ def simulate(
             quantum_system=quantum_system,
             branches=branches,
         )
-        _label(result, lowered.quantum_system)
+        result._labels = lowered.quantum_system
         return result
     except PulseError as error:
         _short_traceback(error)
         raise
-
-
-def _label(result: SimulationResult, system: Any) -> None:
-    """Keep on *result* the label of each qudit it holds, which its print
-    names them by: not a field."""
-    physical = system.physical_qudits
-    try:
-        vars(result)["_labels"] = {q: physical[q].label for q in result.qudits}
-    except (IndexError, KeyError, AttributeError, TypeError):
-        pass
 
 
 def _simulate_lowered(

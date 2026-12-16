@@ -588,7 +588,7 @@ Print the likely branches:
              if branch.probability < 0.01:
                  continue
              probability = round(branch.probability, 3)
-             print(f"readouts {branch.levels}: {probability}")
+             print(f"readouts {branch.outcomes}: {probability}")
 
       .. code-block:: text
          :class: output
@@ -623,7 +623,7 @@ Print the likely branches:
              if branch.probability < 0.01:
                  continue
              probability = round(branch.probability, 3)
-             print(f"readouts {branch.levels}: {probability}")
+             print(f"readouts {branch.outcomes}: {probability}")
 
       .. code-block:: text
          :class: output
@@ -661,7 +661,7 @@ Print the likely branches:
              if branch.probability < 0.01:
                  continue
              probability = round(branch.probability, 3)
-             print(f"images {branch.levels}: {probability}")
+             print(f"images {branch.outcomes}: {probability}")
 
       .. code-block:: text
          :class: output

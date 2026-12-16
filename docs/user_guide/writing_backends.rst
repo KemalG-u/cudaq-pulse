@@ -313,7 +313,7 @@ corpus is as written.
 
    report = backends.validate("text", controller=Controller(clock_ghz=1.0))
    print(report)
-   # PASS play
+   # PASS drive
    # ...
    # REFUSED call: cannot play event 1
    # ...

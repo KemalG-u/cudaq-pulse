@@ -89,7 +89,7 @@ def test_a_conforming_backend_passes_in_every_format_it_reads(ideal):
     report = backends.validate(ToyBackend())
     assert report.ok, str(report)
     lines = str(report).splitlines()
-    assert "PASS play (/1)" in lines and "PASS loop (/2)" in lines
+    assert "PASS drive (/1)" in lines and "PASS loop (/2)" in lines
     assert "PASS unsupported_event" in lines and "PASS newer_format" in lines
     assert "PASS shared_line (/1)" in lines and "PASS shared_line (/2)" in lines
     for name in ("shared_drive_line_two_tones", "shared_drive_line_one_tone"):
@@ -305,7 +305,7 @@ def test_timing_that_differs_from_the_controller_program_fails(ideal):
     report = backends.validate(ToyBackend(shift=3))
     assert not report.ok
     assert (
-        "FAIL play (/1): line 1: event 0 is a play at 51 cycles; "
+        "FAIL drive (/1): line 1: event 0 is a play at 51 cycles; "
         "the controller program has a play at 48" in str(report)
     )
 
@@ -327,7 +327,7 @@ def test_a_call_is_checked_on_its_link_apart_from_the_line_of_its_number(ideal, 
 def test_a_wrong_number_of_programs_fails(ideal, monkeypatch):
     backend = ToyBackend()
     monkeypatch.setattr(backend, "events", lambda artifact: artifact * 2)
-    assert "FAIL play (/1): emitted 2 programs, expected 1" in str(backends.validate(backend))
+    assert "FAIL drive (/1): emitted 2 programs, expected 1" in str(backends.validate(backend))
 
 
 def test_a_program_beyond_the_declared_controller_is_skipped(ideal, monkeypatch):
@@ -336,7 +336,7 @@ def test_a_program_beyond_the_declared_controller_is_skipped(ideal, monkeypatch)
     no_loop = [c for c in pulse.Capability if c is not pulse.Capability.LOOP]
     limits = Controller(clock_ghz=1.0, max_pulses=2, supports=no_loop)
     report = backends.validate(backend, controller=limits)
-    assert "SKIP play: exceeds the controller's limits" in str(report)
+    assert "SKIP drive: exceeds the controller's limits" in str(report)
     assert report.ok
 
 
@@ -475,7 +475,7 @@ def test_a_backend_that_refuses_everything_fails(ideal, monkeypatch):
 
     monkeypatch.setattr(backend, "emit", refuse)
     report = backends.validate(backend)
-    assert "REFUSED play (/1): no" in str(report)
+    assert "REFUSED drive (/1): no" in str(report)
     assert "FAIL corpus: the backend refused every program" in str(report)
 
 

@@ -113,7 +113,7 @@ for branch in result.branches:
     if branch.probability < 0.01:
         continue
     probability = round(branch.probability, 3)
-    print(f"images {branch.levels}: {probability}")
+    print(f"images {branch.outcomes}: {probability}")
 
 # Prints:
 #   images (0, 0): 0.537

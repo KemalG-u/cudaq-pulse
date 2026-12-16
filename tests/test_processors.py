@@ -160,14 +160,13 @@ def test_a_processors_repr_and_pickle_give_the_same_processor_back(fields):
 
 
 def test_a_processor_with_unsupported_classes_pickles_and_names_them():
-    # An OpClass reprs as ``<OpClass.DIV: 'div'>``, which eval does not read
-    # back: the repr names the field as its own repr gives it.
+    # Enum members are named as code names them, so the repr reads back.
     cores = pulse.Processor(unsupported=[OpClass.LOOP, OpClass.DIV])
     assert pickle.loads(pickle.dumps(cores)) == cores
     assert repr(cores) == (
-        "Processor(links=('controller',),"
-        " unsupported=(<OpClass.LOOP: 'loop'>, <OpClass.DIV: 'div'>))"
+        "Processor(links=('controller',), unsupported=[OpClass.LOOP, OpClass.DIV])"
     )
+    assert eval(repr(cores), {"Processor": pulse.Processor, "OpClass": OpClass}) == cores
 
 
 def test_a_processor_equals_and_hashes_by_its_fields_not_its_repr():

@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cached_property
+from itertools import starmap
 from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -1453,7 +1454,8 @@ class ScheduledKernel(_Printable):
         with self._lock:
             events = module.event_tree(_LISTED_EVENTS)
         if type(events) is list:
-            listed = _EventList(ScheduledEvent(*event) for event in events)
+            # starmap: no generator frame, and no list copied into this one.
+            listed = _EventList(starmap(ScheduledEvent, events))
             listed._program = self
             return listed
         from ._loops import Schedule

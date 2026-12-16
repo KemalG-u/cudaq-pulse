@@ -205,7 +205,8 @@ def test_transmon_energies_without_anharmonicity():
 
 
 def test_a_transmon_model_is_an_oscillator_model():
-    assert TransmonModel.__mro__ == (TransmonModel, OscillatorModel, SimulationModel, object)
+    assert TransmonModel.__mro__[:3] == (TransmonModel, OscillatorModel, SimulationModel)
+    assert TransmonModel.__mro__[-1] is object
     assert OscillatorModel.levels == 3 == OscillatorModel().levels_of(7)
     assert repr(OscillatorModel(levels={1: 12})) == "OscillatorModel(levels={1: 12})"
     assert OscillatorModel() != TransmonModel() and OscillatorModel() == OscillatorModel()

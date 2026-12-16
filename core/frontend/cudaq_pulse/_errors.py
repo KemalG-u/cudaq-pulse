@@ -62,9 +62,15 @@ class _Printable:
     __slots__ = ()
 
     def __str__(self) -> str:
+        builtin = _after_printable(type(self), "__str__")
+        if builtin is not None:
+            return str(builtin(self))
         return self.__format__("")
 
     def __format__(self, spec: str) -> str:
+        builtin = _after_printable(type(self), "__format__")
+        if builtin is not None:
+            return str(builtin(self, spec))
         from . import _text
 
         return _text.render(self, spec)
@@ -72,6 +78,17 @@ class _Printable:
     # IPython and Jupyter show what print() does (a repr on a cycle).
     def _repr_pretty_(self, printer: Any, cycle: bool) -> None:
         printer.text(repr(self) if cycle else str(self))
+
+
+def _after_printable(cls: type, name: str) -> Any:
+    """*name* of a base after ``_Printable`` in *cls*'s MRO other than
+    ``object`` (a subclass mixed with ``Exception`` or ``Decimal`` keeps its
+    text), or None."""
+    mro = cls.__mro__
+    for base in mro[mro.index(_Printable) + 1 :]:
+        if name in base.__dict__:
+            return None if base is object else base.__dict__[name]
+    return None
 
 
 def _long_repr(self: Any) -> str:

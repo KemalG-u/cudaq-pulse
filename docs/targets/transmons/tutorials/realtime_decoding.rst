@@ -334,7 +334,7 @@ back in 000:
    def syndrome_read(result):
        shares = {}
        for branch in result.branches:
-           outcomes = tuple(branch.levels)
+           outcomes = tuple(branch.outcomes)
            shares[outcomes] = shares.get(outcomes, 0.0) + branch.probability
        likeliest = max(shares, key=lambda outcomes: shares[outcomes])
        return likeliest, shares[likeliest]

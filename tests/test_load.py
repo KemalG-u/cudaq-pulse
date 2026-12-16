@@ -66,7 +66,7 @@ def test_foreign_attributes_and_results_are_dropped(system):
     # Its text: test/Python/load_module_programs.py.
     program = pulse.load(MODULE, entry="round", qudits=system.qudits[:2])
     assert program.metrics.op_count == 3
-    assert "3 ops" in repr(program)
+    assert "3 pulses" in repr(program)
 
 
 @pulse.kernel

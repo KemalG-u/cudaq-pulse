@@ -153,7 +153,7 @@ CASES: dict[str, Callable[[], Any]] = {
 
 
 def golden(case: str, variant: str) -> Path:
-    return GOLDENS / f"{case}.{variant}.txt"
+    return GOLDENS / f"{case}.{variant}.out"
 
 
 def printed(obj: Any, variant: str) -> str:
