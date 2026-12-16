@@ -111,8 +111,8 @@ def test_rounds_follow_a_new_wait_length(system, policy, kept):
     program is the fresh lower, kept as a loop when it was."""
     a, b = system.qudits[0], system.qudits[1]
     compiled = pulse.compile(_rounds(kept), quantum_system=system, schedule=policy)
+    # Kept as a loop when it was: test/Python/rebind_lengths_rounds.py.
     call = compiled.lower(a, b, 20.0, 0.25)
-    assert ("scf.for" in call.mlir()) == kept
     for tau in (4.0, 60.0, 400.0):
         fresh = compiled.lower(a, b, tau, 0.25)
         assert_same(call.rebind({"tau": tau}), fresh)

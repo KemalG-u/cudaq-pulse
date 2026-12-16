@@ -19,8 +19,19 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, PulseError, _closest
+from .._errors import (
+    InvalidTypeError,
+    InvalidValueError,
+    NotFoundError,
+    PulseError,
+    _closest,
+    _hide,
+    _public_name,
+)
 from .base import _Description
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .._device import QuantumSystem
@@ -33,6 +44,9 @@ QuantumSystemFactory = Callable[[str | None], Any]
 class NoProcessQuantumSystemError(PulseError, RuntimeError):
     """``quantum_system()`` was called with no argument and ``CUDAQ_PULSE_QUANTUM_SYSTEM``
     names no process quantum system."""
+
+
+_public_name(NoProcessQuantumSystemError)
 
 
 class UnknownQuantumSystemError(NotFoundError):
@@ -144,7 +158,8 @@ def register_quantum_system(name: str, factory: QuantumSystemFactory) -> None:
     Example::
 
         import cudaq_pulse as pulse
-        from cudaq_pulse.quantum_systems import PhysicalQudit, register_quantum_system
+        from cudaq_pulse.quantum_systems import PhysicalQudit
+        from cudaq_pulse.systems import register_quantum_system
 
         def pair(arg):
             return pulse.quantum_system(
@@ -204,13 +219,15 @@ def available_quantum_systems() -> list[str]:
     ``register_quantum_system``. Some names take an argument after a colon:
     ``"transmon_lattice"`` on its own is an error — a lattice needs a qudit
     count, so pass ``"transmon_lattice:4"`` (or ``"transmon_lattice:4:ring"``
-    for a ring topology), and ``"atom_array:16"`` (or ``"atom_array:16:grid"``)
-    an array of atoms.
+    for a ring topology), ``"cat_chain:3"`` a line of cats and
+    ``"atom_array:16"`` (or ``"atom_array:16:grid"``) an array of atoms. Each
+    shipped name is also a function of ``pulse.systems`` that builds the same
+    system: ``pulse.systems.transmon_lattice(4)``.
 
     Example::
 
         available_quantum_systems()
-        ['atom_array', 'transmon_lattice', 'transmon_surface17']
+        ['atom_array', 'cat_chain', 'transmon_lattice', 'transmon_surface17']
     """
     registry = _registry()
     with _lock:

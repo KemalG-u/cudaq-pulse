@@ -151,7 +151,6 @@ def test_a_controller_that_does_not_run_loops_holds_every_round(policy):
 
     lowered = pulse.compile(in_turn, control_system=machine(), schedule=policy, unroll_threshold=0)
     program = lowered.lower(*Q[:2])
-    assert "scf.for" in program.mlir()
     text, order = as_written(program, "in_turn")
     every = len(program.export_to_controller()["events"])
     assert every > held(program)

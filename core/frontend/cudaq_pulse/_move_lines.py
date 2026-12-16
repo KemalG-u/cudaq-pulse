@@ -13,8 +13,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from ._errors import InvalidTypeError, InvalidValueError
+from ._errors import InvalidTypeError, InvalidValueError, _hide
 from ._waits import _GridWaitLengths, _WaitLengths
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = ["MoveLine"]
 

@@ -19,7 +19,10 @@ import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from ._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _ranges
+from ._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _hide, _ranges
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._errors import Problem

@@ -414,5 +414,3 @@ def takes_between_windows(s0, b0, s1, b1):
 def test_an_undone_fill_leaves_the_kernels_first_take_counted(align):
     program = _filled(takes_between_windows, fill=pump_only, align=align)
     assert [w.filled for w in program.idle_windows] == [True, True]
-    plain = pulse.compile(takes_between_windows).lower(*CATS)
-    assert program.mlir().count("scf.for") == plain.mlir().count("scf.for") == 1

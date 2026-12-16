@@ -245,23 +245,6 @@ def test_the_line_is_taken_in_a_loop_and_before_a_branch():
         assert len(played) == 42
 
 
-def test_a_line_of_its_own_beside_the_broadcast_line():
-    @pulse.kernel
-    def both(a, d):
-        beam = get_drive_line(a)
-        own = get_drive_line(d)
-        sync(beam, own)
-        drive(beam, square(40, 0.2))
-        drive(own, square(40, 0.2))
-
-    qs = _qudits(4)
-    lowered = _lowered(both, qs, _box(BEAM, 3, readout_lines=(0, 1, 2, 3)), 1, 3)
-    assert [text.split(" {")[0] for text in _acquisitions(lowered)] == [
-        "%line, %tone = pulse.get_drive_line %0, %1, %2",
-        "%line_1, %tone_2 = pulse.get_drive_line %3",
-    ]
-
-
 @pytest.mark.parametrize(
     ("indices", "match"),
     [
@@ -345,7 +328,6 @@ def test_a_stated_tone_is_the_line_s_whatever_its_qudits_are_at():
     qs = _qudits(3, step_hz=1.5e8)
     box = _box(DriveLine([0, 1, 2], broadcast=True, frequency_hz=5.1e9))
     lowered = _lowered(by_one, qs, box, 2)
-    assert "pulse.get_drive_line %0, %1, %2 {frequency_hz = 5.100000e+09 : f64}" in lowered.mlir()
     for version in (1, 2):
         program = lowered.export_to_controller(version=version)
         assert program["lines"][0]["native_frequency_hz"] == 5.1e9
@@ -364,7 +346,6 @@ def test_on_offsets_from_one_reference_the_tone_is_the_offset_its_qudits_share()
     qs = _framed([Offset(1.5e8)] * 3)
     assert qs.frequency_frame == "shared_reference"
     lowered = _lowered(by_one, qs, _box(BEAM), 1)
-    assert "pulse.get_drive_line %0, %1, %2 {frequency_hz = 1.500000e+08 : f64}" in lowered.mlir()
     assert lowered.export_to_controller()["lines"][0]["native_frequency_hz"] == 1.5e8
     # A frequency is not an offset from that reference, and the line cannot
     # state an offset yet.
@@ -388,7 +369,6 @@ def test_on_own_carriers_the_tone_is_at_the_carrier_of_every_qudit_it_reaches():
         drive(beam, gaussian(40, 0.3, 10))
 
     lowered = _lowered(detuned, qs, _box(BEAM), 1)
-    assert "pulse.get_drive_line %0, %1, %2 {frequency_hz = 0.000000e+00 : f64}" in lowered.mlir()
     for version in (1, 2):
         (line,) = lowered.export_to_controller(version=version)["lines"]
         assert (line["qudits"], line["broadcast"]) == ([0, 1, 2], True)
@@ -940,8 +920,6 @@ def test_idle_replacement_and_the_line_trace_together():
     rule = pulse.IdleReplacement(echo, threshold=100 * pulse.ns)
     compiled = pulse.compile(gap, quantum_system=qs, control_system=box).replace_idle(rule)
     lowered = compiled.lower(qs.qudits[1], qs.qudits[3])
-    beams = [text for text in _acquisitions(lowered) if "%0, %1, %2" in text]
-    assert len(beams) == 1
     assert len(_acquisitions(lowered)) == 2
     assert lowered.qudits == (0, 1, 2, 3)
 

@@ -17,9 +17,12 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from .._errors import Problem, QuantumSystemDefinitionError, _count
+from .._errors import Problem, QuantumSystemDefinitionError, _count, _hide
 from .base import _Component
 from .tuning import KINDS, _Controlled, _Tuned
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .._device import QuantumSystem

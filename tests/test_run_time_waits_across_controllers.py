@@ -245,7 +245,6 @@ def test_a_kept_loop_waits_as_the_loop_written_out_does(kind):
     qpu = _device(True, **_SLOW)
     kept = _lower(_waiting(kind, 0, rounds=3), qpu)
     written_out = _lower(_waiting(kind, 10**6, rounds=3), qpu)
-    assert "scf.for" not in written_out.mlir()
     assert kept.schedule == written_out.schedule
     # In every round the second controller starts 11 cycles after the wait.
     assert _least_distance(kept, {2}) == 11
@@ -280,7 +279,6 @@ def test_what_follows_a_long_kept_loop_starts_after_its_last_wait_is_known(kind,
 
     qpu = _device(False, **_SLOW)
     kept, written_out = _lower(looped(0), qpu), _lower(looped(10**6), qpu)
-    assert "scf.for" in kept.mlir() and "scf.for" not in written_out.mlir()
     assert kept.schedule == written_out.schedule
     last = max(_starts(kept, "answer" if kind == RUN_TIME[0] else "wait"))
     # Line 2 is the second controller's drive line.
@@ -294,16 +292,6 @@ def test_a_stated_latency_is_listed_and_an_unstated_one_is_not():
     assert unstated.peer_latency_cycles is None
     assert stated.as_dict()["peer_latency_cycles"] == 0
     assert "peer_latency_cycles" not in unstated.as_dict()
-    system = pulse.ControlSystem(controllers=[stated, unstated], reference_clock_ghz=0.25)
-    qpu = ladder_target(2, control_system=system)
-
-    @pulse.kernel
-    def plain(a, b):
-        drive(get_drive_line(a), square(8, 0.1))
-        drive(get_drive_line(b), square(8, 0.1))
-
-    text = pulse.compile(plain, quantum_system=qpu).lower(qpu.qudits[0], qpu.qudits[1]).mlir()
-    assert "#pulse.controller<peer_latency_cycles = 0>, #pulse.controller<>" in text
 
 
 @pytest.mark.level0
@@ -390,7 +378,6 @@ def test_a_sync_in_an_arm_holds_the_other_controller_s_line_whatever_the_answer(
     qpu = _device(True)
     kept = _lower(_synced_in_an_arm("a sync", 0), qpu)
     written_out = _lower(_synced_in_an_arm("a sync", 10**6), qpu)
-    assert "scf.for" in kept.mlir() and "scf.for" not in written_out.mlir()
     assert kept.schedule == written_out.schedule
     assert [c.controller for c in kept.classical_report()] == [0, 0]
     first, second = (written_out.export_to_controller(controller=i) for i in (0, 1))
@@ -549,7 +536,6 @@ def test_a_kept_loop_after_the_wait_does_not_pull_the_other_controller_s_pulse_e
             sync(d0, d1)
 
     lowered = _lower(looped, _device(False, **_SLOW), schedule, (0, 1, 2))
-    assert ("scf.for" in lowered.mlir()) == (unroll_threshold == 0)
     answer = _starts(lowered, "answer")[0]
     (other,) = [e.start_cycles for e in lowered.schedule if e.kind == "drive" and e.line == 4]
     assert other - answer >= 11

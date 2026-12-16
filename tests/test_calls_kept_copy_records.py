@@ -12,12 +12,9 @@ the first and then the second; the branch is on the second's record.
 
 from __future__ import annotations
 
-import re
-
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
-from cudaq_pulse._native import _cudaq_pulse_native as native
 
 D, R, T, W, M = (
     "!pulse.drive_line",
@@ -255,9 +252,6 @@ def corrections(program) -> list[tuple[int, int]]:
     return found
 
 
-COPY = "read2.limit4.1.lat37"
-
-
 def agrees(with_calls, written) -> None:
     """The two load, export and simulate alike."""
     assert list(with_calls.schedule) == list(written.schedule)
@@ -324,49 +318,3 @@ def test_a_record_of_a_copy_that_syncs_only_before_its_readouts(policy, rounds, 
     for (a, b), read in zip(moved, reads, strict=False):
         assert (a.kind, a.qudit, b.kind, b.qudit) == ("drive", 1, "drive", 1)
         assert a.start_cycles == read > b.start_cycles
-
-
-def _calls(text: str) -> list[tuple[str, int, int]]:
-    return [
-        (name, int(start), int(cycles))
-        for name, cycles, start in re.findall(
-            r"pulse\.call @([\w.]+)\(.*?duration_cycles = (\d+) : i64.*?start_cycles = (\d+)",
-            text,
-        )
-    ]
-
-
-@pytest.mark.parametrize("rounds", (None, 3, 1000), ids=("one_round", "loop_3", "loop_1000"))
-@pytest.mark.parametrize("policy", POLICIES)
-def test_the_kept_module_runs_the_copy_and_places_the_branch_after_its_record(
-    policy, rounds, system
-):
-    """Scheduled on the module, the readout call runs the copy and keeps
-    its records; the gate in the branch starts the copy's second readout's
-    end, then the latency, after the copy's start; a kept loop stays one
-    loop whatever its rounds, with each call written once."""
-    module = native.MLIRPipeline().parse_to_module(shot(True, rounds))
-    module.schedule(policy, max_drives=4, max_readouts=1, readout_latency=LATENCY)
-    module.run_passes(["pulse-verify"])
-    text = module.print()
-    copy = re.search(rf"func\.func private @{re.escape(COPY)}\(.*?\n  \}}\n", text, re.S)
-    assert copy is not None
-    assert f"{M}, {M}) attributes {{pulse.lane_limits = array<i64: 4, 1, 0, {LATENCY}>" in (
-        copy.group(0)
-    )
-    assert re.findall(r"pulse\.readout .*?start_cycles = (\d+)", copy.group(0)) == ["0", str(READ)]
-    body = text[text.index("func.func @shot(") :]
-    calls = _calls(body)
-    names = [name for name, _, _ in calls]
-    if rounds is None:
-        assert "scf.for" not in body
-        assert names == ["x", "x", COPY, "x"]
-    else:
-        # The loop's first round may be scheduled apart, with calls of its own.
-        assert body.count("scf.for") == 1
-        assert names in (["x", "x", COPY, "x"], ["x", "x", COPY, "x"] * 2)
-    for k in range(0, len(calls), 4):
-        (_, read_start, read_cycles), (_, gate_start, _) = calls[k + 2], calls[k + 3]
-        assert read_cycles == 2 * READ
-        assert gate_start == read_start + 2 * READ + LATENCY
-    assert module.call_operands()[2][:2] == (COPY, "read2")

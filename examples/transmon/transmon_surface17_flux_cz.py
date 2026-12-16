@@ -197,7 +197,10 @@ corrected = program.rebind(corrections)
 cz_map = pulse.simulate_map(corrected, levels=LEVELS)  # 81 simulations
 error = cz_map.error(pulse.gates.CZ)
 print(f"CZ error {error:.1e}, fidelity {1.0 - error:.4f}, leakage {cz_map.leakage():.1e}")
-largest = sorted(cz_map.pauli_error(pulse.gates.CZ).items(), key=lambda kv: -kv[1])[:4]
+# Errors equal by symmetry (X and Y on a qubit) differ in the last bits;
+# rounded, they tie and go in the order of their labels.
+errors = cz_map.pauli_error(pulse.gates.CZ)
+largest = sorted(errors.items(), key=lambda kv: (-round(kv[1], 9), kv[0]))[:4]
 print("largest Pauli errors:", ", ".join(f"{label} {p:.1e}" for label, p in largest))
 assert error < 7e-3
 # [end corrections]

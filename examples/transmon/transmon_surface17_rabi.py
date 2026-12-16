@@ -16,7 +16,7 @@ import shutil
 import subprocess
 
 import cudaq_pulse as pulse
-from cudaq_pulse.quantum_systems import transmon_surface17
+from cudaq_pulse.systems import transmon_surface17
 
 qs = transmon_surface17()
 qs = pulse.quantum_system("transmon_surface17")

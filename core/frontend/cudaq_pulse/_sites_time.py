@@ -63,8 +63,11 @@ import math
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
-from ._errors import CompilationError, InternalError, UnsupportedError
+from ._errors import CompilationError, InternalError, UnsupportedError, _hide
 from ._sites import ANY_SITE
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = ["ZoneLine", "check", "confirm", "segments"]
 

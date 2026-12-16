@@ -10,7 +10,7 @@ import linecache
 import types
 from typing import Any
 
-from .._errors import _closest
+from .._errors import _closest, _hide
 from ._emitter import (
     _LINE_TYPES,
     _OPERAND_TYPES,
@@ -27,6 +27,9 @@ from ._emitter import (
     _widest,
 )
 from .ir_builder import KERNEL_OPS, OP_TABLE, CompilationError, IRValue, SymbolicValueError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # Names of operations in other pulse-programming tools, and the kernel
 # operation each one is written as here. ``unknown`` is only reached when

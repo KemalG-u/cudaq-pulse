@@ -34,6 +34,7 @@ from ._errors import (
     InternalError,
     InvalidValueError,
     UnsupportedError,
+    _hide,
 )
 from ._idle import (
     _TRIALS,
@@ -69,6 +70,9 @@ from ._idle_windows import (
     report,
 )
 from .compiler import _DEFAULT_MACHINE, CompileOptions
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .kernel._emitter import PulseIREmitter

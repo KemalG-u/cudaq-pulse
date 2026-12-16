@@ -8,6 +8,11 @@ first use so that simulating on the CPU never loads the GPU runtime discovery.
 
 import typing as _typing
 
+from .._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 if _typing.TYPE_CHECKING:
     from .gpu import GpuDeviceUnavailableError as GpuDeviceUnavailableError
     from .gpu import GpuRuntime as GpuRuntime

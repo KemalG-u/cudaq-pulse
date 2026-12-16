@@ -15,9 +15,12 @@ from collections.abc import Sequence
 from dataclasses import field, make_dataclass
 from typing import Any
 
-from .._errors import InvalidTypeError, InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError, _hide
 from .._pickling import rebuilt
 from .base import ResidualZZ, _Description
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 _LOCK = threading.Lock()
 

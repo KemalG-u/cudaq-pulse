@@ -22,7 +22,7 @@ What it is
 ----------
 
 ``pulse.quantum_system`` builds it from its name, with the number of atoms
-after the colon. ``quantum_systems.neutral_atom.atom_array(4)`` builds the
+after the colon. ``pulse.systems.atom_array(4)`` builds the
 same system. Each atom is a qudit with a label and the site it starts at:
 
 .. code-block:: python

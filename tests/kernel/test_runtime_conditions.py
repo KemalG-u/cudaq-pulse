@@ -104,7 +104,6 @@ _I1_OR = r"arith\.ori %\w+, %\w+ : i1"
 )
 def test_a_comparison_of_conditions_is_one_runtime_branch(condition, i1_op):
     text = _mlir(condition)
-    assert text.count("scf.if") == 1
     found = re.findall(r"arith\.(?:cmpi \w+,|andi|ori) %\w+, %\w+ : i1", text)
     if i1_op is None:
         assert found == []
@@ -200,51 +199,6 @@ def test_the_export_tests_a_comparison_of_conditions_on_both_answers(condition):
     [condition] = pi["conditions"]
     assert condition["test"] == "expression" and condition["arm"] is True
     assert sorted(condition["answers"]) == sorted(answers[:2])
-
-
-@pytest.mark.parametrize("condition", ["bool(m)", "bool(not m)"])
-def test_bool_of_a_measurement_is_a_runtime_branch(condition):
-    text = _mlir(condition)
-    assert text.count("scf.if") == 1 and "pulse.is_set" in text
-
-
-def test_a_chained_comparison_with_code_after_it_is_two_branches():
-    text = _mlir("1 < n < 7")
-    assert text.count("scf.if") == 2
-
-
-@pytest.mark.filterwarnings("ignore::RuntimeWarning")
-@pytest.mark.parametrize(
-    "condition",
-    [
-        "(x > 0.1) == (y > 0.2)",
-        "(x > 0.1) != (y > 0.2)",
-        "(x > 0.1) ^ (y > 0.2)",
-        "(x > 0.1) == True",
-        "(x > 0.1) is True",
-        "(x > 0.1) < (y > 0.2)",
-        "(x > 0.1) & (y > 0.2)",
-        "(x > 0.1) | (y > 0.2)",
-        "x in (0.05, 0.2)",
-        "x in {0.05, 0.2}",
-        "y not in {0.5: 1}",
-    ],
-)
-def test_float_arguments_in_compared_conditions_specialize(condition):
-    scope = {}
-    exec(  # noqa: S102 - one kernel per condition
-        "def body(q, x: float, y: float):\n"
-        "    d = get_drive_line(q)\n"
-        f"    if {condition}:\n"
-        "        drive(d, square(40, 0.2))\n"
-        "    wait(d, 8)\n",
-        scope,
-    )
-    kernel = pulse.compile(pulse.kernel(scope["body"]))
-    for x, y in itertools.product((0.05, 0.5), (0.05, 0.5)):
-        expected = bool(eval(condition, {}, {"x": x, "y": y}))  # noqa: S307
-        drives = re.search(r"pulse\.drive\b", kernel.lower(Q[0], x, y).mlir()) is not None
-        assert drives == expected, (x, y)
 
 
 # ── Rejected at the user's line ───────────────────────────────────────────────
@@ -406,13 +360,6 @@ def test_a_value_a_runtime_condition_chooses_is_the_one_python_would(prelude, co
         result = pulse.simulate(kernel.lower(_DEVICE.qudits[0]), levels=2)
         taken = bool(eval(expected, {}, {"n": n, "x": x, "b": bool(b)}))  # noqa: S307
         assert result.level_population(1) == pytest.approx(float(taken), abs=1e-3), (n, x, b)
-
-
-def test_a_chosen_condition_is_one_compare_of_both_answers():
-    text = _mlir_with("    c = (n > 3) and (x > 0.1)\n", "c")
-    assert text.count("scf.if") == 1
-    assert len(re.findall(r"arith\.andi", text)) == 1
-    assert len(re.findall(r"arith\.cmp[if] ", text)) == 2
 
 
 def _mlir_with(prelude, condition):

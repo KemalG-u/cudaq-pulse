@@ -260,7 +260,6 @@ def rounds(a, b, trips: int):
 @pytest.mark.parametrize("threshold", [0, 1000], ids=["rolled", "written out"])
 def test_the_rounds_of_a_loop_are_one_break_with_their_trips(threshold):
     scheduled = _lowered(rounds, 3, unroll_threshold=threshold)
-    assert ("scf.for" in scheduled.mlir()) == (threshold == 0)
     (point,) = scheduled.timing.breaks
     assert (point.source_file, point.source_line) == (__file__, _line("the wait of a round"))
     assert (point.trips, point.shift_cycles) == (3, (0, 160))

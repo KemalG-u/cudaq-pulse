@@ -257,7 +257,6 @@ def test_coupling_line_modules_load_on_a_system_with_definitions(policy):
     # Calls of the definition: the module that holds the gate's function.
     holding = with_calls(text, timed=True)
     calling = holding.replace(GATE, "\n", 1)
-    assert "func.func private @x16" not in calling and "pulse.call @x16" in calling
     assert seen(loaded(calling, made)) == seen(loaded(holding, without)) == seen(compiled)
     with pytest.raises(CompilationError, match="x16"):
         loaded(calling, without)

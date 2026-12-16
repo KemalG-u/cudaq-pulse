@@ -80,7 +80,6 @@ def change_after_a_conditional_drive(a, b, rounds: int):
 def test_a_kept_loop_lists_a_change_after_the_conditional_drive_before_it(passes, rounds):
     kept = _lowered(change_after_a_conditional_drive, 0, passes, rounds)
     written_out = _lowered(change_after_a_conditional_drive, 1000, passes, rounds)
-    assert "scf.for" in kept.mlir() and "scf.for" not in written_out.mlir()
     flat = kept.export_to_controller(version=1)
     assert _said(flat) == _said(written_out.export_to_controller(version=1))
     assert _said(controller.unroll(kept.export_to_controller(version=2))) == _said(flat)
@@ -195,7 +194,6 @@ def test_a_kept_loop_that_retunes_after_a_conditional_drive_simulates_as_written
 
     kept = _lowered(retunes_after_a_conditional_drive, 0, passes, 3)
     written_out = _lowered(retunes_after_a_conditional_drive, 1000, passes, 3)
-    assert "scf.for" in kept.mlir() and "scf.for" not in written_out.mlir()
     # Where the tone is retuned decides the phase it has gained at every
     # later drive: the state after the program, not only the listing.
     assert _said(kept.export_to_controller(version=1)) == _said(

@@ -16,6 +16,7 @@ from array import array
 from collections.abc import Callable, Generator
 from typing import Any
 
+from .._errors import _hide
 from ..classical import _LIST_NAME, _RESERVED_KEYS, _unsized_names
 from ._unroll import MAX_TRACED_OPERATIONS as _MAX_TRACED_OPERATIONS
 from .ir_builder import (
@@ -34,6 +35,9 @@ from .ir_builder import (
     parameter_names,
     without_answers,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 _pack_d = struct.Struct("=d")
 _unpack_q = struct.Struct("=q")

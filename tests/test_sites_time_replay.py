@@ -25,6 +25,8 @@ from cudaq_pulse import _idle_windows
 from cudaq_pulse._errors import CompilationError, UnsupportedError
 from cudaq_pulse._sites_time import ZoneLine, confirm, segments
 
+from tests import _seeds
+
 ANY = -1
 Q = (0, 1, 2)
 NSITES = 6
@@ -395,9 +397,10 @@ def expected(tree, moving_ok):
 CONSERVATIVE = ("a site that depends on the path", "has left it")
 
 
-@pytest.mark.parametrize(
-    "seed", [*range(100), *(pytest.param(s, marks=pytest.mark.level2) for s in range(100, 3000))]
-)
+_RULES_SEEDS = list(range(20))
+
+
+@pytest.mark.parametrize("seed", _RULES_SEEDS)
 def test_rules_against_every_run(seed):
     tree, moving_ok = program(seed, [20, 50, 120][seed % 3])
     try:
@@ -412,9 +415,15 @@ def test_rules_against_every_run(seed):
         assert not wanted, (seed, sorted(wanted))
 
 
-@pytest.mark.parametrize(
-    "seed", [*range(60), *(pytest.param(s, marks=pytest.mark.level2) for s in range(60, 1500))]
-)
+@pytest.mark.level3
+def test_rules_against_every_run_at_every_seed():
+    _seeds.every_seed(test_rules_against_every_run, range(3000), keep="_RULES_SEEDS")
+
+
+_SEGMENTS_SEEDS = list(range(20))
+
+
+@pytest.mark.parametrize("seed", _SEGMENTS_SEEDS)
 def test_segments_against_every_choice_of_arms(seed):
     tree, _ = program(seed, [20, 50, 120][seed % 3])
     try:
@@ -428,6 +437,15 @@ def test_segments_against_every_choice_of_arms(seed):
 
         mine = my_segments(tree, START, choose)
         assert list(segments(tree, START, choose)) == mine, (seed, c)
+
+
+@pytest.mark.level3
+def test_segments_against_every_choice_of_arms_at_every_seed():
+    _seeds.every_seed(
+        test_segments_against_every_choice_of_arms,
+        range(1500),
+        keep="_SEGMENTS_SEEDS",
+    )
 
 
 def _relabel(tree):
@@ -469,9 +487,10 @@ class _Tree:
         return self.found
 
 
-@pytest.mark.parametrize(
-    "seed", [*range(100), *(pytest.param(s, marks=pytest.mark.level2) for s in range(100, 4000))]
-)
+_TRANSIT_SEEDS = list(range(20))
+
+
+@pytest.mark.parametrize("seed", _TRANSIT_SEEDS)
 def test_no_idle_part_left_to_fill_holds_a_transit(seed):
     lines = [("drive", 0), ("drive", 1), ("drive", 2), ("move", 0), ("readout", 0), ("move", 1)]
     rng = random.Random(seed)
@@ -502,3 +521,12 @@ def test_no_idle_part_left_to_fill_holds_a_transit(seed):
                     if hit:
                         why = _idle_windows.kept(gap, (a, b), rule, [], True)
                         assert why is not None, (seed, q, (a, b), hit)
+
+
+@pytest.mark.level3
+def test_no_idle_part_left_to_fill_holds_a_transit_at_every_seed():
+    _seeds.every_seed(
+        test_no_idle_part_left_to_fill_holds_a_transit,
+        range(4000),
+        keep="_TRANSIT_SEEDS",
+    )

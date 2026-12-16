@@ -45,7 +45,7 @@
    * - A shipped system: an array of atoms in a row or on a grid
      - Built
      - ``pulse.quantum_system("atom_array:N")`` (``"atom_array:N:grid"``),
-       or ``quantum_systems.neutral_atom.atom_array(n)``, with illustrative
+       or ``pulse.systems.atom_array(n)``, with illustrative
        values; :doc:`/targets/neutral_atoms/atom_array`.
    * - How fast a drive line's output may change
      - Built

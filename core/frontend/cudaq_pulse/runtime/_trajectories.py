@@ -89,7 +89,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .._errors import InvalidValueError, UnsupportedError
+from .._errors import InvalidValueError, UnsupportedError, _hide
 from .._native._cudaq_pulse_native import evaluate_callback
 from ..quantum_systems.models import OscillatorModel
 from . import _propagate
@@ -104,6 +104,9 @@ from .simulate import (
     _step_range,
     _step_times,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     import numpy.typing as npt

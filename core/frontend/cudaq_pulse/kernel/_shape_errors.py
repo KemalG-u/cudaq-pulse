@@ -12,8 +12,12 @@ import re
 import sys
 from typing import Any
 
+from .._errors import _hide
 from .._units import Time
 from .ir_builder import CompilationError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 
 def written_call() -> tuple[str, dict[str, Any]] | None:

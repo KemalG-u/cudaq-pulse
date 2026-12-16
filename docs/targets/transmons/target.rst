@@ -365,7 +365,9 @@ How it maps onto the library
      - Built, simulated on the CPU
    * - The shipped systems
      - ``pulse.quantum_system("transmon_surface17")``, and
-       ``transmon_lattice:N``, a lattice made when its name is looked up
+       ``transmon_lattice:N``, a lattice made when its name is looked up;
+       ``pulse.systems.transmon_surface17()`` and
+       ``pulse.systems.transmon_lattice(n)`` build the same systems
      - Built
 
 :doc:`../../user_guide/quantum_systems` describes these classes for a device

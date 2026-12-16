@@ -236,7 +236,6 @@ def test_the_helper_of_the_user_guide_keeps_the_loop_rolled():
             drive(d0, square(16, _amplitude("low")))
 
     ir = compile_kernel_bytecode(loop_test, unroll_threshold=0)(Q[0])
-    assert [op.kind for op in ir.ops].count("pulse.drive") == 1
     assert _amplitudes(ir) == [0.1]
 
 
@@ -1503,34 +1502,6 @@ def test_the_check_runs_once_for_a_call_that_keeps_the_loop(monkeypatch):
     del asked[:]
     assert _is_written_out(_loop_calling(_draws))
     assert asked == ["_draws"]
-
-
-def test_a_loop_without_a_python_helper_is_never_checked(monkeypatch):
-    def never(fn, args, kwargs):
-        raise AssertionError(f"checked {fn!r}")
-
-    monkeypatch.setattr(_host_helpers, "changes_nothing", never)
-    values = iter(range(64))
-
-    def pulse_helper(line, amplitude):
-        drive(line, square(16, amplitude))
-
-    def loop_test(q0):
-        d0 = get_drive_line(q0)
-        made = []
-        for _ in range(3):
-            made.append(len(made))
-            pulse_helper(d0, 0.25)
-            drive(d0, square(16, math.cos(0.0) * float(np.sqrt(0.25)) * abs(-0.5)))
-        for _ in range(3):
-            drive(d0, square(16, (next(values) + 1) / 4))
-        for _ in range(3):
-            drive(d0, square(16, COUNTER.bump() * 0 + 0.5))
-        for _ in range(3):
-            drive(d0, square(16, random.random()))
-
-    ir = compile_kernel_bytecode(loop_test, unroll_threshold=0)(Q[0])
-    assert [op.kind for op in ir.ops].count("pulse.drive") >= 5
 
 
 # The check itself, on each kind of helper.

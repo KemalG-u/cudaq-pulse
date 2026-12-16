@@ -221,7 +221,7 @@ def test_a_shift_that_is_no_plain_number_is_refused(chi):
 
 
 def test_a_registered_factory_may_give_a_system_with_readout_crosstalk():
-    from cudaq_pulse.quantum_systems import register_quantum_system
+    from cudaq_pulse.systems import register_quantum_system
 
     crossed = _surface().replace(readout_crosstalk=[Z2_ON_D5])
     register_quantum_system("crosstalk-factory-test", lambda arg: crossed._description)

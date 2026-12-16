@@ -11,13 +11,16 @@ from itertools import compress
 from operator import attrgetter
 from typing import Any, NoReturn
 
-from .._errors import InvalidTypeError, InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError, _hide
 from ..quantum_systems.base import (
     _Description,
     _unmeasured,
     layout_anharmonicities,
     layout_frequencies,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 _QUDITS = attrgetter("qudits")
 

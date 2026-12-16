@@ -58,7 +58,17 @@ import threading
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, PulseError, _closest
+from .._errors import (
+    InvalidTypeError,
+    InvalidValueError,
+    NotFoundError,
+    PulseError,
+    _closest,
+    _hide,
+)
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from importlib.metadata import EntryPoint

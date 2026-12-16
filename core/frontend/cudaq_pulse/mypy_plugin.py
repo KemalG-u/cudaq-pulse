@@ -35,6 +35,10 @@ from mypy.nodes import (
 from mypy.plugin import Plugin
 
 from . import ops
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 _OPS = tuple(ops.__all__)
 _PACKAGE = "cudaq_pulse"

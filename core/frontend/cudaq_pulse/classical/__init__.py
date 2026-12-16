@@ -65,7 +65,11 @@ from .._units import Time, as_nanoseconds
 
 if TYPE_CHECKING:
     from ._link import Link as Link
+from .._errors import _hide
 from .._native import infer_list_lengths
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = [
     "Bits",

@@ -48,6 +48,7 @@ from cudaq_pulse.compiler import ScheduledEvent
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
 from tests._handles import Q
+from tests._sources import whole_tree
 from tests.test_calls_kept import LIMITS, POLICIES, PROGRAMS, _rounds_of_x_and_rz
 
 ns = pulse.ns
@@ -711,6 +712,19 @@ def test_an_answer_that_does_not_block_is_a_node_with_its_link_and_start(kernel)
     assert ("answer",) not in module.site_tree()[1]
 
 
+def _with_the_timed_wait_blocking(text: str) -> str:
+    """*text* with its one wait that has a timeout of its own and does not
+    block marked ``classical.blocking`` too."""
+    (timed,) = [
+        line
+        for line in text.splitlines()
+        if "classical.wait" in line and "timeout_ns" in line and "classical.blocking" not in line
+    ]
+    assert "{classical.device" in timed
+    edited = timed.replace("{classical.device", "{classical.blocking, classical.device", 1)
+    return text.replace(timed, edited, 1)
+
+
 def test_a_wait_that_blocks_and_has_a_timeout_of_its_own_is_read_as_blocking():
     """A wait for an answer written by hand with both ``classical.blocking``
     and a ``timeout_ns`` of its own: the verifier takes it, and the export
@@ -719,15 +733,7 @@ def test_a_wait_that_blocks_and_has_a_timeout_of_its_own_is_read_as_blocking():
     from collections import Counter
 
     program = _lowered(three_modes)
-    text = program.mlir()
-    (timed,) = [
-        line
-        for line in text.splitlines()
-        if "classical.wait" in line and "timeout_ns" in line and "classical.blocking" not in line
-    ]
-    assert "{classical.device" in timed
-    edited = timed.replace("{classical.device", "{classical.blocking, classical.device", 1)
-    module = native.MLIRPipeline().parse_to_module(text.replace(timed, edited, 1))
+    module = native.MLIRPipeline().parse_to_module(_with_the_timed_wait_blocking(program.mlir()))
     module.run_passes(["pulse-verify"])
     _, nodes, _ = read(module).tree()
     # The export of the same program with the edited module.
@@ -875,6 +881,30 @@ _OTHER_FILES = (
     "tests/test_controller_rolled_loops.py",
     "tests/test_frames.py",
 )
+#: The tests of those files in two parts, each a case of its own, so that
+#: CI's shards run them side by side. Each part is pytest's arguments and
+#: what it finds at least: programs with a tree of their own in a whole tree
+#: (252 and 199 when written), and node kinds; together at least 300
+#: programs and every kind of node a tree has. The structured export of the
+#: flux CZ example is left out: its programs all hold a coupling line, which
+#: the Recorder passes over, and it took 500 to 860 s of the 600 to 960.
+_FLUX_CZ = (
+    "tests/test_controller_structured.py::"
+    "test_unrolling_each_program_an_example_lowers_gives_its_flat_export"
+    "[transmon/transmon_surface17_flux_cz.py]"
+)
+_PARTS = {
+    "structured": (
+        (_OTHER_FILES[0], f"--deselect={_FLUX_CZ}"),
+        250,
+        {"for", "if", "sync", "submit", "answer", "wait", "shift_phase"},
+    ),
+    "rolled_loops_and_frames": (
+        _OTHER_FILES[1:],
+        190,
+        {"for", "if", "sync", "wait", "shift_phase"},
+    ),
+}
 
 
 class Recorder:
@@ -940,10 +970,13 @@ class Recorder:
 
 
 @pytest.mark.level2
-def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path):
+@pytest.mark.parametrize("part", _PARTS)
+def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path, part):
     """Every kernel the tests of the structured export, of the rolled loops
     and of the tone rules schedule, at level 2: its tree is ``site_tree()``
-    on what that has and, read flat, ``event_tree(-1)``."""
+    on what that has and, read flat, ``event_tree(-1)``. The files run in
+    parts (_PARTS)."""
+    files, least, kinds = _PARTS[part]
     out = tmp_path / "found.json"
     code = (
         "import sys, pytest; from tests import test_program_tree as t; "
@@ -951,17 +984,25 @@ def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path):
     )
     options = ["-q", "-p", "no:cacheprovider", "--level", "2", "-m", "not gpu"]
     subprocess.run(
-        [sys.executable, "-c", code, str(out), *_OTHER_FILES, *options],
+        [sys.executable, "-c", code, str(out), *files, *options],
         cwd=_ROOT,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        # The options are the ones written here: the CI run's PYTEST_ADDOPTS would
+        # start worker processes (-n), which load no Recorder.
+        env={
+            **{k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
         capture_output=True,
         timeout=3000,
         check=False,
     )
     found = json.loads(out.read_text())
     assert found["differing"] == 0, found["differ"]
-    assert found["programs"] >= 300
-    assert {"for", "if", "sync", "submit", "answer", "wait", "shift_phase"} <= set(found["kinds"])
+    # A wheel's copy of the tests lacks the files some of those tests read,
+    # and they skip there.
+    shown = json.dumps(found, sort_keys=True)
+    assert found["programs"] >= (least if whole_tree() else least * 2 // 3), shown
+    assert kinds <= set(found["kinds"]), shown
 
 
 # ── Calls ───────────────────────────────────────────────────────────────────
@@ -971,23 +1012,12 @@ def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path):
 def test_a_module_with_calls_read_flat_is_its_event_tree(policy):
     """For the generated programs with their gates as calls: the calls, the
     loops and each called function's drives, readouts and waits are those
-    of ``event_tree()``, and each line has its qudit."""
+    of ``event_tree()``, and each line has its qudit. (A node per
+    operation of the module's text: test/Python/program_tree_calls_counts.py.)"""
     for program in PROGRAMS:
         module = kept(program.text("kept"), policy)
         tree = read(module).tree()
         assert as_event_tree(tree) == module.event_tree(-1)
-        lines, nodes, definitions = tree
-        text = module.print()
-        # A node per operation of the module's text, however often it runs.
-        kinds = ("drive", "readout", "wait", "sync", "shift_phase", "set_phase")
-        everything = [nodes, *definitions.values()]
-        for kind in kinds:
-            held = sum(count(part, (kind,)) for part in everything)
-            assert held == text.count(f"= pulse.{kind} ")
-        assert sum(count(part, ("call",)) for part in everything) == text.count("pulse.call @")
-        assert len(lines) == text.count("= pulse.get_drive_line ") + text.count(
-            "= pulse.get_readout_line "
-        )
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -1206,13 +1236,16 @@ def test_a_program_is_read_once_and_kept():
     assert as_event_tree(first) == want
 
 
+def _with_a_site_on_the_drive(text: str) -> str:
+    """*text* with the site 7 on the first drive."""
+    end = text.index("\n", text.index("pulse.drive %d, %w, %t") + 80)
+    return text[:end] + ' loc("pulse.site":7:0)' + text[end:]
+
+
 def test_a_program_is_the_module_as_it_was_when_read():
     """A change to the module after ``read()`` is not in the program: it is
     a copy. Reading the module again gives the change."""
-    text = three_calls(3)
-    end = text.index("\n", text.index("pulse.drive %d, %w, %t") + 80)
-    numbered = text[:end] + ' loc("pulse.site":7:0)' + text[end:]
-    module = kept(numbered)
+    module = kept(_with_a_site_on_the_drive(three_calls(3)))
     program = read(module)
     before = program.tree()
     assert before[2]["x"][0][1] == 7

@@ -8,6 +8,11 @@ from __future__ import annotations
 
 import enum
 
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 
 class OpClass(enum.StrEnum):
     """A class of operation: those a classical function's body is counted in

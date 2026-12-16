@@ -44,11 +44,13 @@ from cudaq_pulse.quantum_systems import (
     ResidualZZ,
     VirtualZ,
 )
-from cudaq_pulse.quantum_systems.cat import CatModel, cat_chain, pump_fill
+from cudaq_pulse.quantum_systems.cat import CatModel, pump_fill
 from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
 from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS, transmon_surface17_flux_cz
 from cudaq_pulse.quantum_systems.tuning import CouplingPoint, ExchangeControl, FluxTuning, Table
+from cudaq_pulse.runtime._expectations import CodeState
 from cudaq_pulse.summary import summary
+from cudaq_pulse.systems import cat_chain
 
 wave = pulse.ops.gaussian(40, 0.1, 10.0)
 assert_type(wave, Waveform)
@@ -92,6 +94,9 @@ assert_type(dev.qudits[0], pulse.Qudit)
 assert_type(dev.qudits[0:2], pulse.Register)
 assert_type(dev.qudits[[0, 1]], pulse.Register)
 assert_type(dev.qudits[0:2][0], pulse.Qudit)
+# A qudit's frequencies are read-only float64 arrays, not Any.
+assert_type(dev.qudit_freq, npt.NDArray[np.float64])
+assert_type(dev.transition_freq, npt.NDArray[np.float64])
 
 
 @pulse.kernel
@@ -197,6 +202,10 @@ simulated.postselect(lambda branch: branch.answers("decode")[-1])
 # What the kernel returned, for all shots: read-only, shaped as the return.
 assert_type(simulated.returned, Any)
 simulated.returned = None  # type: ignore[misc]
+# The state of the code space a qudit encodes, with its leakage probability.
+assert_type(simulated.code_state(), CodeState)
+assert_type(simulated.code_state().leakage, float)
+assert_type(simulated.code_state().density_matrix, Any)
 # A name a result does not hold is an error, also beside the name it reads lazily.
 _ = simulated.rounds  # type: ignore[attr-defined]
 
@@ -372,6 +381,19 @@ assert_type(cats_model.alpha(0), float)
 assert_type(cat_chain(2), pulse.QuantumSystem)
 assert_type(pump_fill(cat_chain(2)), pulse.Kernel[...])
 assert_type(pump_fill(cat_chain(2), pump=0.5), pulse.Kernel[...])
+# The shipped quantum systems are functions in pulse.systems, and not in
+# pulse.quantum_systems, which holds their parts.
+assert_type(pulse.systems.transmon_surface17(), pulse.QuantumSystem)
+assert_type(pulse.systems.transmon_surface17(calibration=None), pulse.QuantumSystem)
+assert_type(pulse.systems.transmon_lattice(4), pulse.QuantumSystem)
+assert_type(pulse.systems.transmon_lattice(4, topology="ring"), pulse.QuantumSystem)
+assert_type(pulse.systems.cat_chain(3), pulse.QuantumSystem)
+assert_type(pulse.systems.atom_array(16, grid=True), pulse.QuantumSystem)
+assert_type(pulse.systems.available_quantum_systems(), list[str])
+pulse.systems.register_quantum_system("pair", lambda arg: dev)
+pulse.systems.transmon_lattice(4, base_frequency_hz=5.0e9)  # type: ignore[call-arg]
+pulse.quantum_systems.cat_chain(3)  # type: ignore[attr-defined]
+pulse.quantum_systems.transmon_surface17()  # type: ignore[attr-defined]
 cats_model.photons = 1.0  # type: ignore[misc]
 MicrowaveDrive(x_amplitude=0.2)  # type: ignore[call-arg]
 assert_type(Drive(amplitude_scale_rad_per_ns=0.2).amplitude_scale_rad_per_ns, float | None)

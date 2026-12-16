@@ -47,6 +47,11 @@ import types
 from types import MappingProxyType
 from typing import Any
 
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 _stamp: tuple[str, str, str, str] | None = None
 
 

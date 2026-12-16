@@ -8,9 +8,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from .._errors import _hide
 from ._durations import for_line, track_samples
 from ._emitter import _MAKES_WAVEFORM, _OP_NAMES, _WAVEFORMS, PulseIREmitter, _current
 from .ir_builder import IRValue
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 _LINES = ("drive_line", "readout_line")
 # What _emit_pulse_call reached the choice path with: it tracks its own.

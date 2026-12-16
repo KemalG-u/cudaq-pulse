@@ -475,21 +475,23 @@ def _job(name):
 
 
 @pytest.mark.level0
-@pytest.mark.parametrize("job", ["test", "test-free-threaded"])
+@pytest.mark.parametrize("job", ["build", "build-free-threaded"])
 def test_each_test_job_runs_level_0_and_the_changed_files_on_a_pull_request(job):
     text = _job(job)
     options = re.search(r"PYTEST_ADDOPTS: >-\n((?:            .*\n)+)", text).group(1)
     options = " ".join(options.split())
-    # Level 0 on a pull request with the list of paths, levels 0 to 2 otherwise.
+    # Level 0 on a pull request with the list of paths, levels 0 to 2 otherwise,
+    # in worker processes (pytest-xdist).
     assert options == (
         "--durations=30 --level ${{ github.event_name == 'pull_request' && "
-        "format('0 --changed-paths={0}/changed-paths.txt', runner.temp) || '2' }}"
+        "format('0 --changed-paths={0}/changed-paths.txt', runner.temp) "
+        "|| '2 -n auto --dist worksteal' }}"
     )
     assert text.count("PYTEST_ADDOPTS") == 1
     # The list is written before the tests, for a pull request, and the job
     # fails without it; no other event has a base to compare with.
     listing = text.index("      - name: Paths this pull request changes\n")
-    assert listing < text.index("      - name: check-pulse (lit + pytest)\n")
+    assert listing < text.index("      - name: pytest\n")
     step = text[listing:].split("\n\n")[0]
     assert "        if: github.event_name == 'pull_request'\n" in step
     assert "continue-on-error" not in step
@@ -497,7 +499,7 @@ def test_each_test_job_runs_level_0_and_the_changed_files_on_a_pull_request(job)
 
 
 @pytest.mark.level0
-@pytest.mark.parametrize("job", ["test", "test-free-threaded"])
+@pytest.mark.parametrize("job", ["build", "build-free-threaded"])
 def test_the_paths_are_listed_as_the_changes_action_lists_them(job):
     """One comparison for the classes of a change and for its test files; the
     base reaches the shell quoted, through the environment."""

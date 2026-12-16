@@ -18,7 +18,11 @@ import sys
 import types
 from typing import Any
 
+from .._errors import _hide
 from . import _bytecode_normalize as bc
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # The rounds compared before the loop's operations are projected, after a
 # first round that may make what the program makes once (a line, a tone).

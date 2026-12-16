@@ -21,15 +21,10 @@ from cudaq_pulse import ControlSystem
 from cudaq_pulse.classical import Link, random_index
 from cudaq_pulse.classical import calibration as cal
 from cudaq_pulse.classical.loop import EstimateLog, ParameterStore
-from cudaq_pulse.quantum_systems import (
-    DispersiveReadout,
-    MicrowaveDrive,
-    ReadoutPulse,
-    transmon_lattice,
-    transmon_surface17,
-)
+from cudaq_pulse.quantum_systems import DispersiveReadout, MicrowaveDrive, ReadoutPulse
 from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck, Telegraph
 from cudaq_pulse.runtime._calls import IQModel
+from cudaq_pulse.systems import transmon_lattice, transmon_surface17
 
 PI_AMP = math.pi / 20  # square(40, PI_AMP) is a pi pulse (unit drive scale)
 CLOCK = 2.0  # GHz on both targets

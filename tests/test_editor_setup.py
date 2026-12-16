@@ -182,17 +182,23 @@ def test_mypy_plugin_defines_and_types_the_kernel_language(tmp_path):
     (tmp_path / "app.py").write_text(KERNELS)
     (tmp_path / "plain.py").write_text("drive(1)\n")
     (tmp_path / "mypy.ini").write_text(f"[mypy]\nplugins = {PLUGIN}\n")
+    limit = sys.getrecursionlimit()
     for _ in range(2):  # the second run reads mypy's cache
-        stdout, _, _ = api.run(
-            [
-                "--config-file",
-                str(tmp_path / "mypy.ini"),
-                "--cache-dir",
-                str(tmp_path / "cache"),
-                str(tmp_path / "app.py"),
-                str(tmp_path / "plain.py"),
-            ]
-        )
+        try:
+            stdout, _, _ = api.run(
+                [
+                    "--config-file",
+                    str(tmp_path / "mypy.ini"),
+                    "--cache-dir",
+                    str(tmp_path / "cache"),
+                    str(tmp_path / "app.py"),
+                    str(tmp_path / "plain.py"),
+                ]
+            )
+        finally:
+            # mypy raises the process's recursion limit to 2**14; the tests
+            # after this one run with the limit they had.
+            sys.setrecursionlimit(limit)
         errors = sorted(
             line.split(": error: ")[0].rsplit(":", 1)[-1] + " " + line.rsplit("[", 1)[-1]
             for line in stdout.splitlines()

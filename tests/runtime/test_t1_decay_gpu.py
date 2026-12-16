@@ -10,29 +10,9 @@ import pytest
 from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit
 
 from tests._handles import Q
-from tests.runtime._lowering import evolve, on, pulse_mlir
+from tests.runtime._lowering import evolve, on
 
 gpu = pytest.mark.gpu
-
-
-def test_t1_mlir_structure():
-    """Verify T1 decay kernel produces valid MLIR."""
-
-    @pulse.kernel
-    def t1_decay(q0):
-        d0 = get_drive_line(q0)
-        # pi pulse to |1>
-        pi_pulse = gaussian(40, 0.5, 10.0)
-        drive(d0, pi_pulse)
-        # wait for T1 decay
-        wait(d0, 1000)
-
-    ir = (t1_decay, Q[0])
-    mlir = pulse_mlir(ir, clock_ghz=2.0, qudit_freq_hz={0: 5.0e9})
-
-    assert "pulse.gaussian" in mlir
-    assert "pulse.wait" in mlir
-    assert "arith.constant 1000 : i64" in mlir
 
 
 @gpu

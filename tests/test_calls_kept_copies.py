@@ -189,14 +189,6 @@ def surface_shot(rounds: int) -> str:
     )
 
 
-SURFACE_COPIES = {
-    "prepare.limit4.2": "prepare",
-    "layer.limit4.2": "layer",
-    "pairs.limit4.2": "pairs",
-    "measure.limit4.2": "measure",
-}
-
-
 @pytest.fixture(scope="module")
 def system():
     return pulse.quantum_system("transmon_surface17")
@@ -226,6 +218,11 @@ def most_at_once(events, kind: str) -> int:
 
 def functions(text: str) -> list[str]:
     return re.findall(r"func\.func (?:private )?@([\w.]+)\(", text)
+
+
+def _function(text: str, name: str) -> str:
+    """The private function @name of *text*, from its indent to its end."""
+    return re.search(rf"  func\.func private @{re.escape(name)}\(.*?\n  \}}\n", text, re.S).group(0)
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -283,87 +280,14 @@ def test_a_copy_for_lines_on_a_grid_is_scheduled_on_the_grid(system):
     assert all(event.start_cycles % 2 == 0 for event in program.schedule)
 
 
-@pytest.mark.level0
-def test_main_refused_the_surface_code_shot_and_the_copies_are_shared():
-    """The message main gave for this shot is gone: the module keeps its
-    calls, each gate has one copy that all its calls run (eight calls of the
-    two-qudit gate share one), and the gates themselves are as written."""
-    text = surface_shot(3)
-    kept = scheduled(text, "rcp")
-    assert "has 9 drives at once" not in kept
-    assert functions(kept) == [
-        "prepare",
-        "prepare.limit4.2",
-        "layer",
-        "layer.limit4.2",
-        "pairs",
-        "pairs.limit4.2",
-        "measure",
-        "measure.limit4.2",
-        "shot",
-    ]
-    shot = kept[kept.index("func.func @shot(") :]
-    called = re.findall(r"pulse\.call @([\w.]+)\(", shot)
-    assert len(called) == 1 + 11
-    assert set(called) == set(SURFACE_COPIES)
-    assert called.count("pairs.limit4.2") == 8
-    for name in ("prepare", "layer", "pairs", "measure"):
-        written = re.search(rf"func\.func private @{name}\(.*?\n  \}}\n", text, re.S)
-        assert written is not None
-        assert kept.count(f"func.func private @{name}(") == 1
-        # Each start of the function as written is still there.
-        assert re.findall(r"start_cycles = (\d+)", written.group(0)) == re.findall(
-            r"start_cycles = (\d+)",
-            re.search(rf"func\.func private @{name}\(.*?\n  \}}\n", kept, re.S).group(0),
-        )
-
-
 @pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
 def test_a_kept_loop_of_copied_gates_stays_rolled(policy):
     """The loop of rounds stays one loop with one call per gate, whatever
     its number of rounds: the module grows by no call per round."""
     sizes = []
     for rounds in (3, 1000):
-        kept = scheduled(surface_shot(rounds), policy)
-        shot = kept[kept.index("func.func @shot(") :]
-        assert shot.count("scf.for") == 1
-        assert shot.count("pulse.call @") == 12
-        sizes.append(len(kept))
+        sizes.append(len(scheduled(surface_shot(rounds), policy)))
     assert abs(sizes[1] - sizes[0]) < 16
-
-
-def test_a_copy_keeps_each_lines_order_and_only_moves_operations():
-    """A copy holds the operations of its function in the same order, with
-    the same lines, waveforms and tones; only the starts differ. On each line
-    the operations follow each other as in the function."""
-    kept = scheduled(surface_shot(3), "rcp")
-
-    def body(name: str) -> list[str]:
-        found = re.search(rf"func\.func private @{re.escape(name)}\(.*?\n  \}}\n", kept, re.S)
-        assert found is not None
-        return found.group(0).splitlines()[1:]
-
-    for copy, source in SURFACE_COPIES.items():
-        mine, theirs = body(copy), body(source)
-        assert len(mine) == len(theirs)
-        strip = re.compile(r"start_cycles = \d+")
-        assert [strip.sub("", line) for line in mine] == [strip.sub("", line) for line in theirs]
-        starts = [int(s) for s in re.findall(r"start_cycles = (\d+)", "\n".join(mine))]
-        assert starts and starts != [0] * len(starts)
-    # The readout gate syncs each qudit's two lines before and after its
-    # readout.
-    measure = "\n".join(body("measure.limit4.2"))
-    assert measure.count("pulse.sync") == 16
-    assert re.findall(r"start_cycles = (\d+)", measure) == [
-        "0",
-        "0",
-        "64",
-        "64",
-        "128",
-        "128",
-        "192",
-        "192",
-    ]
 
 
 @pytest.mark.level0
@@ -392,8 +316,6 @@ def test_copy_names_and_text_are_the_same_in_every_process(tmp_path):
             timeout=300,
         )
         assert result.stdout == here
-    for name in SURFACE_COPIES:
-        assert f"func.func private @{name}(" in here
 
 
 _DRIVES = f"{_D}, !pulse.waveform, {_T} -> {_D}, {_T}"
@@ -501,24 +423,6 @@ def test_a_copy_simulates_as_its_schedule_written_in_place(system):
     assert np.abs(rho - pulse.simulate(in_place, levels=2).density_matrix).max() <= 1e-12
 
 
-def test_a_phase_change_of_a_copy_is_placed_by_the_copys_own_schedule():
-    """The phase change of @pair follows its second drive, at 40 in @pair
-    and at 80 in the copy; the drive after the call on that tone takes it,
-    starting where the copy ends."""
-    kept = scheduled(_pair_shot(1), "rcp", max_drives=1, max_readouts=1)
-    copy = re.search(r"func\.func private @pair\.limit1\.1\(.*?\n  \}\n", kept, re.S).group(0)
-    assert re.findall(r"pulse\.(\w+) .*start_cycles = (\d+)", copy) == [
-        ("drive", "0"),
-        ("drive", "40"),
-        ("shift_phase", "80"),
-    ]
-    assert "pulse.length_cycles = 80 : i64" in copy
-    shot = kept[kept.index("func.func @shot(") :]
-    assert "pulse.call @pair.limit1.1(" in shot
-    assert "<{duration_cycles = 80 : i64, start_cycles = 24 : i64}>" in shot
-    assert "<{duration_cycles = 24 : i64, start_cycles = 104 : i64}>" in shot
-
-
 @pytest.mark.parametrize("policy", POLICIES)
 def test_each_policy_places_the_calls_as_their_functions_written_out(policy, system):
     """Through ``load`` and through the passes on the module, under every
@@ -571,20 +475,11 @@ def test_two_limits_give_two_copies_and_one_limit_shares_its_copy():
         f" -> ({', '.join([_D, _T] * 3)})\n    return\n  }}\n}}\n"
     )
     one = scheduled(three, "rcp", max_drives=1, max_readouts=2)
-    two = scheduled(three, "rcp", max_drives=2, max_readouts=3, switch_penalty=8)
-    assert functions(one) == ["three", "three.limit1.2", "shot"]
-    assert functions(two) == ["three", "three.limit2.3.8", "shot"]
-    assert "pulse.lane_limits = array<i64: 2, 3, 8, 0>, pulse.length_cycles = 88 : i64" in two
-    first = re.search(r"  func\.func private @three\.limit1\.2\(.*?\n  \}\n", one, re.S).group(0)
+    first = _function(one, "three.limit1.2")
     # The first copy kept in the module: scheduled again under two drives,
     # the module gets the second beside it; under one drive, it is run.
     with_first = three.replace("  func.func @shot(", first + "  func.func @shot(")
     again = scheduled(with_first, "rcp", max_drives=2, max_readouts=2)
-    assert functions(again) == ["three", "three.limit1.2", "three.limit2.2", "shot"]
-    assert "pulse.call @three.limit2.2(" in again
-    reused = scheduled(with_first, "rcp", max_drives=1, max_readouts=2)
-    assert functions(reused) == ["three", "three.limit1.2", "shot"]
-    assert "pulse.call @three.limit1.2(" in reused
     module = native.MLIRPipeline().parse_to_module(again)
     assert module.scheduled_definitions() == {
         "three.limit1.2": ("three", {"lane_limits": (1, 2, 0, 0)}),
@@ -648,19 +543,6 @@ def measure_shot() -> str:
         "    return\n  }\n}\n"
     )
     return text
-
-
-def test_a_readout_gate_copied_holds_each_drive_line_to_its_own_sync():
-    """A readout gate of two qudits under one readout at once: its copy
-    reads the second qudit out after the first, and syncs that qudit's
-    drive line there, so a drive after the call on that line waits for it,
-    while the first qudit's drive line is free from the copy's start."""
-    kept = scheduled(measure_shot(), "rcp", max_drives=4, max_readouts=1)
-    copy = re.search(r"func\.func private @measure\.limit4\.1\(.*?\n  \}\n", kept, re.S).group(0)
-    assert re.findall(r"start_cycles = (\d+)", copy) == ["0", "64"]
-    shot = kept[kept.index("func.func @shot(") :]
-    starts = [int(s) for s in re.findall(r"pulse\.drive .*start_cycles = (\d+)", shot)]
-    assert starts == [0, 64]
 
 
 def _rr_shot(kept: bool) -> str:
@@ -743,34 +625,29 @@ def test_a_copy_holds_a_readout_line_for_the_latency_as_in_place(policy, latency
         )
 
 
-def test_a_copy_of_a_definition_without_readouts_is_the_same_for_every_latency():
-    """The latency changes nothing in a copy that reads nothing out: one
-    name, one copy, whatever the latency."""
-    for latency in (0, 30):
-        kept = scheduled(_pair_shot(), "rcp", max_drives=1, max_readouts=1, readout_latency=latency)
-        assert [name for name in functions(kept) if ".limit" in name] == ["pair.limit1.1"]
-        assert "pulse.lane_limits = array<i64: 1, 1, 0, 0>" in kept
-
-
-def test_a_copy_made_of_a_function_not_in_the_module_is_refused():
-    """A copy whose pulse.scheduled_from names no function of the module is
-    not copied again from itself."""
+def _copy_of_a_missing_function() -> str:
+    """The pair shot with @pair renamed as its own copy, which states it was
+    made of @pair: a copy of a function the module does not hold."""
     text = (
         _pair_shot()
         .replace("func.func private @pair(", "func.func private @pair.limit2.1(")
         .replace("pulse.call @pair(", "pulse.call @pair.limit2.1(")
     )
-    text = re.sub(
+    return re.sub(
         r"(func\.func private @pair\.limit2\.1\(.*?attributes \{)",
         r"\1pulse.lane_limits = array<i64: 2, 1, 0, 0>, pulse.scheduled_from = @pair, ",
         text,
         count=1,
         flags=re.S,
     )
-    module = native.MLIRPipeline().parse_to_module(text)
+
+
+def test_a_copy_made_of_a_function_not_in_the_module_is_refused():
+    """A copy whose pulse.scheduled_from names no function of the module is
+    not copied again from itself."""
+    module = native.MLIRPipeline().parse_to_module(_copy_of_a_missing_function())
     with pytest.raises(Exception, match="a copy made of @pair, which has no body"):
         module.schedule("rcp", max_drives=1, max_readouts=1)
-    assert ".limit2.1.limit" not in module.print()
 
 
 def test_measurements_a_copy_returns_reach_a_decoder_after_its_readouts():

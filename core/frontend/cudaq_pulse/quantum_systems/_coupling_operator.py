@@ -30,6 +30,7 @@ from .._errors import (
     Problem,
     QuantumSystemDefinitionError,
     _count,
+    _hide,
 )
 from .base import (
     _COUPLING_GATES,
@@ -39,6 +40,9 @@ from .base import (
     _calibrations,
     _plain_value,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from typing import Self

@@ -428,7 +428,6 @@ def test_a_count_of_no_rounds_given_at_the_call_is_the_same_program():
             rounds_given_at_the_call, quantum_system=QS, schedule="asap", **options
         )
         assert ahead.lower(Q[0], 0).mlir() == low.mlir()
-        assert "scf.for" in ahead.lower(Q[0], 2).mlir()
 
 
 @pulse.kernel
@@ -455,7 +454,6 @@ def test_a_loop_of_no_rounds_that_would_be_left_at_run_time_is_no_loop():
     for options in (*KEPT, {"loop_exit": "run_out", "unroll_threshold": 0}, {}):
         got = lowered(left_at_run_time, schedule="asap", **options)
         assert got.mlir() == low.mlir()
-        assert "pulse.leave_if" not in got.mlir()
     assert [d[1:5] + (d[5][0][0],) for d in drives(low)] == [(40, 0.1, 0.0, 5.0e9, [0])]
 
 
@@ -520,7 +518,6 @@ def test_a_loop_of_no_rounds_inside_a_kept_loop_leaves_the_kept_loop_alone():
             got = lowered(inside_a_kept_loop, schedule=schedule, **options)
             want = lowered(the_kept_loop_alone, schedule=schedule, **options)
             # The modules differ in their names only.
-            assert got.mlir().count("scf.for") == 1
             assert got.mlir().replace("inside_a_kept_loop", "the_kept_loop_alone") == want.mlir()
             events = got.export_to_controller(version=2)["events"]
             assert events == want.export_to_controller(version=2)["events"]
@@ -540,11 +537,9 @@ def test_no_line_is_taken_for_a_kept_loop_of_no_rounds():
     for options in KEPT:
         compiled = pulse.compile(another_qudits_line, quantum_system=QS, **options)
         got = compiled.lower(Q[0], Q[1])
-        # The line was taken ahead of the loop, for the body traced again.
-        assert got.mlir().count("pulse.get_drive_line") == 1
+        # The line was taken ahead of the loop, for the body traced again
+        # (one get_drive_line: test/Python/no_rounds_loops.py).
         assert got.mlir() == want.mlir()
-        raw = pulse.compile(another_qudits_line, quantum_system=QS, passes=(), **options)
-        assert raw.lower(Q[0], Q[1]).mlir().count("pulse.get_drive_line") == 1
         assert pulse.simulate(got, levels=2).density_matrix.shape == (
             pulse.simulate(want, levels=2).density_matrix.shape
         )
@@ -552,8 +547,8 @@ def test_no_line_is_taken_for_a_kept_loop_of_no_rounds():
 
 def test_the_traced_ops_hold_no_loop_of_no_rounds():
     for kernel, _ in NAMES_AFTER:
+        # No scf.for among them: test/Python/no_rounds_loops.py.
         kinds = [op.kind for op in python_ir(kernel, Q[0], unroll_threshold=0).ops]
-        assert "scf.for" not in kinds
         assert kinds == [op.kind for op in python_ir(kernel, Q[0], unroll_threshold=10**6).ops]
 
 
@@ -734,10 +729,8 @@ def one_round(q):
 
 
 def test_a_loop_of_one_round_stays_one_loop_where_every_loop_is_kept():
-    # Only a loop of no rounds is no loop: one round is above a threshold of 0.
-    for options in KEPT:
-        assert lowered(one_round, passes=(), **options).mlir().count("scf.for") == 1
-    assert "scf.for" not in lowered(one_round, passes=(), **WRITTEN_OUT).mlir()
+    # Only a loop of no rounds is no loop: one round is above a threshold of 0
+    # (its text: test/Python/no_rounds_loops.py).
     assert [d[:3] for d in drives(lowered(one_round, **KEPT[0]))] == [
         d[:3] for d in drives(lowered(one_round, **WRITTEN_OUT))
     ]

@@ -9,32 +9,7 @@ import numpy as np
 import pytest
 from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit
 
-from tests._handles import Q
-from tests.runtime._lowering import pulse_mlir
-
 gpu = pytest.mark.gpu
-
-
-def test_full_pipeline_mlir():
-    """Verify the full pipeline produces valid MLIR from @pulse.kernel."""
-
-    @pulse.kernel
-    def my_kernel(q0, q1):
-        d0 = get_drive_line(q0)
-        d1 = get_drive_line(q1)
-        wf = gaussian(40, 0.3, 10.0)
-        drive(d0, wf)
-        sync(d0, d1)
-        drive(d1, wf)
-
-    ir = (my_kernel, Q[0], Q[1])
-    mlir = pulse_mlir(ir, clock_ghz=2.0, qudit_freq_hz={0: 5.0e9, 1: 5.1e9})
-
-    assert "module @" in mlir
-    assert "func.func @main()" in mlir
-    assert "pulse.qudit_alloc" in mlir
-    assert "pulse.get_drive_line" in mlir
-    assert "return" in mlir
 
 
 @gpu

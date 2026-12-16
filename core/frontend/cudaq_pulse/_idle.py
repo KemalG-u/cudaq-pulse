@@ -24,10 +24,14 @@ from ._errors import (
     InvalidValueError,
     UnsupportedError,
     _closest,
+    _hide,
 )
 from .compiler import _DEFAULT_MACHINE, CompileOptions
 from .kernel._kernel import CompiledKernel
 from .kernel._unroll import MAX_TRACED_OPERATIONS
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from collections.abc import Iterable

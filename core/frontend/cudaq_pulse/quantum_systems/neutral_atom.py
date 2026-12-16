@@ -3,7 +3,8 @@
 """The neutral-atom target: atoms held in optical tweezers.
 
 Loaded on first use (``from cudaq_pulse.quantum_systems.neutral_atom import
-...``), so a program that uses no atoms pays nothing for it.
+...``, ``pulse.systems.atom_array(N)`` or the name ``"atom_array:N"``), so a
+program that uses no atoms pays nothing for it.
 """
 
 from __future__ import annotations
@@ -12,15 +13,17 @@ import math
 import numbers
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from .._errors import InvalidTypeError, InvalidValueError, Problem, UnsupportedError
+from .._errors import InvalidTypeError, InvalidValueError, Problem, UnsupportedError, _hide
 from .base import Readout, ResidualZZ, _Field, _finite
 from .models import OscillatorModel, SimulationModel
 
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 if TYPE_CHECKING:
-    from .._device import QuantumSystem
     from .base import _Description
 
-__all__ = ["FluorescenceReadout", "NeutralAtomModel", "atom_array"]
+__all__ = ["FluorescenceReadout", "NeutralAtomModel"]
 
 
 class NeutralAtomModel(SimulationModel):
@@ -321,39 +324,8 @@ _ARRAY_ATTRIBUTION = (
 )
 
 
-def atom_array(atom_count: int, *, topology: str = "linear") -> QuantumSystem:
-    """A neutral-atom quantum system of *atom_count* atoms 5 um apart, in a
-    row or on a square grid, named ``"atom_array:N"`` (``"atom_array:N:grid"``
-    for the grid), as the registry names it.
-
-    Each atom is a ``PhysicalQudit`` of two levels, ground 0 and Rydberg 1,
-    with no frequency of its own: a line's tone is an offset from its
-    ground-Rydberg transition. The system has ``NeutralAtomModel`` with the
-    C6 of 87Rb's 70S level, a ``Drive`` of a 2 MHz Rabi rate at amplitude 1,
-    a ``FluorescenceReadout`` with errors of 2 % (1 read as 0) and 1 % (0 read
-    as 1), a Rydberg lifetime of 150 us and a ground-Rydberg T2* of 4 us, on
-    a 1 GHz clock. The values are illustrative, of the order the public
-    literature reports, not those of a device (``attribution`` says so).
-    It has no control system: each atom gets a drive line and a readout
-    line of its own unless a program gives one.
-
-    Parameters
-    ----------
-    atom_count : int
-        Number of atoms, 1 or more.
-    topology : str
-        ``"linear"`` (a row along x, atom k at ``(5 k, 0)`` um) or
-        ``"grid"`` (a square grid of side ``ceil(sqrt(atom_count))``,
-        filled row by row).
-    """
-    from .._device import _calibrated
-
-    built = _described_atom_array(atom_count, topology=topology)
-    return _calibrated(built, None, f"atom_array({atom_count})", None, None)
-
-
 def _described_atom_array(atom_count: int, *, topology: str = "linear") -> _Description:
-    """The description ``atom_array(...)`` and the name ``"atom_array:N"``
+    """The description ``pulse.systems.atom_array(...)`` and the name ``"atom_array:N"``
     are built from."""
     from ._sited import sited
     from .base import Drive, PhysicalQudit, _Description
@@ -396,3 +368,16 @@ def _described_atom_array(atom_count: int, *, topology: str = "linear") -> _Desc
         clock_ghz=1.0,
     )
     return sited(described, sites, None)
+
+
+# atom_array moved to pulse.systems; a name looked up here says where it went.
+# Called only for a name the module does not have; type checkers do not see it.
+if not TYPE_CHECKING:
+
+    def __getattr__(name: str) -> object:
+        if name == "atom_array":
+            raise AttributeError(
+                f"module {__name__!r} has no attribute {name!r}: use "
+                'pulse.systems.atom_array(N) or pulse.quantum_system("atom_array:N")'
+            )
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

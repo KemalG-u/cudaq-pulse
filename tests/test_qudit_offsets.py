@@ -487,7 +487,8 @@ def test_drift_needs_absolute_frequencies():
 def test_every_shipped_systems_transitions_are_what_they_were():
     # A transition's frequency is the upper level's energy less the lower's,
     # no longer its absolute value: the same number wherever levels ascend.
-    from cudaq_pulse.quantum_systems import SimulationModel, transmon_lattice, transmon_surface17
+    from cudaq_pulse.quantum_systems import SimulationModel
+    from cudaq_pulse.systems import transmon_lattice, transmon_surface17
 
     systems = [transmon_surface17(), transmon_lattice(6)]
     checked = expected = deepest = 0
@@ -1030,7 +1031,7 @@ def test_one_qudits_tones_on_a_shared_line_count_by_their_offsets():
 
 
 def test_a_calibration_of_couplings_needs_absolute_frequencies():
-    from cudaq_pulse.quantum_systems import transmon_surface17
+    from cudaq_pulse.systems import transmon_surface17
 
     published = transmon_surface17(calibration=None)
     couplings = list(published.couplings)
@@ -1437,7 +1438,7 @@ def test_transition_freq_is_the_upper_levels_energy_less_the_lowers():
 
 def test_every_shipped_systems_transition_freq_is_what_it_was():
     # Where levels ascend the array is the magnitudes it was, bit for bit.
-    from cudaq_pulse.quantum_systems import transmon_lattice, transmon_surface17
+    from cudaq_pulse.systems import transmon_lattice, transmon_surface17
 
     for system in (transmon_surface17(), transmon_lattice(6), _levels3(5.0e9)):
         array = system.transition_freq

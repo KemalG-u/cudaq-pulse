@@ -19,7 +19,6 @@ program without coupling lines, and a few hundred random programs.
 from __future__ import annotations
 
 import random
-import re
 
 import cudaq_pulse as pulse
 import pytest
@@ -363,12 +362,6 @@ def synced(a, b):
 def test_a_sync_keeps_its_other_lines(policy):
     program = view.compiled(synced, policy)
     twin = checked(program)
-    text = twin.mlir()
-    # The sync of three lines keeps the two drive lines; the syncs of one
-    # drive line with a coupling line go.
-    assert program.mlir().count("pulse.sync") == 3
-    assert text.count("pulse.sync") == 1
-    assert re.search(r"pulse\.sync %\w+, %\w+ : !pulse\.drive_line, !pulse\.drive_line", text)
     # Listed where its drive lines meet: at 0, where the coupler's pulse
     # held them until 30. The drives after it keep their starts.
     syncs = [e for e in twin_events(twin) if e["kind"] == "sync"]
@@ -431,20 +424,6 @@ def test_a_kept_call_loses_the_coupling_lines_it_takes_and_gives_back():
     scheduled = native.MLIRPipeline().parse_to_module(KEPT)
     scheduled.schedule("asap")
     twin = scheduled.without_coupling_lines()
-    text = twin.print()
-    assert "coupling" not in text
-    assert (
-        "func.func private @g(%arg0: f64, %arg1: !pulse.drive_line, %arg2: !pulse.tone) "
-        "-> (!pulse.drive_line, !pulse.tone)" in text
-    )
-    assert text.count("pulse.call @g") == 2
-    assert re.findall(
-        r"pulse\.call @g\([^)]*\) <\{duration_cycles = 32 : i64, start_cycles = (\d+)", text
-    ) == [
-        "0",
-        "24",
-    ]
-    assert "pulse.sync" not in text
     scheduled.run_passes(["pulse-expand-calls"])
     twin.run_passes(["pulse-expand-calls"])
     assert (
@@ -462,12 +441,9 @@ def test_an_op_it_does_not_cut_is_refused_by_name():
   }}
 }}"""
     module = native.MLIRPipeline().parse_to_module(text)
-    with pytest.raises(pulse.UnsupportedError) as refused:
+    # The message is checked in test/Python/without_coupling_lines.py.
+    with pytest.raises(pulse.UnsupportedError):
         module.without_coupling_lines()
-    assert str(refused.value) == (
-        "a coupling line or its tone has its time read by pulse.timepoint_to_int, which the "
-        "program without its coupling lines does not cut yet"
-    )
 
 
 # ── Rolled loops, measured ifs, the tone of a coupling line ─────────────────
@@ -483,11 +459,9 @@ def test_a_rolled_loop_keeps_the_rounds_coupling_pulses_give(policy):
         _, pulses = backends._coupling_pulses(FluxBackend(), program)
         loops = [e for e in twin.export_to_controller(version=2)["events"] if e["kind"] == "loop"]
         # One loop, kept rolled, whose rounds are those of the coupling
-        # pulses in it, at the round period of the program's loop.
-        periods = {int(p) for p in re.findall(r"period_cycles = array<i64: (\d+)>", program.mlir())}
+        # pulses in it (its period is checked in test/Python).
         rolled = [p for p in pulses if p[3]]
         assert rolled and {p[3] for p in rolled} == {(loops[-1]["trips"],)}
-        assert loops[-1]["period_cycles"] in periods
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -518,8 +492,6 @@ def test_a_measured_if_keeps_both_arms(policy):
     events = twin_events(twin)
     conditioned = [e for e in events if e["conditions"]]
     assert [(e["kind"], e["conditions"][0]["arm"]) for e in conditioned] == [("drive", True)]
-    # The second if held a pulse on the coupling line only: it stays, empty.
-    assert twin.mlir().count("scf.if") == 2
 
 
 def test_the_tone_of_a_coupling_line_goes_with_it():
@@ -529,10 +501,7 @@ def test_the_tone_of_a_coupling_line_goes_with_it():
     program = pulse.compile(pump.gauged, quantum_system=system).lower(
         system.qudits[0], system.qudits[1], 0.3, 1.0e6, 0.2
     )
-    assert "pulse.coupling_tone" in program.mlir() and "pulse.followed" in program.mlir()
     twin = checked(program)
-    text = twin.mlir()
-    assert "= pulse.tone " not in text and "shift_frequency" not in text
     # The drive tone's change the pump followed stays, in the phase of the
     # drives after it.
     assert [plain(e) for e in twin_events(twin)] == [
@@ -744,8 +713,9 @@ def test_random_programs_without_their_coupling_lines_are_their_other_events(par
     """Random kernels of drives, readouts, waits, syncs of two and three
     lines, tone changes and pulses on coupling lines, in rolled and
     unrolled loops and measured ifs, under each policy, with no control
-    system or one whose lines have delays and fine delays."""
-    seen: dict[str, int] = dict.fromkeys(("checked", "loops", "ifs", "syncs", "delayed"), 0)
+    system or one whose lines have delays and fine delays. (That loops, ifs
+    and syncs are among them: test/Python/without_coupling_lines_random_programs.py.)"""
+    seen: dict[str, int] = dict.fromkeys(("checked", "delayed"), 0)
     for seed in range(part, SWEEP, PARTS):
         rng = random.Random(seed)
         program = _program(rng)
@@ -767,12 +737,8 @@ def test_random_programs_without_their_coupling_lines_are_their_other_events(par
         except pulse.InvalidValueError as refused:
             assert "cycles_per_timestep" in str(refused) or "timesteps" in str(refused)
             continue
-        twin = checked(lowered)
-        text = lowered.mlir()
+        checked(lowered)
         seen["checked"] += 1
-        seen["loops"] += "scf.for" in text
-        seen["ifs"] += "scf.if" in text
-        seen["syncs"] += "pulse.sync" in twin.mlir()
         seen["delayed"] += any(line.delay_ns for line in lowered.lines)
     assert seen["checked"] >= 0.8 * SWEEP // PARTS, seen
     assert min(seen.values()) >= 5, seen
@@ -858,11 +824,12 @@ def test_random_programs_with_the_tone_of_a_coupling_line():
     """Random kernels on a pumped pair: pulses on the coupling line at its
     tone and at baseband, phase and frequency changes of its tone (before
     its first pulse too) and of the drive tones it follows, waits, syncs,
-    loops and measured ifs, the coupling line fetched first or last."""
+    loops and measured ifs, the coupling line fetched first or last. (That
+    the programs hold each of those: test/Python/without_coupling_lines_pumped_programs.py.)"""
     from tests.runtime import test_pump_tone as pump
 
     system = pump._system()
-    seen = dict.fromkeys(("checked", "pump_tone", "followed", "loops", "ifs"), 0)
+    seen = dict.fromkeys(("checked",), 0)
     for seed in range(PUMP_SWEEP):
         rng = random.Random(77_000 + seed)
         program = tuple(_pump_op(rng, 0) for _ in range(rng.randrange(2, 7)))
@@ -878,11 +845,6 @@ def test_random_programs_with_the_tone_of_a_coupling_line():
             # set_frequency of a drive tone it follows, ...), refused by name.
             continue
         checked(lowered)
-        text = lowered.mlir()
         seen["checked"] += 1
-        seen["pump_tone"] += "pulse.coupling_tone" in text
-        seen["followed"] += "pulse.followed" in text
-        seen["loops"] += "scf.for" in text
-        seen["ifs"] += "scf.if" in text
     assert seen["checked"] >= PUMP_SWEEP // 2, seen
     assert min(seen.values()) >= 10, seen

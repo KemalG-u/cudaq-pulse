@@ -268,7 +268,6 @@ def _slack(compiled):
 def test_a_branch_on_a_carried_measurement_waits_for_its_readout(kernel, policy):
     options = {"schedule": policy} if policy else {}
     compiled = pulse.compile(_CARRIED[kernel], **options).lower(Q[0:2])
-    assert "scf.for" in compiled.mlir()
     assert min(_slack(compiled)) >= 0
 
 

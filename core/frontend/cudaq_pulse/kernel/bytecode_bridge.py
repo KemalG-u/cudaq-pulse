@@ -12,10 +12,14 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from .._device import Qudit, Register
+from .._errors import _hide
 from ._bytecode_normalize import DecodedCode, decode
 from ._emitter import PulseIREmitter, _extract_closures
 from ._unroll import resolve_unroll_threshold
 from .ir_builder import CompilationError, PythonIRBuilder
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 
 def compile_kernel_bytecode(

@@ -18,9 +18,9 @@ from cudaq_pulse.quantum_systems import (
     PhysicalQudit,
     SimulationModel,
     TransmonModel,
-    transmon_lattice,
 )
 from cudaq_pulse.quantum_systems.base import _Description
+from cudaq_pulse.systems import transmon_lattice
 
 
 def _target(model=TransmonModel, n=3):

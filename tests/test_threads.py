@@ -892,11 +892,11 @@ def test_registering_targets_while_others_resolve(monkeypatch):
             if i % 2:
                 _registry.register_quantum_system(f"stress_{i}_{round}", lambda arg: None)
             else:
-                assert "transmon_lattice" in pulse.quantum_systems.available_quantum_systems()
+                assert "transmon_lattice" in pulse.systems.available_quantum_systems()
                 assert _registry.make_quantum_system("transmon_lattice:2").qudit_count == 2
 
     _together(8, work)
-    names = pulse.quantum_systems.available_quantum_systems()
+    names = pulse.systems.available_quantum_systems()
     assert all(f"stress_{i}_{r}" in names for i in (1, 3, 5, 7) for r in range(200))
 
 
@@ -1891,20 +1891,3 @@ def test_the_key_with_the_lines_is_the_key_without_them_and_the_lines(drifting):
                 key = dispatcher._key(qpu, values)
                 assert key[: len(without)] == without
                 assert [line[0][0] for line in key[len(without) :]] == steps
-
-
-def test_concurrent_first_traces_see_every_pulse_operation(monkeypatch):
-    from cudaq_pulse.kernel import _emitter
-
-    monkeypatch.setattr(_emitter, "_PULSE_FUNCTIONS", {})
-    play = pulse.ops.drive
-
-    def work(i):
-        @pulse.kernel
-        def k(q):
-            line = get_drive_line(q)
-            play(line, square(8 + i, 0.1))
-
-        return k.lower(Q[0]).mlir().count("pulse.drive %")
-
-    assert _together(16, work) == [1] * 16

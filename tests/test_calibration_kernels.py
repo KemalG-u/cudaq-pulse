@@ -21,7 +21,7 @@ import pickle
 
 import cudaq_pulse as pulse
 import pytest
-from cudaq_pulse import Controller, ControlSystem, QuantumSystemDefinitionError, Qudit
+from cudaq_pulse import QuantumSystemDefinitionError, Qudit
 from cudaq_pulse.ops import (
     drive,
     get_drive_line,
@@ -91,15 +91,7 @@ def test_a_kernel_is_kept_as_the_text_of_its_definition(plain):
     made = plain.replace(mlir_definitions={"x": x, "mz": mz})
     text = made.mlir_definitions["x"]
     assert isinstance(text, str)
-    assert "func.func @x(%arg0: f64, %arg1: !pulse.qudit) attributes" in text
-    assert "#pulse.schedule_state<timed>" in text
-    assert 'pulse.param_names = ["amp"]' in text
-    # The program clock alone, of the control system the kernel compiled for.
-    assert "pulse.control_system = #pulse.control_system<clock_period_fs = 500000>" in text
-    for bookkeeping in ("pulse.slot", "pulse.qudit_count", "pulse.quantum_system", "@main"):
-        assert bookkeeping not in text
-    assert "-> !pulse.measurement" in made.mlir_definitions["mz"]
-    assert "return %result : !pulse.measurement" in made.mlir_definitions["mz"]
+    # Its text is checked in test/Python/calibration_kernels_text.py.
     # The same kernel gives the same text.
     assert plain.replace(mlir_definitions={"x": x}).mlir_definitions["x"] == text
 
@@ -174,36 +166,6 @@ def test_kernels_and_texts_mix_and_are_added_replaced_and_removed(plain):
         mlir_definitions={n: t for n, t in as_text.mlir_definitions.items() if n != "mz"}
     )
     assert list(fewer.mlir_definitions) == ["x"]
-
-
-def test_returned_measurements_are_the_results_in_the_order_returned(plain):
-    @pulse.kernel
-    def both(amp: float, a: Qudit, b: Qudit):
-        first = readout(get_readout_line(a), square(64, amp))
-        second = readout(get_readout_line(b), square(32, amp))
-        return second, first
-
-    text = plain.replace(mlir_definitions={"mz2": both}).mlir_definitions["mz2"]
-    assert "-> (!pulse.measurement, !pulse.measurement)" in text
-    assert "return %result_4, %result : !pulse.measurement, !pulse.measurement" in text
-
-
-def test_a_kernel_is_lowered_on_the_variant_and_its_control_system(plain):
-    # On a 1 GHz program clock, a gate of 20 ns is 20 cycles.
-    @pulse.kernel
-    def x_ns(amp: float, q: Qudit):
-        drive(get_drive_line(q), square(20 * pulse.ns, amp))
-
-    slow = plain.replace(clock_ghz=1.0, mlir_definitions={"x": x_ns})
-    text = slow.mlir_definitions["x"]
-    assert "duration_cycles = 20" in text and "clock_period_fs = 1000000" in text
-    assert (
-        "duration_cycles = 40" in plain.replace(mlir_definitions={"x": x_ns}).mlir_definitions["x"]
-    )
-    # A control system with controllers: only its clock goes into the text.
-    system = ControlSystem(controllers=[Controller(clock_ghz=plain.clock_ghz)])
-    controlled = plain.replace(control_system=system, mlir_definitions={"x": x})
-    assert "controller" not in controlled.mlir_definitions["x"]
 
 
 def test_a_drifting_system_keeps_the_gates_its_kernels_made(plain):

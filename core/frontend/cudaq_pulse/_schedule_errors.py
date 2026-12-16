@@ -10,9 +10,12 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from ._break_errors import WaitLines, refusals
-from ._errors import CompilationError, Problem, TimingError
+from ._errors import CompilationError, Problem, TimingError, _hide
 from .kernel._emitter import tracing_frames
 from .kernel.packed_ir_builder import _RecordFinder
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # What scheduling says of each thing it refuses, after this heading: the
 # place (ops built from a kernel have none), the message, and as notes the

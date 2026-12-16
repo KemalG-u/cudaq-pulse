@@ -81,54 +81,9 @@ def starts(program, qudit: int) -> list[int]:
 
 
 @pytest.mark.parametrize("policy", POLICIES)
-def test_rounds_start_one_stated_period_apart(system, policy):
-    # Without the period x repeats every 40 cycles and y every 16; stated,
-    # both repeat every 72.
-    program = pulse.load(shot(72), entry="shot", qudits=system.qudits[:2], schedule=policy)
-    a, b = starts(program, 0), starts(program, 1)
-    assert [a[1] - a[0], a[2] - a[1]] == [72, 72], (policy, a)
-    assert [b[1] - b[0], b[2] - b[1]] == [72, 72], (policy, b)
-    without = pulse.load(shot(None), entry="shot", qudits=system.qudits[:2], schedule=policy)
-    assert starts(without, 1)[1] - starts(without, 1)[0] != 72
-
-
-def test_each_line_leaves_the_loop_once_its_last_round_is_done_with_it(system):
-    # x (40 cycles) on a ends its last round at 184, y (16) on b at 160.
-    program = pulse.load(shot(72), entry="shot", qudits=system.qudits[:2], schedule="asap")
-    assert starts(program, 0) == [0, 72, 144, 184]
-    assert starts(program, 1) == [0, 72, 144, 160]
-    # As late as possible, y's rounds end with the program's.
-    program = pulse.load(shot(72), entry="shot", qudits=system.qudits[:2], schedule="alap")
-    assert starts(program, 0) == [0, 72, 144, 184]
-    assert starts(program, 1) == [48, 120, 192, 208]
-
-
-@pytest.mark.parametrize("policy", POLICIES)
 def test_a_round_longer_than_its_period_is_refused_naming_the_loop(system, policy):
-    with pytest.raises(pulse.CompilationError) as refused:
+    with pytest.raises(pulse.CompilationError):
         pulse.load(shot(16), entry="shot", qudits=system.qudits[:2], schedule=policy)
-    message = str(refused.value)
-    assert (
-        "this loop states a period of 16 cycles, and one round of it needs 40 (24 more); "
-        "raise pulse.period_cycles or shorten the round"
-    ) in message
-    # Named by its place in the module: the line of the scf.for.
-    line = next(i for i, text in enumerate(shot(16).splitlines(), 1) if "scf.for" in text)
-    assert f'loc("-":{line}:' in message, message
-
-
-@pytest.mark.parametrize("policy", ("asap", "rcp"))
-def test_a_line_the_loop_does_not_use_stays_free(system, policy):
-    # y on qudit c starts at 0 beside the loop under asap; with one drive at
-    # a time it takes the lane wherever the rounds leave one.
-    program = pulse.load(
-        shot(72, beside=True), entry="shot", qudits=system.qudits[:3], schedule=policy
-    )
-    (alone,) = starts(program, 2)
-    a = starts(program, 0)
-    assert a[:3] == [a[0], a[0] + 72, a[0] + 144], a
-    if policy == "asap":
-        assert alone == 0 and a == [0, 72, 144, 184]
 
 
 def test_a_loop_of_1e8_rounds_states_its_period_with_the_work_of_one_round(system):

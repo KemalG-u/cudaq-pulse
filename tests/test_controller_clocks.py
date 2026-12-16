@@ -153,10 +153,6 @@ def test_every_operation_starts_and_ends_on_its_own_controllers_grid(schedule):
     events = [e for e in lowered.schedule if e.kind in ("drive", "readout", "wait")]
     assert {e.qudit for e in events} == {0, 2}
     assert all(e.start % _grid(e.qudit) == 0 and e.end % _grid(e.qudit) == 0 for e in events)
-    text = lowered.mlir()
-    assert "#pulse.line<drive, qudits = [2], controller = 1>" in text
-    assert "#pulse.controller<grid_cycles = 2, " in text
-    assert "#pulse.controller<grid_cycles = 4, " in text
 
 
 @pulse.kernel

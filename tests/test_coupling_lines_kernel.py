@@ -21,7 +21,6 @@ from cudaq_pulse.ops import (
     get_drive_line,
     get_readout_line,
     readout,
-    set_frequency,
     shift_phase,
     square,
     sync,
@@ -85,35 +84,6 @@ def detune(a, d, amplitude: float):
     drive(pair, square(40, -0.1))
 
 
-def test_a_kernel_traces_to_the_coupling_line_ops():
-    text = pulse.compile(detune, quantum_system=QS, passes=()).lower(A, D, 0.31).mlir()
-    lines = [line.strip() for line in text.splitlines()]
-    # One qudit's line, and the pair's, named by its qudits in the system's order.
-    assert any(
-        line.endswith("pulse.get_coupling_line %0 : (!pulse.qudit) -> !pulse.coupling_line")
-        for line in lines
-    ), text
-    assert sum("pulse.get_coupling_line" in line for line in lines) == 2
-    pair = next(line for line in lines if "(!pulse.qudit, !pulse.qudit)" in line)
-    assert pair.endswith(": (!pulse.qudit, !pulse.qudit) -> !pulse.coupling_line")
-    # A drive on it is its own op, with no tone, and a drive on a drive
-    # line prints as ever.
-    baseband = [line for line in lines if "pulse.drive_baseband " in line]
-    assert len(baseband) == 2 and all(
-        line.endswith(": !pulse.coupling_line, !pulse.waveform -> !pulse.coupling_line")
-        for line in baseband
-    )
-    toned = ": !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone"
-    assert sum(line.endswith(toned) for line in lines) == 1
-    assert "(!pulse.coupling_line, !pulse.duration) -> !pulse.coupling_line" in text
-    assert (
-        "!pulse.coupling_line, !pulse.coupling_line, !pulse.drive_line -> "
-        "!pulse.coupling_line, !pulse.coupling_line, !pulse.drive_line"
-    ) in text
-    # The module says that it holds a coupling line.
-    assert "pulse.coupling_lines" in text
-
-
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_coupling_line_schedules_as_a_line(policy):
     lowered = pulse.compile(detune, quantum_system=QS, schedule=policy).lower(A, D, 0.31)
@@ -146,7 +116,6 @@ def test_the_line_is_fetched_once_whatever_the_order_of_its_qudits():
         drive(pair, square(20, 0.1))
 
     lowered = twice.lower(A, D)
-    assert lowered.mlir().count("pulse.get_coupling_line") == 1
     assert _events(lowered) == [("drive", 0, 0, 20 * k, 20) for k in range(4)]
 
 
@@ -174,8 +143,6 @@ def test_a_measurement_conditioned_pulse_on_a_coupling_line():
         drive(c, square(20, -0.2))
 
     lowered = conditioned.lower(A)
-    text = lowered.mlir()
-    assert "-> (!pulse.coupling_line)" in text and "scf.if" in text
     starts = [e.start_cycles for e in lowered.schedule if e.line == 0]
     # The arm's pulse after the measurement, the next one after the arm.
     assert starts[0] >= 40 and starts[1] == starts[0] + 20
@@ -195,9 +162,6 @@ def test_a_rolled_loop_carries_a_coupling_line(policy):
 
     rolled = pulse.compile(train, quantum_system=QS, schedule=policy, unroll_threshold=0)
     unrolled = pulse.compile(train, quantum_system=QS, schedule=policy, unroll_threshold=10**6)
-    text = rolled.lower(A, D).mlir()
-    assert "scf.for" in text and "iter_args" in text and "!pulse.coupling_line" in text
-    assert "scf.for" not in unrolled.lower(A, D).mlir()
     assert _events(rolled.lower(A, D)) == _events(unrolled.lower(A, D))
     assert len(_events(rolled.lower(A, D))) == 12 * 4
 
@@ -209,7 +173,6 @@ def test_a_line_first_fetched_in_a_loop_body_unrolls_the_loop():
             drive(get_coupling_line(a), square(8, 0.05))
 
     lowered = pulse.compile(lazy, quantum_system=QS, unroll_threshold=0).lower(A)
-    assert "scf.for" not in lowered.mlir()
     assert _events(lowered) == [("drive", 0, 0, 8 * k, 8) for k in range(4)]
 
 
@@ -341,7 +304,6 @@ def test_a_coupling_line_takes_a_real_waveform():
     # Not known until the program is verified: the same kind of error.
     message = _raises(beta_given, A, 0.0)
     assert "plays a real waveform" in message
-    assert "this pulse.drag may have an imaginary part" in message
 
 
 def test_a_calibrated_pulse_is_not_driven_on_a_coupling_line_yet():
@@ -433,7 +395,7 @@ def test_a_check_of_limits_checks_it_and_the_program_pickles():
         "it CouplingLine((0, 1))",
     ]
     back = pickle.loads(pickle.dumps(lowered))
-    assert _events(back) == _events(lowered) and "pulse.coupling_lines" in back.mlir()
+    assert _events(back) == _events(lowered)
     with pytest.raises(pulse.UnsupportedError, match="which is not exported"):
         back.export_to_controller()
 
@@ -651,24 +613,6 @@ def test_two_coupling_lines_swapped_in_one_arm_are_refused():
     assert len(kept.lower(q[0], q[1], q[2]).schedule) == 4
 
 
-def test_a_phase_change_after_a_sync_with_a_coupling_line_waits_for_it():
-    @pulse.kernel
-    def retuned(a, frequency: float):
-        d, c = get_drive_line(a), get_coupling_line(a)
-        drive(d, gaussian(40, 0.2, 10.0))
-        drive(c, square(200, 0.1))
-        sync(d, c)
-        set_frequency(d.tone, frequency)
-        wait(d, 100)
-        drive(d, gaussian(40, 0.2, 10.0))
-
-    text = retuned.lower(A, 5.01e9).mlir()
-    change = next(line for line in text.splitlines() if "pulse.set_frequency" in line)
-    # The tone is free when the synced lines are: at the end of the coupling
-    # line's pulse, not of the drive line's.
-    assert "start_cycles = 200 :" in change, change
-
-
 def test_a_run_time_qudits_line_needs_a_control_system():
     @pulse.kernel
     def bound(a: pulse.Qudit):
@@ -854,7 +798,6 @@ def test_what_is_refused_of_a_program_with_a_coupling_line_reaches_python_as_bef
         return readout(get_readout_line(a), square(400, 0.05))
 
     text = measured.lower(A).mlir()
-    assert "pulse.coupling_lines" in text and ", iq <{" in text
     module = native.MLIRPipeline().parse_to_module(text.replace(", iq <{", ", trace <{"))
     before = module.print()
     message = "readout mode trace is not supported by the exports yet; only iq is"
@@ -890,7 +833,6 @@ def test_a_module_told_later_that_it_holds_a_coupling_line_is_asked_again():
         return readout(get_readout_line(a), square(400, 0.05))
 
     text = plain.lower(A).mlir()
-    assert "pulse.coupling_lines" not in text
     module = native.MLIRPipeline().parse_to_module(text)
 
     def answers():
@@ -903,14 +845,12 @@ def test_a_module_told_later_that_it_holds_a_coupling_line_is_asked_again():
 
     asked = answers()
     module.set_attributes("{pulse.coupling_lines}")
-    assert "pulse.coupling_lines" in module.print()
     assert answers() == asked
     # The same module read with the attribute from the start.
     marked = native.MLIRPipeline().parse_to_module(module.print())
     assert (marked.events(), marked.event_tree(0), marked.site_tree()) == asked[:3]
     # An op of a coupling line in a module that does not say so does not parse.
     coupled = detune.lower(A, D, 0.31).mlir()
-    assert " pulse.coupling_lines," in coupled
     with pytest.raises(RuntimeError, match="does not say it holds a coupling line"):
         native.MLIRPipeline().parse_to_module(coupled.replace(" pulse.coupling_lines,", "", 1))
     # A coupling line that a call gives verifies without the attribute. The

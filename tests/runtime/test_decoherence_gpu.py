@@ -15,7 +15,7 @@ import pytest
 from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit
 
 from tests._handles import Q
-from tests.runtime._lowering import evolve, on, pulse_mlir
+from tests.runtime._lowering import evolve, on
 
 gpu = pytest.mark.gpu
 
@@ -47,15 +47,6 @@ def _pi_pulse_then_wait(wait_cycles):
         wait(d0, wait_cycles)
 
     return kernel
-
-
-def test_decoherence_mlir_structure():
-    """A pi-pulse-plus-wait kernel lowers to structurally valid MLIR."""
-    ir = (_pi_pulse_then_wait(1000), Q[0])
-    mlir = pulse_mlir(ir, clock_ghz=2.0, qudit_freq_hz={0: 5.0e9})
-
-    assert "pulse.square" in mlir
-    assert "pulse.wait" in mlir
 
 
 @gpu

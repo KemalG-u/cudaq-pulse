@@ -38,7 +38,8 @@ import time
 
 import cudaq_pulse as pulse
 import numpy as np
-from cudaq_pulse.quantum_systems import MicrowaveDrive, transmon_surface17
+from cudaq_pulse.quantum_systems import MicrowaveDrive
+from cudaq_pulse.systems import transmon_surface17
 
 quantum_system = transmon_surface17()
 qudit_indices = (0, 1, 2, 3)

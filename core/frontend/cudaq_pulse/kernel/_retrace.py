@@ -12,9 +12,13 @@ from threading import get_ident
 from types import GeneratorType
 from typing import Any
 
+from .._errors import _hide
 from . import _emitter
 from .bytecode_bridge import _trace_kernel_with_builder
 from .packed_ir_builder import _ACTING_BUILTINS, _Stop, _trusted
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 
 def locate(finder: Any, fn: Any, args: Any) -> bool:

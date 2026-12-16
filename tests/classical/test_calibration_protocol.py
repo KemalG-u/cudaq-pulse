@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from cudaq_pulse import controller
 from cudaq_pulse.classical import calibration as cal
-from cudaq_pulse.quantum_systems import transmon_surface17
+from cudaq_pulse.systems import transmon_surface17
 
 _EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "21_calibration_protocol.py"
 if not _EXAMPLE.exists():

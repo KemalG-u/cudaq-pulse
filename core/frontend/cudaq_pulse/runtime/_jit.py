@@ -17,9 +17,12 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
-from .._errors import ExecutionError, InvalidTypeError
+from .._errors import ExecutionError, InvalidTypeError, _hide
 from .._native._cudaq_pulse_native import JITModule, MLIRPipeline
 from .gpu import GpuRuntime, require_gpu_runtime
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 
 @dataclass(frozen=True)

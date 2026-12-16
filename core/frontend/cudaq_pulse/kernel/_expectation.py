@@ -23,9 +23,12 @@ import struct
 from collections.abc import Callable
 from typing import Any, NoReturn
 
-from .._errors import CompilationError
+from .._errors import CompilationError, _hide
 from . import _returned as _returned_module
 from .ir_builder import IRValue
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__: list[str] = []
 

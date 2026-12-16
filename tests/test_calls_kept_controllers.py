@@ -29,10 +29,7 @@ from pathlib import Path
 
 import cudaq_pulse
 import pytest
-from cudaq_pulse._call_schedule import CallSchedule
-from cudaq_pulse._loops import schedule_of
 from cudaq_pulse._native import _cudaq_pulse_native as native
-from cudaq_pulse.compiler import ScheduledEvent
 
 from tests._calls_kept_programs import Machine, Program, generate, machines
 
@@ -476,10 +473,9 @@ def test_a_call_on_lines_with_a_delay_runs_its_function_moved_by_them(policy):
     """On lines with a delay each call runs a copy of its function whose
     operations on each line start that line's delay later, as those written
     in place do: the programs schedule as their gates written out, exactly
-    under the policies and gates the comparison says, and one copy serves
-    every call with the same delays."""
+    under the policies and gates the comparison says. (How the copies are
+    named and shared is checked in test/Python/calls_kept_controllers.py.)"""
     outcomes = {"equal": 0, "same order": 0, "not rigid": 0}
-    copies = shared = 0
     for index in range(len(PROGRAMS)):
         outcomes[compare(index, policy, delayed(index))] += 1
         program = PROGRAMS[index]
@@ -497,22 +493,7 @@ def test_a_call_on_lines_with_a_delay_runs_its_function_moved_by_them(policy):
                 in_place = scheduled(program.text("in_place", delayed(index)), policy)
                 assert sorted(kept.events()) == sorted(in_place.events()), (index, policy)
                 assert tone_gaps(kept.print()) == tone_gaps(in_place.print()), (index, policy)
-        made = scheduled(PROGRAMS[index].text("kept", delayed(index)), policy)
-        printed = made.print()
-        for name, (_, stated) in made.scheduled_definitions().items():
-            if ".delay" not in name:
-                continue
-            copies += 1
-            assert name.endswith(".delay" + ".".join(map(str, stated["line_delays"])))
-            assert any(stated["line_delays"])
-            shared += printed.count(f"pulse.call @{name}(") > 1
     assert outcomes["equal"] > {"asap": 65, "rcp": 60}.get(policy, 50), outcomes
-    assert copies > 400, copies
-    assert shared > 60, shared
-
-
-def _starts(function: str) -> list[tuple[str, str]]:
-    return re.findall(r"duration_cycles = (\d+) : i64, start_cycles = (\d+)", function)
 
 
 def _copies(text: str) -> set[str]:
@@ -520,91 +501,9 @@ def _copies(text: str) -> set[str]:
 
 
 def test_the_programs_cover_what_they_are_for():
+    # What their scheduled text covers: test/Python/calls_kept_controller_coverage.py.
     assert {len(machine.grids) for machine in MACHINES} == {2, 3}
     assert any(None in machine.owners for machine in MACHINES)
-    made, as_written, across = 0, 0, 0
-    for program, machine in zip(PROGRAMS, MACHINES, strict=True):
-        text = program.text("kept", machine)
-        printed = scheduled(text, "asap").print()
-        copies = _copies(printed)
-        made += bool(copies)
-        # A definition some call still runs as it was written.
-        names = set(re.findall(r"pulse\.call @([\w.]+)\(", printed))
-        as_written += bool(names - copies)
-        # A definition whose two lines are on different grids.
-        across += any(len(set(name.split(".grid")[1].split("."))) > 1 for name in copies)
-        # The definitions as written are all still there, with their own
-        # schedule.
-        for definition in re.findall(r"  func\.func private @\w+\(.*?\n  \}\n", text, flags=re.S):
-            name = re.match(r"  func\.func private @(\w+)\(", definition)[1]
-            again = printed[printed.index(f"func.func private @{name}(") :]
-            again = again[: again.index("\n  }\n")]
-            assert _starts(again) == _starts(definition)
-    assert made > 30
-    assert as_written > 100
-    assert across > 15
-
-
-def test_a_definition_is_scheduled_once_for_each_set_of_grids():
-    """Calls on lines with the same grids run one copy, named after the
-    definition and the grid of each of its lines, directly after it."""
-    for index in range(0, len(PROGRAMS), 3):
-        program, machine = PROGRAMS[index], MACHINES[index]
-        printed = scheduled(program.text("kept", machine), "asap").print()
-        functions = re.findall(r"func\.func private @([\w.]+)\(", printed)
-        assert len(functions) == len(set(functions))
-        for place, name in enumerate(functions):
-            if ".grid" not in name:
-                continue
-            definition, grids = name.split(".grid")
-            # After its definition, its copies in name order.
-            before = functions[:place]
-            assert definition in before
-            between = before[before.index(definition) + 1 :]
-            assert all(other.startswith(definition + ".grid") for other in between)
-            assert between == sorted(between)
-            # Some call runs it, and it names grids of the machine.
-            assert f"pulse.call @{name}(" in printed
-            allowed = (*machine.grids, math.lcm(*machine.grids))
-            assert all(int(grid) in allowed for grid in grids.split("."))
-
-
-def _nodes(nodes) -> int:
-    return sum(_nodes(node[1]) if len(node) == 2 else 1 for node in nodes)
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_the_schedule_read_through_calls_holds_each_function_once(policy):
-    """The event tree of a module whose calls run copies holds each function
-    a call runs once, and the definitions the copies were made of as
-    definitions, not programs; its reader gives the events, in the order, of
-    the program with every call written out."""
-    for index in range(0, len(PROGRAMS), 5):
-        program, machine = PROGRAMS[index], MACHINES[index]
-        module = scheduled(program.text("kept", machine), policy)
-        text = module.print()
-        nodes, definitions, qudits = tree = module.event_tree(10_000)
-        called = set(re.findall(r"pulse\.call @([\w.]+)\(", text))
-        copied = set(re.findall(r"pulse\.scheduled_from = @(\w+)", text))
-        assert set(definitions) == called | copied
-        timed = 0
-        for name in called:
-            body = text[text.index(f"func.func private @{name}(") :]
-            body = body[: body.index("\n  }\n")]
-            timed += sum(body.count(f"= pulse.{op} ") for op in ("drive", "readout", "wait"))
-        assert _nodes(nodes) + sum(_nodes(definitions[name]) for name in called) == (
-            timed + text.count("pulse.call @")
-        )
-        assert sorted(qudits) == sorted(
-            program.used + ([program.measured] if program.measured is not None else [])
-        )
-        kept = schedule_of(tree, ScheduledEvent)
-        assert type(kept) is CallSchedule
-        written = written_out(module).events()
-        assert sorted((e.kind, e.qudit, e.start_cycles, e.duration_cycles) for e in kept) == sorted(
-            (kind, qudit, start, cycles) for kind, _, qudit, start, cycles in written
-        )
-        assert kept.latest_end() == max(start + cycles for *_, start, cycles in written)
 
 
 def _two_kernels(one: Program, other: Program, machine: Machine) -> str:
@@ -659,55 +558,3 @@ def test_the_scheduled_module_reads_the_same_on_every_run():
             outputs.add(result.stdout)
         assert len(outputs) == 1
         assert _copies(outputs.pop())
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_kept_loop_of_calls_on_several_grids_stays_rolled(policy):
-    """A loop whose round calls a definition that needs a copy, on lines of
-    three grids, is kept rolled: for 3 rounds and for 10**8 the scheduled
-    module holds the same functions and calls, with the same periods (as
-    soon as possible, the same text but for the count). (alap_rcp places
-    each round of a loop on several controllers apart, with its operations
-    in place too: there the loop has 1000 rounds.)"""
-    machine = Machine((4, 8, 16), (0, 1, 2, 0))
-
-    def kept(trips: int) -> str:
-        program = Program(3, [(trips, [("y", (1,), 0), ("cx", (0, 2), 0), ("y", (2,), 0)])])
-        return scheduled(program.text("kept", machine), policy).print()
-
-    count = 1000 if policy == "alap_rcp" else 10**8
-    few, many = kept(3), kept(count)
-    assert "scf.for" in many
-    assert {name.split(".limit")[0] for name in _copies(many)} == {"twice.grid16"}
-    shape = lambda text: (  # noqa: E731
-        re.findall(r"func\.func (?:private )?@([\w.]+)\(", text),
-        re.findall(r"pulse\.call @([\w.]+)\(", text),
-        re.findall(r"period_cycles = array<i64: [^>]*>", text),
-    )
-    assert shape(many) == shape(few)
-    if policy in ("asap", "rcp"):
-        assert many.replace(str(count), "3") == few
-    """A copy made for a set of grids is not made for a controller: two
-    calls of it may put the same line argument on two controllers with the
-    same grid. Each call says which lines it is on."""
-    machine = Machine((5, 3, 5), (0, 1, 2, 0))
-    program = Program(3, [(None, [("y", (0,), 0), ("y", (2,), 0), ("y", (1,), 0)])])
-    module = scheduled(program.text("kept", machine), "asap")
-    printed = module.print()
-    assert _copies(printed) == {"twice.grid5", "twice.grid3"}
-    assert printed.count("pulse.call @twice.grid5(") == 2
-    # What a copy states of itself.
-    assert "pulse.scheduled_from = @twice" in printed
-    assert "pulse.line_grids = array<i64: 5>" in printed
-    assert "pulse.line_grids = array<i64: 3>" in printed
-    nodes, _, qudits = module.event_tree(10_000)
-    calls = [node for node in nodes if node[0] == "call"]
-    assert [node[1] for node in calls] == ["twice.grid5", "twice.grid5", "twice.grid3"]
-    # The two calls of one copy are on qudits 0 and 2: controllers 0 and 2.
-    on = [qudits[node[4][0]] for node in calls]
-    assert on == [0, 2, 1]
-    assert [machine.owners[q] for q in on[:2]] == [0, 2]
-    # The call node keeps its shape; each line's controller is its qudit's
-    # (event_tree's qudits) on the control system.
-    assert all(len(node) == 5 for node in calls)
-    assert [machine.owners[q] for q in qudits] == [0, 1, 2]

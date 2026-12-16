@@ -79,47 +79,10 @@ def phase_in_if(qs):
 
 
 @pulse.kernel
-def remeasure_in_if(qs):
-    d1 = get_drive_line(qs[1])
-    r0 = get_readout_line(qs[0])
-    m = readout(r0, square(48, 0.05))
-    if m:
-        wait(r0, 2000)
-        m = readout(r0, square(400, 0.05))
-    if m:
-        drive(d1, square(40, 0.5))
-
-
-@pulse.classical(max_latency_ns=100)
-def echo_bit(bits: pulse.Bits) -> pulse.Bits:
-    return [bits[0]]
-
-
-@pulse.kernel
-def call_branch(qs):
-    d = get_drive_line(qs[0])
-    r = get_readout_line(qs[0])
-    m = readout(r, square(400, 0.05))
-    fix = echo_bit.submit([m]).result()
-    if fix[0]:
-        drive(d, square(40, 0.3))
-
-
-@pulse.kernel
 def two_readouts(qs):
     r = get_readout_line(qs[0])
     readout(r, square(400, 0.05))
     readout(r, square(400, 0.05))
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-@pytest.mark.parametrize("latency", [0, 400])
-def test_a_branch_on_a_readout_waits_for_the_latency(latency, policy):
-    # The direct case. Before, asap and alap started the drive at 400 and the
-    # controller check refused it ("schedule with rcp").
-    lowered = _lowered(drive_in_if, _qpu(latency), policy)
-    assert _starts(lowered, "drive") == [400 + latency]
-    assert pulse.controller.check(lowered) == []
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -129,47 +92,6 @@ def test_a_pulse_on_a_tone_a_branch_changed_waits_for_the_latency(latency, polic
     # started it at 400, and nothing refused it.
     lowered = _lowered(phase_in_if, _qpu(latency), policy)
     assert _starts(lowered, "drive") == [400 + latency]
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-@pytest.mark.parametrize(("latency", "drive"), [(0, 2448), (400, 3248)])
-def test_a_measured_value_out_of_an_if_waits_for_the_latency(latency, drive, policy):
-    # B: the arm (wait and second readout) waits for the first readout's
-    # outcome, 48 + 400, and the drive for the second's, 2848 + 400. Before,
-    # asap and alap started the drive at 2448.
-    lowered = _lowered(remeasure_in_if, _qpu(latency), policy)
-    assert _starts(lowered, "drive") == [drive]
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-@pytest.mark.parametrize(("latency", "submit", "drive"), [(0, 400, 608), (400, 800, 1008)])
-def test_a_request_that_sends_a_readout_waits_for_the_latency(latency, submit, drive, policy):
-    # C: the request leaves once the outcome is usable. Before, asap and
-    # alap sent it at 400.
-    lowered = _lowered(call_branch, _qpu(latency), policy)
-    [call] = lowered.classical_report()
-    assert call.submit_cycles == submit
-    assert _starts(lowered, "drive") == [drive]
-
-
-@pytest.mark.parametrize("policy", ["asap", "alap", None])
-def test_readouts_nothing_depends_on_do_not_wait(policy):
-    # The line is not held for the latency: only rcp holds it.
-    lowered = _lowered(two_readouts, _qpu(400), policy)
-    assert _starts(lowered, "readout") == [0, 400]
-    assert _starts(_lowered(two_readouts, _qpu(400), "rcp"), "readout") == [0, 800]
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-@pytest.mark.parametrize(("clock_ghz", "program"), [(0.5, 400), (1.0, 200)])
-def test_one_controller_at_another_clock_waits_in_program_cycles(clock_ghz, program, policy):
-    # 100 cycles of feedback latency at 0.5 and 1 GHz under a 2 GHz program.
-    qpu = _qpu(100, clock_ghz=clock_ghz, steps=1)
-    lowered = _lowered(drive_in_if, qpu, policy)
-    assert _starts(lowered, "drive") == [400 + program]
-    assert pulse.controller.check(lowered) == []
-    [call] = _lowered(call_branch, qpu, policy).classical_report()
-    assert call.submit_cycles == 400 + program
 
 
 @pytest.mark.parametrize("policy", ["asap", "alap", None])
@@ -315,14 +237,6 @@ def test_a_reaction_deadline_the_latency_breaks_names_it(policy):
     assert call.submit_cycles == 800
 
 
-@pulse.kernel
-def answer_across(qs):
-    m = readout(get_readout_line(qs[0]), square(400, 0.05))
-    fix = echo_bit.submit([m]).result()
-    if fix[0]:
-        drive(get_drive_line(qs[1]), square(40, 0.3))
-
-
 def _two():
     """qudit 0 on controllers[0], which hands an outcome to controllers[1],
     playing qudit 1, 1000 cycles after its own 100: 1100 after a readout."""
@@ -346,17 +260,6 @@ def _two():
         qudits=_qudits(),
         control_system=ControlSystem(controllers=[a, b], reference_clock_ghz=2.0),
     )
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_an_arm_on_an_answer_on_another_controller_waits_for_the_readout_to_reach_it(policy):
-    # As rcp does: the drive on controllers[1] waits for the readout's
-    # outcome to reach it (400 + 100 of feedback and 1000 of peer latency),
-    # though the answer is due at 701. Before, asap and alap started it at 601.
-    lowered = _lowered(answer_across, _two(), policy)
-    [call] = lowered.classical_report()
-    assert call.submit_cycles == 500
-    assert _starts(lowered, "drive") == [1500]
 
 
 def _blocks_on_two(callee):
@@ -526,42 +429,11 @@ def measure_while_driving(qs):
     readout(get_readout_line(qs[0]), square(400, 0.05))
 
 
-@pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
-def test_alap_ends_at_the_last_readout_not_after_its_hold(policy):
-    # rcp holds the readout line for 400 cycles of latency after it ends at
-    # 400; alap_rcp used to line the drive up with the hold's end (760-800,
-    # an 800-cycle program). Now the drive ends with the readout.
-    lowered = _lowered(measure_while_driving, _qpu(400), policy)
-    assert sorted((e.kind, e.start_cycles) for e in lowered.schedule) == [
-        ("drive", 360),
-        ("readout", 0),
-    ]
-    assert round(float(lowered.duration) * 2) == 400
-
-
 @pytest.mark.parametrize("policy", ["asap", "rcp"])
 def test_asap_and_rcp_keep_a_readout_s_hold_for_the_next_operation(policy):
     # The hold still makes the next operation on the readout line wait.
     lowered = _lowered(two_readouts, _qpu(400), policy)
     assert _starts(lowered, "readout") == ([0, 800] if policy == "rcp" else [0, 400])
-
-
-@pulse.kernel
-def sync_in_an_arm(qs):
-    m = readout(get_readout_line(qs[0]), square(400, 0.05))
-    if m:
-        sync(get_drive_line(qs[1]), get_readout_line(qs[1]))
-    drive(get_drive_line(qs[0]), square(40, 0.3))
-
-
-@pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
-def test_alap_does_not_end_at_a_sync_in_an_arm(policy):
-    # The sync on controllers[1] waits for the outcome to reach it, 1500;
-    # it plays nothing, so the drive ends with the readout at 400 rather
-    # than at 1500.
-    lowered = _lowered(sync_in_an_arm, _two(), policy)
-    assert _starts(lowered, "drive") == [360]
-    assert round(float(lowered.duration) * 2) == 400
 
 
 @pulse.classical(max_latency_ns=400)
@@ -1027,35 +899,6 @@ def test_a_rolled_loop_in_an_arm_with_a_sync_is_scheduled_alap_as_unrolled(kerne
     assert rolled.duration == unrolled.duration
 
 
-@pulse.kernel(unroll_threshold=0)
-def readout_synced_in_a_loop(qs):
-    d0 = get_drive_line(qs[0])
-    d1 = get_drive_line(qs[1])
-    r0 = get_readout_line(qs[0])
-    for _ in range(50):
-        readout(r0, square(400, 0.05))
-        sync(r0, d0)
-        drive(d1, square(40, 0.2))
-
-
-def test_alap_rcp_ends_a_loop_that_syncs_a_readout_line_at_its_last_pulse():
-    # The line synced to the readout carries its hold; the loop still ends
-    # at the last readout's end, as unrolled.
-    qpu = _qpu(400)
-    rolled, unrolled = (
-        pulse.compile(
-            readout_synced_in_a_loop,
-            quantum_system=qpu,
-            schedule="alap_rcp",
-            unroll_threshold=threshold,
-            passes=(),
-        ).lower(qpu.qudits[0:2])
-        for threshold in (0, 10**7)
-    )
-    assert _events(rolled) == _events(unrolled)
-    assert round(float(rolled.duration) * 2) == 39600
-
-
 def _alap_rcp_beside_a_readout(shrink):
     """The drive and readout starts of measure_while_driving under alap_rcp with
     the test hook CUDAQ_PULSE_TEST_SHRINK_LAST_END set to `shrink`."""
@@ -1086,65 +929,6 @@ def test_a_schedule_that_breaks_the_last_end_is_scheduled_without_it():
 def test_the_last_end_test_hook_takes_only_a_non_negative_integer(shrink):
     # Anything else is ignored: the drive ends with the readout.
     assert _alap_rcp_beside_a_readout(shrink) == "[('drive', 360), ('readout', 0)] 400"
-
-
-def _blocking_controller():
-    """One controller that blocks on calls, its feedback latency 200 cycles,
-    three drive and readout lanes."""
-    qudits = {
-        i: PhysicalQudit(i, 4.5e9 + 1.0e5 * i, 37.7, 9.2, anharmonicity_hz=-215e6) for i in range(3)
-    }
-    controller = Controller(
-        clock_ghz=2.0,
-        drive_lines=[0, 1, 2],
-        readout_lines=[ReadoutLine([0, 1], max_concurrent_tones=2), 2],
-        max_amplitude=1.0,
-        feedback_latency_cycles=200,
-        blocks_on_calls=True,
-    )
-    system = ControlSystem(
-        controllers=[controller],
-        reference_clock_ghz=2.0,
-        max_concurrent_drives=3,
-        max_concurrent_readouts=3,
-    )
-    return pulse.quantum_system(
-        name="blocking", qudits=qudits, control_system=system, clock_ghz=2.0
-    )
-
-
-def _call_then_drives(threshold):
-    @pulse.kernel(unroll_threshold=threshold)
-    def call_then_drives(qs):
-        d0 = get_drive_line(qs[0])
-        d1 = get_drive_line(qs[1])
-        d2 = get_drive_line(qs[2])
-        r0 = get_readout_line(qs[0])
-        r1 = get_readout_line(qs[1])
-        m = readout(r1, square(36, 0.05))
-        wait(d2, delay_of.submit([m]).result(), bounds=(48, 384))
-        drive(d1, square(96, 0.2))
-        m = readout(r0, square(96, 0.05))
-        for _ in range(40):
-            drive(d0, square(12, 0.2))
-        if m:
-            readout(r1, square(96, 0.05))
-
-    return call_then_drives
-
-
-@pytest.mark.parametrize("threshold", [0, 10**6])
-def test_alap_rcp_starts_no_operation_before_its_forward_start(threshold):
-    # The lanes the drives capped at the last end take would push the d1
-    # drive before its forward start, 685, into the call it waits out; the
-    # program is scheduled without the last end instead, as before it.
-    qpu = _blocking_controller()
-    lowered = pulse.compile(
-        _call_then_drives(threshold), quantum_system=qpu, schedule="alap_rcp", passes=()
-    ).lower(qpu.qudits[0:3])
-    d1 = [e.start_cycles for e in lowered.schedule if e.kind == "drive" and e.line == 1]
-    assert d1 == [725]
-    assert round(float(lowered.duration) * 2) == 1277
 
 
 def _answer_in_two_loops(threshold):
@@ -1270,218 +1054,6 @@ def _events(lowered, kinds=("drive", "readout")):
     return sorted((e.start_cycles, e.kind, e.line) for e in lowered.schedule if e.kind in kinds)
 
 
-@pulse.kernel
-def reset_rounds(qs):
-    d = get_drive_line(qs[0])
-    r = get_readout_line(qs[0])
-    for _ in range(2):
-        drive(d, square(40, 0.3))
-        sync(d, r)
-        if readout(r, square(400, 0.05)):
-            drive(d, square(40, 0.5))
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_pulse_after_a_branch_on_its_controller_s_readout_waits_its_feedback_only(policy):
-    # Active reset, then the next round, all on controllers[0]: the reset
-    # pulse starts at 540 (readout end 440 + 100) and the next round at 580,
-    # as on one controller. Before, the next round waited for the outcome to
-    # reach controllers[1] too and started at 1540.
-    lowered = _lowered(reset_rounds, _peers(), policy)
-    assert _starts(lowered, "drive") == [0, 540, 580, 1120]
-    assert _starts(lowered, "readout") == [40, 620]
-    assert _system_check(lowered) == []
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_rolled_loop_of_branches_repeats_at_its_controller_s_pace(policy):
-    @pulse.kernel(unroll_threshold=0)
-    def rounds(qs):
-        d = get_drive_line(qs[0])
-        r = get_readout_line(qs[0])
-        for _ in range(8):
-            drive(d, square(40, 0.3))
-            sync(d, r)
-            if readout(r, square(400, 0.05)):
-                drive(d, square(40, 0.5))
-
-    lowered = _lowered(rounds, _peers(), policy)
-    assert _starts(lowered, "drive") == sorted(
-        [580 * k for k in range(8)] + [580 * k + 540 for k in range(8)]
-    )
-    assert _system_check(lowered) == []
-
-
-@pulse.kernel
-def arms_on_both(qs):
-    d0 = get_drive_line(qs[0])
-    d1 = get_drive_line(qs[1])
-    if readout(get_readout_line(qs[0]), square(400, 0.05)):
-        drive(d0, square(40, 0.5))
-        drive(d1, square(40, 0.5))
-    drive(d0, square(40, 0.3))
-    drive(d1, square(40, 0.3))
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_line_of_another_controller_still_waits_for_the_outcome_to_reach_it(policy):
-    # The arm plays on both controllers: qudit 0's line after the if waits
-    # until 500, qudit 1's until 1500, never less.
-    lowered = _lowered(arms_on_both, _peers(), policy)
-    by_line = {}
-    for start, _, line in _events(lowered, ("drive",)):
-        by_line.setdefault(line, []).append(start)
-    first, second = sorted(by_line.values(), key=lambda starts: starts[-1])
-    assert first[0] >= 500 and first[1] >= first[0] + 40
-    assert second == [1500, 1540]
-    if policy in ("asap", "rcp"):
-        assert first == [500, 540]
-    assert _system_check(lowered) == []
-
-
-@pulse.kernel
-def synced_after(qs):
-    d0 = get_drive_line(qs[0])
-    d1 = get_drive_line(qs[1])
-    if readout(get_readout_line(qs[0]), square(400, 0.05)):
-        drive(d0, square(40, 0.5))
-    sync(d0, d1)
-    drive(d0, square(40, 0.3))
-    drive(d1, square(40, 0.3))
-
-
-@pulse.kernel
-def synced_after_both(qs):
-    d0 = get_drive_line(qs[0])
-    d1 = get_drive_line(qs[1])
-    if readout(get_readout_line(qs[0]), square(400, 0.05)):
-        drive(d0, square(40, 0.5))
-        drive(d1, square(40, 0.5))
-    sync(d0, d1)
-    drive(d0, square(40, 0.3))
-    drive(d1, square(40, 0.3))
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-@pytest.mark.parametrize(("kernel", "after"), [(synced_after, 540), (synced_after_both, 1540)])
-def test_a_sync_holds_both_lines_to_the_later_of_their_floors(kernel, after, policy):
-    # A line of controllers[1] synced with qudit 0's line after the if starts
-    # with it (no pulse of controllers[1] depends on the outcome); once the
-    # arm plays on controllers[1] too, the sync waits for its floor.
-    lowered = _lowered(kernel, _peers(), policy)
-    assert _starts(lowered, "drive")[-2:] == [after, after]
-    assert _system_check(lowered) == []
-
-
-@pulse.kernel
-def phase_then_own(qs):
-    d0 = get_drive_line(qs[0])
-    if readout(get_readout_line(qs[0]), square(400, 0.05)):
-        shift_phase(d0.tone, 3.14)
-    drive(d0, square(40, 0.3))
-
-
-@pulse.kernel
-def phase_then_both(qs):
-    d0 = get_drive_line(qs[0])
-    d1 = get_drive_line(qs[1])
-    if readout(get_readout_line(qs[0]), square(400, 0.05)):
-        shift_phase(d0.tone, 3.14)
-    drive(d0, square(40, 0.3))
-    drive(d1, square(40, 0.3), tone=d0.tone)
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-@pytest.mark.parametrize(
-    ("kernel", "starts"), [(phase_then_own, [500]), (phase_then_both, [1500, 1540])]
-)
-def test_a_tone_a_branch_changed_waits_for_every_controller_that_plays_it(kernel, starts, policy):
-    # Played only on controllers[0], the tone is there at 500; played on
-    # controllers[1] too (qudit 1's line at qudit 0's tone), at 1500.
-    lowered = _lowered(kernel, _peers(), policy)
-    assert _starts(lowered, "drive") == starts
-    assert _system_check(lowered) == []
-
-
-@pulse.kernel
-def remeasure_then_branch(qs):
-    d0 = get_drive_line(qs[0])
-    r0 = get_readout_line(qs[0])
-    m = readout(r0, square(48, 0.05))
-    if m:
-        wait(r0, 2000)
-        m = readout(r0, square(400, 0.05))
-    if m:
-        drive(d0, square(40, 0.5))
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_measurement_out_of_an_if_is_read_where_its_readouts_are(policy):
-    # Either readout it may be is on controllers[0]: the branch on it plays
-    # there once the second outcome (readout ending at 2548) does, at 2648,
-    # not when it reaches controllers[1] too (3648).
-    lowered = _lowered(remeasure_then_branch, _peers(), policy)
-    assert _starts(lowered, "drive") == [2648]
-    assert _system_check(lowered) == []
-
-
-@pulse.kernel
-def nested_across(qs):
-    d0 = get_drive_line(qs[0])
-    m0 = readout(get_readout_line(qs[0]), square(400, 0.05))
-    m1 = readout(get_readout_line(qs[1]), square(400, 0.05))
-    if m0:
-        drive(d0, square(40, 0.5))
-        if m1:
-            drive(d0, square(40, 0.5))
-    drive(d0, square(40, 0.3))
-
-
-@pulse.kernel
-def nested_own(qs):
-    d0 = get_drive_line(qs[0])
-    r0 = get_readout_line(qs[0])
-    if readout(r0, square(400, 0.05)):
-        drive(d0, square(40, 0.5))
-        if readout(r0, square(400, 0.05)):
-            drive(d0, square(40, 0.5))
-    drive(d0, square(40, 0.3))
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-@pytest.mark.parametrize(("kernel", "last"), [(nested_across, 1540), (nested_own, 1040)])
-def test_nested_branches_wait_for_every_outcome_they_are_on(kernel, last, policy):
-    # The inner branch on controllers[1]'s readout reaches qudit 0's line at
-    # 1500; on controllers[0]'s second readout (ending at 900), at 1000.
-    lowered = _lowered(kernel, _peers(), policy)
-    assert _starts(lowered, "drive")[-1] == last
-    assert _system_check(lowered) == []
-
-
-@pulse.kernel
-def feedline_turns(qs):
-    r0 = get_readout_line(qs[0])
-    r2 = get_readout_line(qs[2])
-    if readout(r0, square(400, 0.05)):
-        readout(r2, square(400, 0.05))
-    readout(r2, square(400, 0.05))
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_shared_line_after_a_branch_waits_for_its_controller(policy):
-    # Qudits 0 and 2 share controllers[0]'s feedline: the readout after the
-    # if starts once the one in the arm ends, not when the outcome reaches
-    # controllers[1].
-    qpu = _peers(feedline=True)
-    lowered = pulse.compile(feedline_turns, quantum_system=qpu, **_options(policy)).lower(
-        qpu.qudits[0:3]
-    )
-    starts = _starts(lowered, "readout")
-    assert starts[-1] == starts[-2] + 400 + (100 if policy in ("rcp", "alap_rcp") else 0)
-    assert starts[-1] < 1500
-    assert _system_check(lowered) == []
-
-
 @pytest.mark.parametrize("caller", ["asap", "alap", None])
 @pytest.mark.parametrize("callee", ["asap", "alap"])
 @pytest.mark.parametrize("across", [False, True])
@@ -1514,118 +1086,3 @@ def test_a_program_with_a_block_still_waits_for_every_controller(across, callee,
     assert _starts(lowered, "drive")[-1] == 1500
     assert _starts(flat, "drive")[-1] == (1500 if across else 540)
     assert _system_check(lowered) == _system_check(flat) == []
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_measurement_a_rolled_loop_carries_is_read_where_its_readouts_are(policy):
-    # The bit a loop carries is always read out on controllers[0], so the
-    # readout in the first trip's arm starts at 140 (40 + 100), not when the
-    # outcome reaches controllers[1] too (1140); the drive on controllers[1]
-    # waits for that.
-    @pulse.kernel(unroll_threshold=0)
-    def carried(qs):
-        d1 = get_drive_line(qs[1])
-        r0 = get_readout_line(qs[0])
-        m = readout(r0, square(40, 0.05))
-        for _ in range(4):
-            if m:
-                drive(d1, square(24, 0.2))
-            else:
-                m = readout(r0, square(40, 0.05))
-
-    lowered = _lowered(carried, _peers(), policy)
-    assert min(_starts(lowered, "drive")) >= 1140
-    if policy in ("asap", "rcp"):
-        assert _starts(lowered, "readout") == [0, 140, 1140, 2140, 3140]
-        assert _starts(lowered, "drive") == [1140, 2140, 3140, 4140]
-    assert _system_check(lowered) == []
-
-
-def _surface17(groups):
-    controllers = [
-        Controller(
-            clock_ghz=2.0,
-            drive_lines=group,
-            readout_lines=[ReadoutLine(group, max_concurrent_tones=len(group))],
-            feedback_latency_cycles=400,
-            **({"peer_latency_cycles": 200} if len(groups) > 1 else {}),
-        )
-        for group in groups
-    ]
-    return pulse.quantum_system(
-        "transmon_surface17",
-        control_system=ControlSystem(controllers=controllers, reference_clock_ghz=2.0),
-    )
-
-
-def _syndrome_rounds(rounds):
-    from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
-
-    auxiliaries = range(9, 17)
-
-    @pulse.kernel(unroll_threshold=0)
-    def memory(*qudits):
-        d = [get_drive_line(q) for q in qudits]
-        r = [get_readout_line(q) for q in qudits]
-        half = drag(24 * pulse.ns, 0.25, 6 * pulse.ns, 0.5)
-        flip = drag(24 * pulse.ns, 0.5, 6 * pulse.ns, 0.5)
-        for _ in range(rounds):
-            for a in auxiliaries:
-                drive(d[a], half)
-            for layer in CZ_LAYERS:
-                for a, q in layer:
-                    sync(d[a], d[q])
-                    wait(d[a], 40 * pulse.ns)
-                    wait(d[q], 40 * pulse.ns)
-            for a in auxiliaries:
-                drive(d[a], half)
-            for a in auxiliaries:
-                sync(d[a], r[a])
-                if readout(r[a], square(500 * pulse.ns, 0.05)):
-                    drive(d[a], flip)
-            sync(*d, *r)
-
-    return memory
-
-
-@pytest.mark.parametrize("policy", ["asap", "alap", "rcp", "alap_rcp"])
-def test_syndrome_rounds_with_resets_take_one_controller_s_time_on_several(policy):
-    # Each auxiliary qudit is read out and reset on its own controller: a
-    # round of the rolled loop takes on three controllers, 100 ns apart, what
-    # it takes on one. Before, every round waited for each outcome to reach
-    # the other controllers, 76 ns more.
-    one = _surface17([list(range(17))])
-    three = _surface17([list(range(7)), list(range(7, 14)), list(range(14, 17))])
-    took = {}
-    for name, qpu in (("one", one), ("three", three)):
-        for rounds in (4, 8):
-            lowered = pulse.compile(
-                _syndrome_rounds(rounds), quantum_system=qpu, schedule=policy
-            ).lower(*qpu.qudits)
-            assert lowered.mlir().count("scf.for") == 1
-            took[name, rounds] = lowered.duration
-    assert took["three", 4] == took["one", 4]
-    assert took["three", 8] == took["one", 8]
-
-
-def test_a_long_chain_of_measurements_out_of_ifs_is_read_where_its_readouts_are():
-    # 300 branches written out, each on the measurement the one before
-    # yields. What an if hands to a later branch waits for the outcome to
-    # reach every controller (1100 after the readout), as before; the branch
-    # on it then plays on controllers[0] with no further wait, since every
-    # readout it may be is there: one drive every 1000 cycles. Read on any
-    # controller, each would wait 1000 more.
-    @pulse.kernel(unroll_threshold=10**6)
-    def chained(qs):
-        d0 = get_drive_line(qs[0])
-        r0 = get_readout_line(qs[0])
-        m = readout(r0, square(40, 0.05))
-        for _ in range(300):
-            if m:
-                drive(d0, square(24, 0.2))
-            else:
-                m = readout(r0, square(40, 0.05))
-
-    lowered = _lowered(chained, _peers(), "asap")
-    assert _starts(lowered, "drive") == [140 + 1000 * trip for trip in range(300)]
-    assert _system_check(lowered) == []

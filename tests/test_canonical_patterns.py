@@ -73,8 +73,6 @@ def test_a_module_keeps_only_the_patterns_its_ops_can_reach():
     everything = set(native._canonical_pattern_audit(sorted(_EVERY_ROOT))["kept"])
     rooted = {key for key in everything if key.split("|")[0] in branches}
     assert rooted and rooted <= kept, rooted - kept
-    # And a loop's are not, as it holds none.
-    assert not any(key.startswith("scf.for|") for key in kept), kept
 
 
 # Kernels whose bound values open folds: loops (of 0, 1 and more trips) and

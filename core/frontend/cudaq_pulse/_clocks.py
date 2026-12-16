@@ -28,8 +28,11 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from ._errors import InvalidValueError, Problem
+from ._errors import InvalidValueError, Problem, _hide
 from .ops import RoundDirection, round_duration
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from fractions import Fraction

@@ -30,11 +30,15 @@ from __future__ import annotations
 from sys import _getframe
 from typing import Any
 
+from .._errors import _hide
 from . import _bytecode_normalize as bc
 from ._emitter import PulseIREmitter, _Loop
 from ._loop_entries import _AROUND, _served, _stand_in, _twins
 from .ir_builder import IRValue
 from .packed_ir_builder import _FOR_BEGIN, _FOR_END, _MAX_PAYLOAD, PackedIRBuilder
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 
 class _NoReadoutYet(int):

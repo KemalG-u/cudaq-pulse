@@ -62,9 +62,12 @@ import sys
 import types
 from typing import Any
 
-from .._errors import PulseError
+from .._errors import PulseError, _hide
 from ..kernel import _bytecode_normalize as _bc
 from . import Bits
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = ["InferenceError", "LengthRules", "infer_lengths"]
 

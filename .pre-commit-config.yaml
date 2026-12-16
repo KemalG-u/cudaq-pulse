@@ -68,6 +68,12 @@ repos:
         entry: python3 tools/check-removed-names.py
         language: system
         files: ^(README\.md|(docs|examples)/.*\.(py|pyi|md|rst|txt|ipynb|svg))$
+      - id: ir-asserts
+        name: no pytest checks IR text (lit and FileCheck do)
+        entry: python3 tools/check-ir-asserts.py
+        language: system
+        pass_filenames: false
+        files: ^(tests/.*\.py|tools/check-ir-asserts\.py|tools/ir-asserts-allowlist\.txt)$
       - id: workflow-pins
         name: actions and images pinned by commit or digest
         entry: python3 tools/check-workflow-pins.py

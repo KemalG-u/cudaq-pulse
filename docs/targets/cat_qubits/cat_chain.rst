@@ -22,7 +22,7 @@ What it is
 ----------
 
 ``pulse.quantum_system`` builds it from its name, with the number of cats
-after the colon. ``quantum_systems.cat.cat_chain(3)`` builds the same
+after the colon. ``pulse.systems.cat_chain(3)`` builds the same
 system. Cat ``k`` is the storage ``C{k}`` and its buffer ``B{k}``; the
 ancillas come after the cats:
 

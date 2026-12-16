@@ -41,8 +41,11 @@ from typing import TYPE_CHECKING, Any
 # their annotations in: it is imported first.
 import cudaq_pulse.controller  # noqa: F401
 
-from ._errors import InvalidTypeError
+from ._errors import InvalidTypeError, _hide
 from ._units import as_nanoseconds
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # The typed tables load where a function is first costed: a report on a
 # program without classical functions never builds one.

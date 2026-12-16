@@ -31,7 +31,10 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 import numpy as np
 
-from .._errors import InvalidValueError, UnsupportedError
+from .._errors import InvalidValueError, UnsupportedError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     import numpy.typing as npt

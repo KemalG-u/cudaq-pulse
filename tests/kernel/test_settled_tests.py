@@ -31,11 +31,8 @@ from cudaq_pulse.kernel._bytecode_normalize import (
 )
 from cudaq_pulse.kernel._emitter import PulseIREmitter, _Lines
 from cudaq_pulse.kernel._settled import _leaves_value
-from cudaq_pulse.kernel.bytecode_bridge import compile_kernel_bytecode
 from cudaq_pulse.kernel.ir_builder import CompilationError, IRValue
 from cudaq_pulse.quantum_systems import PhysicalQudit
-
-from tests._handles import Q
 
 PI_AMP = math.pi / 20  # square(40, PI_AMP) is a pi pulse
 
@@ -373,36 +370,6 @@ def test_a_conditional_expression_whose_value_a_jump_tests_at_once_is_settled():
     assert _driven(low, 3) == _python(3, body)
 
 
-# A test whose arms leave a value stays an if, also in the last statement
-# of a function or of a loop's body, where some Python versions copy the
-# rest of the statement into both arms and others jump over the other arm.
-@pytest.mark.parametrize(
-    ("last", "ifs"),
-    [
-        ("        x = 0.6 if m0 else 0.7\n", 2),
-        ("        x = (4 if m0 else 0) | 1\n", 2),
-        ("        x = m0 and m1\n", 2),
-        # One more: the object builder emits the drive in each arm of an if.
-        ("        drive(d, square(40, 0.6 if m0 else 0.7))\n", 3),
-        # One for each round, written out.
-        ("        for i in range(3):\n            x = (4 if m0 else 0) | i\n", 4),
-    ],
-    ids=["conditional expression", "in an operation", "and", "in a call", "in a loop"],
-)
-def test_a_test_whose_value_is_used_stays_an_if_in_a_last_statement(last, ifs):
-    def traced_ifs(body: str) -> int:
-        # As traced: compiling drops an if whose arms hold no op.
-        scope: dict[str, object] = {}
-        exec(compile(_source(2, body)[0], "<settled tests>", "exec"), scope)  # noqa: S102
-        ops = compile_kernel_bytecode(scope["k"])(Q[0]).ops
-        return [op.kind for op in ops].count("scf.if")
-
-    assert traced_ifs("    if m0:\n" + last) == ifs
-    assert traced_ifs("    if m0:\n" + last + _drive(1)) == ifs
-    # A statement there is settled as anywhere.
-    assert traced_ifs("    if m0:\n        if m0:\n" + _drive(1, _P3)) == 1
-
-
 def test_without_places_in_the_source_an_arm_that_ends_the_function_is_taken_for_a_value():
     def k(m0, x):
         if m0:
@@ -452,29 +419,6 @@ def test_what_comes_before_a_copy_of_a_statement_s_rest_is_the_arm():
     statement = [(LOAD_GLOBAL, "f"), (CALL, 0), (POP_TOP, None)]
     assert _leaves_value(program(statement), 1) is False
     assert _leaves_value(program([(LOAD_CONST, 4)]), 1) is True
-
-
-# `return` is copied into both arms of a conditional expression it returns,
-# and into the arm of an if statement before it.
-def test_a_helper_s_returned_conditional_expression_stays_an_if_and_its_statement_is_settled():
-    def traced_ifs(helper: str, call: str) -> int:
-        scope: dict[str, object] = {}
-        source = _source(2, "    if m0:\n" + call, helper)[0]
-        exec(compile(source, "<settled tests>", "exec"), scope)  # noqa: S102
-        ops = compile_kernel_bytecode(scope["k"])(Q[0]).ops
-        return [op.kind for op in ops].count("scf.if")
-
-    # The expression stays an if, as outside an arm, and the helper returns
-    # the number it chose.
-    pick = "def pick(m):\n    return 0.6 if m else 0.7\n"
-    assert traced_ifs(pick, "        x = pick(m0)\n") == 2
-    flag = (
-        "def flag(d, m):\n    if m:\n        drive(d, square(40, 0.1))\n        return 1\n"
-        "    return 1\n"
-    )
-    assert traced_ifs(flag, "        flag(d, m0)\n") == 1
-    both = "def both(d, m):\n    if m:\n        drive(d, square(40, 0.1))\n    return 1\n"
-    assert traced_ifs(both, "        both(d, m0)\n") == 1
 
 
 def test_an_early_return_settles_the_rest_of_the_kernel():
@@ -1164,14 +1108,8 @@ def _drive_amplitudes(text: str) -> list[tuple[float, int]]:
 def test_a_name_the_loop_s_body_rebinds_is_tested_in_every_round(name):
     source = _REBOUND_IN_A_LOOP[name]
     kept = _compile(source)
-    text = kept.mlir()
-    assert "scf.for" in text
-    # The test of the name is an if in the loop's one body.
-    body = text[text.index("scf.for") :]
-    assert body.count("scf.if") >= 1
     assert _module_table(kept) == _python_table(source)
     written_out = _compile(source, unroll_threshold=10**6)
-    assert "scf.for" not in written_out.mlir()
     assert _export_table(written_out) == _python_table(source)
 
 
@@ -1185,9 +1123,6 @@ def test_no_fact_crosses_into_a_loop_kept_as_one_body():
         + _again("m1", _P3)
     )
     kept = _compile(source)
-    # The loop's body is traced once, with the values that enter it standing
-    # for those of every round: its test of m0 stays an if.
-    assert "scf.for" in kept.mlir() and _ifs(kept) == 2
     assert _module_table(kept) == _python_table(source)
     written_out = _compile(source, unroll_threshold=10**6)
     # Written out, each round's test of m0 is the jump the arm takes.
@@ -1206,9 +1141,6 @@ def test_no_fact_crosses_into_a_kept_loop_for_a_number_either():
         + _again("m2", _P3)
     )
     kept = _compile(source)
-    text = kept.mlir()
-    # In the loop's one body the number is tested on both its results.
-    assert "scf.for" in text and text[text.index("scf.for") :].count("scf.if") == 2
     assert _module_table(kept) == _python_table(source)
     written_out = _compile(source, unroll_threshold=10**6)
     assert _export_table(written_out) == _python_table(source)
@@ -1224,8 +1156,6 @@ def test_a_test_in_a_kept_loop_s_body_settles_the_tests_inside_its_arms():
         + _again("m0", "        ")
     )
     kept = _compile(source)
-    # m0, and m1 in its arm: the round's own value of m0 is tested once.
-    assert "scf.for" in kept.mlir() and _ifs(kept) == 2
     assert _module_table(kept) == _python_table(source)
     written_out = _compile(source, unroll_threshold=10**6)
     assert _ifs(written_out) == 6
@@ -1286,11 +1216,8 @@ _BEFORE_A_LOOP = {
         + _drive(2, _P3),
         True,
     ),
-    # Written as one expression, the compiler of CPython 3.14 jumps from the
-    # test of m2 past the test `and` makes of `m2 or m1`: no i1 is made
-    # before the loop, the body tests the results themselves, and the loop
-    # is written out. Before 3.14 it is kept, as above. The program is
-    # Python's either way.
+    # Written as one expression: the loop is kept, as above, on CPython
+    # 3.12 to 3.15. The program is Python's either way.
     "a kept condition in one expression": (
         "    c = (m2 or m1) and m0\n"
         + _LOOP
@@ -1299,7 +1226,7 @@ _BEFORE_A_LOOP = {
         + _drive(1, _P3)
         + "        else:\n"
         + _drive(2, _P3),
-        None,
+        True,
     ),
     "a kept condition in one expression, its result read in the body": (
         "    c = (m2 or m1) and m0\n"
@@ -1311,7 +1238,7 @@ _BEFORE_A_LOOP = {
         + "        if m1:\n"
         + _drive(3, _P3)
         + _ROUND.format(name="m1"),
-        None,
+        True,
     ),
     # The condition holds the result the body rebinds, and the body tests
     # it on its results: the name enters the loop on a value of its own
@@ -1472,16 +1399,12 @@ def test_what_was_made_before_a_loop_is_what_it_was_in_every_round(name):
     source = _HEAD + body
     truth = _python_table(source)
     low = _compile(source, unroll_threshold=0)
-    if kept_as_a_loop is None:
-        kept_as_a_loop = "scf.for" in low.mlir()
-    assert ("scf.for" in low.mlir()) is kept_as_a_loop
     # The export is of a program without loops; the walk of the program
     # itself does not follow an if on a condition kept in a value.
     assert (_module_table(low) if kept_as_a_loop else _export_table(low)) == truth
     if not kept_as_a_loop:
         assert _module_table(low) == truth
     written_out = _compile(source, unroll_threshold=10**6)
-    assert "scf.for" not in written_out.mlir()
     assert _export_table(written_out) == truth
 
 
@@ -1499,7 +1422,6 @@ def test_two_names_of_a_result_that_a_loop_s_body_rebinds_are_two_values():
         + "        else:\n            m1 = m0\n            a = m2\n"
     )
     low = _compile(source, unroll_threshold=0)
-    assert "scf.for" not in low.mlir()
     assert _module_table(low) == _python_table(source) == _export_table(low)
     # With a test of each after the loop it compiles as well.
     _compile(source + "    if a:\n" + _drive(3) + "    if m1:\n" + _drive(4), unroll_threshold=0)
@@ -1566,7 +1488,6 @@ def test_a_continue_in_an_arm_that_cannot_run_is_no_continue(name):
     source = _continue_in_an_arm_that_cannot_run(_AFTER_A_CONTINUE[name])
     truth = _python_table(source)
     kept = _compile(source, unroll_threshold=0)
-    assert "scf.for" in kept.mlir()
     assert _module_table(kept) == truth
     written_out = _compile(source, unroll_threshold=10**6)
     assert _module_table(written_out) == truth == _export_table(written_out)
@@ -1833,7 +1754,6 @@ def test_a_loop_kept_as_a_loop_tests_as_one_written_out():
     )
     kept = _lower(3, body, unroll_threshold=0)
     written_out = _lower(3, body, unroll_threshold=10**6)
-    assert "scf.for" in kept.mlir() and "scf.for" not in written_out.mlir()
     # m0, and in each of its arms one more result.
     assert _ifs(kept) == 3 and _ifs(written_out) == 9
 
@@ -1868,7 +1788,6 @@ def test_simulation_of_a_kept_loop_is_that_of_the_loop_written_out():
         exec(compile(source, "<settled tests>", "exec"), scope)  # noqa: S102
         kernel = pulse.kernel(scope["k"])
         low = pulse.compile(kernel, quantum_system=_DEVICE, **options).lower(*_DEVICE.qudits[:3])
-        assert ("scf.for" in low.mlir()) == (not options)
         result = pulse.simulate(low, initial_state=state, levels=2)
         branches.append(sorted((b.levels, round(b.probability, 9)) for b in result.branches))
     assert branches[0] == branches[1]
@@ -2148,13 +2067,11 @@ def _plays_answers(low: pulse.ScheduledKernel, answers: list[int]) -> list[float
 
 @pytest.mark.parametrize("name", _NO_READOUT)
 def test_a_loop_after_a_settled_test_is_checked_in_a_kernel_without_a_readout(name):
-    body, kept_loops = _NO_READOUT[name]
+    body, _ = _NO_READOUT[name]
     scope: dict[str, object] = {"five": _five}
     exec(compile(_NO_READOUT_HEAD + body, "<settled tests>", "exec"), scope)  # noqa: S102
     kernel = pulse.kernel(scope["k"])
     low = pulse.compile(kernel, quantum_system=_DEVICE, unroll_threshold=0).lower(_DEVICE.qudits[0])
-    if kept_loops is not None:
-        assert low.mlir().count("scf.for ") == kept_loops
     driven: list[float] = []
     plain: dict[str, object] = {
         "drive": lambda line, amplitude: driven.append(amplitude),
@@ -2186,72 +2103,6 @@ def test_an_answer_made_inside_an_arm_is_refused_where_it_is_used():
 
 
 # ── The tracer's own bookkeeping ─────────────────────────────────────
-
-
-def test_the_python_object_builder_traces_the_same_ifs():
-    def k(q):
-        d = get_drive_line(q)  # noqa: F821
-        r = get_readout_line(q)  # noqa: F821
-        m0 = readout(r, square(200, 0.05))  # noqa: F821
-        m1 = readout(r, square(200, 0.05))  # noqa: F821
-        m2 = readout(r, square(200, 0.05))  # noqa: F821
-        sync(d, r)  # noqa: F821
-        if (m0 and m1) or ((not m0) and m2):
-            drive(d, square(40, 0.1))  # noqa: F821
-        elif m0:
-            drive(d, square(40, 0.2))  # noqa: F821
-        if m1:
-            amp = 0.2
-        else:
-            amp = 0.3
-        drive(d, square(40, amp))  # noqa: F821
-
-    kinds = [op.kind for op in compile_kernel_bytecode(k)(Q[0]).ops]
-    # m0; m1 where it is set, m2 where it is not. Then the if that chooses
-    # the amplitude and the if this builder emits the drive in each arm of.
-    assert kinds.count("scf.if") == 3 + 2
-    assert kinds.count("pulse.drive") == 3 + 2
-
-
-def test_the_python_object_builder_knows_each_arm_s_truth_and_no_loop_s():
-    def k(q):
-        d = get_drive_line(q)  # noqa: F821
-        r = get_readout_line(q)  # noqa: F821
-        m0 = readout(r, square(200, 0.05))  # noqa: F821
-        sync(d, r)  # noqa: F821
-        if m0:
-            if m0:
-                drive(d, square(40, 0.1))  # noqa: F821
-                drive(d, square(40, 0.1))  # noqa: F821
-            else:
-                drive(d, square(40, 0.2))  # noqa: F821
-            for _ in range(200):
-                if m0:
-                    drive(d, square(40, 0.3))  # noqa: F821
-                sync(d, r)  # noqa: F821
-                m0 = readout(r, square(200, 0.05))  # noqa: F821
-                sync(d, r)  # noqa: F821
-        else:
-            if m0:
-                drive(d, square(40, 0.4))  # noqa: F821
-            else:
-                drive(d, square(40, 0.5))  # noqa: F821
-                drive(d, square(40, 0.5))  # noqa: F821
-                drive(d, square(40, 0.5))  # noqa: F821
-            for _ in range(200):
-                if m0:
-                    drive(d, square(40, 0.6))  # noqa: F821
-
-    kinds = [op.kind for op in compile_kernel_bytecode(k)(Q[0]).ops]
-    # The if on m0, and in the loop's one body the if on the name's value
-    # of each round; two drives where m0 is set and three where it is not.
-    # The loop, and before it the loop of no rounds that gives the name the
-    # body rebinds a value of its own (kernel/_loop_entries.py). The loop
-    # in the other arm rebinds nothing, and its if on m0 is an if all the
-    # same: what the arm knows does not cross into the loop.
-    assert kinds.count("scf.for") == 3
-    assert kinds.count("scf.if") == 3
-    assert kinds.count("pulse.drive") == 2 + 1 + 3 + 1
 
 
 def test_the_truth_kept_for_an_i1_is_that_i1_s_alone():

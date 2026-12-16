@@ -534,9 +534,10 @@ def test_validation_costs_nothing_until_it_is_called():
 
 
 def test_the_installable_example_backend_passes_validation(monkeypatch):
-    monkeypatch.syspath_prepend(
-        Path(__file__).resolve().parents[1] / "examples" / "controller_backend"
-    )
+    example = Path(__file__).resolve().parents[1] / "examples" / "controller_backend"
+    if not example.is_dir():
+        pytest.skip("needs the source tree's examples/controller_backend/")
+    monkeypatch.syspath_prepend(example)
     from toy_controller import ToyBackend as Installable
 
     assert backends.validate(Installable()).ok

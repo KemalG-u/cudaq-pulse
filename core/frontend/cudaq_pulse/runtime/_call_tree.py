@@ -32,7 +32,7 @@ from typing import Any
 
 import numpy as np
 
-from .._errors import ExecutionError, InvalidValueError, NotFoundError
+from .._errors import ExecutionError, InvalidValueError, NotFoundError, _hide
 from ..classical import ClassicalFunction, _NotReadyError
 from ._calls import (
     CallRecord,
@@ -42,6 +42,9 @@ from ._calls import (
     latency_in_time_probability,
     takes_iq,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # Branches whose weight falls below this fraction of the initial state's are
 # not followed (as in simulate.py).

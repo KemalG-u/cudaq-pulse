@@ -768,16 +768,23 @@ def _looped(q):
         wait(d, 200)  # noqa: F821
 
 
-def test_a_condition_in_a_rolled_loop_computes_from_the_readout_of_its_iteration():
-    lowered = pulse.compile(_looped).lower(Q[0])
-    text = lowered._concrete().print()
+def _tested_by_its_outcome(text):
+    """*text* with its first test of a readout, ``%a = pulse.is_set %b``,
+    a comparison of the readout's outcome with 1 (the line's form is
+    checked in test/Python/controller_expressions_text.py)."""
     line = next(line for line in text.splitlines() if "pulse.is_set" in line)
     condition, measurement = re.match(r"\s*(%\S+) = pulse.is_set (%\S+) :", line).groups()
     level = (
         f"%k = pulse.outcome {measurement} : !pulse.measurement -> i64\n"
         f"%one = arith.constant 1 : i64\n{condition} = arith.cmpi eq, %k, %one : i64"
     )
-    module = MLIRPipeline().parse_to_module(text.replace(line, level))
+    return text.replace(line, level)
+
+
+def test_a_condition_in_a_rolled_loop_computes_from_the_readout_of_its_iteration():
+    lowered = pulse.compile(_looped).lower(Q[0])
+    text = lowered._concrete().print()
+    module = MLIRPipeline().parse_to_module(_tested_by_its_outcome(text))
     object.__setattr__(lowered, "_module", module)
     structured = lowered.export_to_controller(version=2)
     [loop] = (e for e in structured["events"] if e["kind"] == "loop")
@@ -1030,8 +1037,8 @@ def test_the_check_walk_computes_at_run_time_as_the_export(body):
 @pytest.mark.parametrize("version", [1, 2])
 def test_an_operation_outside_the_vocabulary_is_an_export_error(version):
     lowered = pulse.compile(_kernel(["shift_phase(d.tone, x / 3.0)"])).lower(Q[0])
+    # It computes with arith.divf: test/Python/controller_expressions_text.py.
     text = lowered._concrete().print()
-    assert "arith.divf" in text
     object.__setattr__(
         lowered, "_module", MLIRPipeline().parse_to_module(text.replace("arith.divf", "arith.remf"))
     )

@@ -36,10 +36,13 @@ from .._errors import (
     ExecutionError,
     InvalidValueError,
     NotFoundError,
+    PulseError,
     UnsupportedError,
     _CallTimeoutError,
     _count,
+    _hide,
     _positive_int,
+    _short_traceback,
 )
 from ..compiler import _dispatch_keys
 from ..runtime._calls import IQModel, _answer_values, _call_inputs, takes_iq
@@ -51,6 +54,9 @@ from . import (
     _NotReadyError,
     wire,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     import numpy as np
@@ -524,173 +530,184 @@ def emulate(
     transport delay, plus the service's time (``"measured"`` wall-clock, or
     ``"none"``), plus the answer's transport delay. *shots_count* is a positive int.
     """
-    if shots_count.__class__ is not int or shots_count < 1:
-        shots_count = _positive_int("shots_count", shots_count)
-    functions = tuple(lowered.classical)
-    by_name = {fn.name: fn for fn in functions}
-    chosen = _handlers_for(functions, handlers)
-    keys = {name: key for name, (key, _) in _dispatch_keys(lowered).items()}
-    channel = channel or InProcess(functions, chosen, keys)
-    call_service = channel.call
-    if isinstance(channel, InProcess) and channel._stateful:
-        # Handlers that keep state per path get the shot's calls so far.
-        def call_service(fn: ClassicalFunction[..., Any], request: bytes) -> tuple[bytes, float]:
-            return channel._call(fn, request, traces)
+    # An error leaves with the caller's own lines.
+    try:
+        if shots_count.__class__ is not int or shots_count < 1:
+            shots_count = _positive_int("shots_count", shots_count)
+        functions = tuple(lowered.classical)
+        by_name = {fn.name: fn for fn in functions}
+        chosen = _handlers_for(functions, handlers)
+        keys = {name: key for name, (key, _) in _dispatch_keys(lowered).items()}
+        channel = channel or InProcess(functions, chosen, keys)
+        call_service = channel.call
+        if isinstance(channel, InProcess) and channel._stateful:
+            # Handlers that keep state per path get the shot's calls so far.
+            def call_service(
+                fn: ClassicalFunction[..., Any], request: bytes
+            ) -> tuple[bytes, float]:
+                return channel._call(fn, request, traces)
 
-    import numpy as np
+        import numpy as np
 
-    rng = np.random.default_rng(seed)
-    machine = lowered.options.machine
-    if transport is not None and not isinstance(transport, Transport):
-        _check_transport(transport, machine)
-    from .._programs import _schedule_args
+        rng = np.random.default_rng(seed)
+        machine = lowered.options.machine
+        if transport is not None and not isinstance(transport, Transport):
+            _check_transport(transport, machine)
+        from .._programs import _schedule_args
 
-    schedule_args = _schedule_args(lowered.options, lowered.clocks)
-    base = lowered._concrete().simulation_module(*schedule_args)
-    due_ns = base.call_due_ns()
-    clock = lowered.quantum_system.clock_ghz
-    iq_model = (
-        IQModel(lowered.quantum_system._description, lowered.qudits, decay=False)
-        if any(takes_iq(fn) for fn in functions)
-        else None
-    )
+        schedule_args = _schedule_args(lowered.options, lowered.clocks)
+        base = lowered._concrete().simulation_module(*schedule_args)
+        due_ns = base.call_due_ns()
+        clock = lowered.quantum_system.clock_ghz
+        iq_model = (
+            IQModel(lowered.quantum_system._description, lowered.qudits, decay=False)
+            if any(takes_iq(fn) for fn in functions)
+            else None
+        )
 
-    def transport_of(link: int) -> Transport:
-        if transport is None:
-            return Transport()
-        if isinstance(transport, Transport):
-            return transport
-        found = transport.get(link)
-        if found is None:
-            name = machine.link_name(link)
-            found = transport.get(name) if name is not None else None
-        return found or Transport()
-
-    def outcome_of(qudit: int) -> int:
-        if outcomes is None:
-            return int(rng.integers(0, 2))
-        return int(outcomes(qudit, 0, rng))
-
-    result = EmulationResult()
-    t_wall = time.perf_counter()
-    # Unique over the run, so that an answer to an earlier shot's request
-    # is not taken for one to this shot's.
-    request_id = 0
-    for _ in range(shots_count):
-        module = base
-        path: list[tuple[tuple[int, tuple[int, ...]], int]] = []
-        shot_outcomes: list[int] = []
-        traces: list[CallTrace] = []
-        seen: dict[tuple[int, tuple[int, ...]], tuple[int, float]] = {}
-        while True:
-            # A window of the program (see bind_call) numbers its readouts and
-            # calls from its bases, and is given only its own measurements.
-            readouts, calls_before = module.window_bases()
-            entries = []
-            for (index, iteration), k in reversed(path):
-                if index < readouts:
-                    break
-                entries.append([index - readouts, *iteration, k])
-            entries.reverse()
-            found = module.next_measurement(entries)
-            if found is not None:
-                found = (found[0] + readouts, *found[1:])
-            call = module.next_call(entries)
-            measure_at = math.inf if found is None else found[4]
-            call_at = math.inf if call is None else call[1]
-            if call is not None and call_at < measure_at - 1e-9:
-                index, start, callee, arguments, answered, timeout = call
-                fn = by_name[callee]
-                link = machine.link(fn.link)
-                # The answer is in time if it arrives the link's feedback
-                # time before it is due, so the pulses that use it can.
-                budget = due_ns[calls_before + index] - link.feedback_ns
-                if readouts:
-                    arguments = [
-                        (kind, r + readouts if kind == 0 else r, it, v)
-                        for kind, r, it, v in arguments
-                    ]
-                known = dict(path[len(path) - len(entries) :])
-                point = None
-                if iq_model is not None and takes_iq(fn):
-                    model = iq_model
-                    drives = {
-                        (i + readouts, tuple(it)): (f, a, s)
-                        for i, it, f, a, s in module.readout_drives(entries)
-                    }
-
-                    def point(key: tuple[int, tuple[int, ...]]) -> tuple[float, float]:
-                        qudit, duration = seen[key]  # noqa: B023
-                        frequency, amplitude, line_start = drives.get(  # noqa: B023
-                            key, (math.nan, math.nan, math.nan)
-                        )
-                        level = known[key]  # noqa: B023
-                        return model.sample(  # noqa: B023
-                            rng, qudit, level, frequency, amplitude, duration, line_start
-                        )
-
-                inputs = _call_inputs(fn, arguments, known, point)
-                if fn.uniform is not None:
-                    # An on-device source: the controller answers, not a link.
-                    value = int(rng.integers(fn.uniform))
-                    traces.append(
-                        CallTrace(callee, start, fn.nominal_latency_ns, budget, True, (), value)
-                    )
-                    module = module.bind_call(index, [float(value)], *schedule_args, entries)
-                    continue
-                request = wire.encode_request(fn, inputs, request_id, dispatch_key=keys[callee])
-                answer_bytes, service_ns = call_service(fn, request)
-                status, answered_id, answer = wire.decode_answer(fn, answer_bytes)
-                # A decoder not done decoding has no answer: it is late.
-                ready = status == 0
-                if not ready and (status != _NOT_READY or fn._dispatch_key not in _RESERVED_KEYS):
-                    raise wire.call_failed(callee, answered_id, status)
-                path_transport = transport_of(machine.link_id(fn.link))
-                if answered_id != request_id:
-                    from .._errors import ExecutionError
-
-                    raise ExecutionError(
-                        f"classical function {callee!r} sent request {request_id} and got the "
-                        f"answer to request {answered_id}: a late or repeated answer to an "
-                        "earlier request, or one meant for another client; a channel must "
-                        "return the answer to the request it was given"
-                    )
-                request_id += 1
-                latency = path_transport.delay_ns(len(request), rng) + path_transport.delay_ns(
-                    len(answer_bytes), rng
-                )
-                if service_time == "measured":
-                    latency += service_ns
-                in_time = ready and latency <= budget
-                traces.append(CallTrace(callee, start, latency, budget, in_time, inputs, answer))
-                if not answered:
-                    result._sent.append((len(result.calls), len(traces) - 1))
-                    module = module.bind_call(index, [], *schedule_args, entries)
-                    continue
-                has_timeout = timeout >= 0 or fn.timeout_ns is not None
-                if not ready:
-                    if not has_timeout:
-                        raise _not_ready(callee, answered_id)
-                    values = [0.0] * (1 + sum(r.answer_count for r in fn.results))
-                else:
-                    values = _answer_values(fn, answer)
-                    if has_timeout:
-                        values = [1.0, *values] if in_time else [0.0] * (1 + len(values))
-                module = module.bind_call(index, values, *schedule_args, entries)
-                continue
+        def transport_of(link: int) -> Transport:
+            if transport is None:
+                return Transport()
+            if isinstance(transport, Transport):
+                return transport
+            found = transport.get(link)
             if found is None:
-                break
-            ridx, iteration, qudit, begin, finish = found
-            level = outcome_of(qudit)
-            seen[(ridx, tuple(iteration))] = (qudit, finish - begin)
-            path.append(((ridx, tuple(iteration)), level))
-            shot_outcomes.append(level)
-        ends = [s + d for _, _, _, s, d in module.events() if s is not None and d is not None]
-        result.outcomes.append(shot_outcomes)
-        result.calls.append(traces)
-        result.ends_ns.append(max(ends, default=0) / clock)
-    result.wall_s = time.perf_counter() - t_wall
-    return result
+                name = machine.link_name(link)
+                found = transport.get(name) if name is not None else None
+            return found or Transport()
+
+        def outcome_of(qudit: int) -> int:
+            if outcomes is None:
+                return int(rng.integers(0, 2))
+            return int(outcomes(qudit, 0, rng))
+
+        result = EmulationResult()
+        t_wall = time.perf_counter()
+        # Unique over the run, so that an answer to an earlier shot's request
+        # is not taken for one to this shot's.
+        request_id = 0
+        for _ in range(shots_count):
+            module = base
+            path: list[tuple[tuple[int, tuple[int, ...]], int]] = []
+            shot_outcomes: list[int] = []
+            traces: list[CallTrace] = []
+            seen: dict[tuple[int, tuple[int, ...]], tuple[int, float]] = {}
+            while True:
+                # A window of the program (see bind_call) numbers its readouts and
+                # calls from its bases, and is given only its own measurements.
+                readouts, calls_before = module.window_bases()
+                entries = []
+                for (index, iteration), k in reversed(path):
+                    if index < readouts:
+                        break
+                    entries.append([index - readouts, *iteration, k])
+                entries.reverse()
+                found = module.next_measurement(entries)
+                if found is not None:
+                    found = (found[0] + readouts, *found[1:])
+                call = module.next_call(entries)
+                measure_at = math.inf if found is None else found[4]
+                call_at = math.inf if call is None else call[1]
+                if call is not None and call_at < measure_at - 1e-9:
+                    index, start, callee, arguments, answered, timeout = call
+                    fn = by_name[callee]
+                    link = machine.link(fn.link)
+                    # The answer is in time if it arrives the link's feedback
+                    # time before it is due, so the pulses that use it can.
+                    budget = due_ns[calls_before + index] - link.feedback_ns
+                    if readouts:
+                        arguments = [
+                            (kind, r + readouts if kind == 0 else r, it, v)
+                            for kind, r, it, v in arguments
+                        ]
+                    known = dict(path[len(path) - len(entries) :])
+                    point = None
+                    if iq_model is not None and takes_iq(fn):
+                        model = iq_model
+                        drives = {
+                            (i + readouts, tuple(it)): (f, a, s)
+                            for i, it, f, a, s in module.readout_drives(entries)
+                        }
+
+                        def point(key: tuple[int, tuple[int, ...]]) -> tuple[float, float]:
+                            qudit, duration = seen[key]  # noqa: B023
+                            frequency, amplitude, line_start = drives.get(  # noqa: B023
+                                key, (math.nan, math.nan, math.nan)
+                            )
+                            level = known[key]  # noqa: B023
+                            return model.sample(  # noqa: B023
+                                rng, qudit, level, frequency, amplitude, duration, line_start
+                            )
+
+                    inputs = _call_inputs(fn, arguments, known, point)
+                    if fn.uniform is not None:
+                        # An on-device source: the controller answers, not a link.
+                        value = int(rng.integers(fn.uniform))
+                        traces.append(
+                            CallTrace(callee, start, fn.nominal_latency_ns, budget, True, (), value)
+                        )
+                        module = module.bind_call(index, [float(value)], *schedule_args, entries)
+                        continue
+                    request = wire.encode_request(fn, inputs, request_id, dispatch_key=keys[callee])
+                    answer_bytes, service_ns = call_service(fn, request)
+                    status, answered_id, answer = wire.decode_answer(fn, answer_bytes)
+                    # A decoder not done decoding has no answer: it is late.
+                    ready = status == 0
+                    if not ready and (
+                        status != _NOT_READY or fn._dispatch_key not in _RESERVED_KEYS
+                    ):
+                        raise wire.call_failed(callee, answered_id, status)
+                    path_transport = transport_of(machine.link_id(fn.link))
+                    if answered_id != request_id:
+                        from .._errors import ExecutionError
+
+                        raise ExecutionError(
+                            f"classical function {callee!r} sent request {request_id} and got the "
+                            f"answer to request {answered_id}: a late or repeated answer to an "
+                            "earlier request, or one meant for another client; a channel must "
+                            "return the answer to the request it was given"
+                        )
+                    request_id += 1
+                    latency = path_transport.delay_ns(len(request), rng) + path_transport.delay_ns(
+                        len(answer_bytes), rng
+                    )
+                    if service_time == "measured":
+                        latency += service_ns
+                    in_time = ready and latency <= budget
+                    traces.append(
+                        CallTrace(callee, start, latency, budget, in_time, inputs, answer)
+                    )
+                    if not answered:
+                        result._sent.append((len(result.calls), len(traces) - 1))
+                        module = module.bind_call(index, [], *schedule_args, entries)
+                        continue
+                    has_timeout = timeout >= 0 or fn.timeout_ns is not None
+                    if not ready:
+                        if not has_timeout:
+                            raise _not_ready(callee, answered_id)
+                        values = [0.0] * (1 + sum(r.answer_count for r in fn.results))
+                    else:
+                        values = _answer_values(fn, answer)
+                        if has_timeout:
+                            values = [1.0, *values] if in_time else [0.0] * (1 + len(values))
+                    module = module.bind_call(index, values, *schedule_args, entries)
+                    continue
+                if found is None:
+                    break
+                ridx, iteration, qudit, begin, finish = found
+                level = outcome_of(qudit)
+                seen[(ridx, tuple(iteration))] = (qudit, finish - begin)
+                path.append(((ridx, tuple(iteration)), level))
+                shot_outcomes.append(level)
+            ends = [s + d for _, _, _, s, d in module.events() if s is not None and d is not None]
+            result.outcomes.append(shot_outcomes)
+            result.calls.append(traces)
+            result.ends_ns.append(max(ends, default=0) / clock)
+        result.wall_s = time.perf_counter() - t_wall
+        return result
+    except PulseError as error:
+        _short_traceback(error)
+        raise
 
 
 # ── The export, named here ───────────────────────────────────────────────────

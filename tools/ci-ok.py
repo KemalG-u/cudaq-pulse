@@ -16,7 +16,8 @@ did not succeed or whose answers are not each ``true`` or ``false``: without
 them there is no plan to hold the run to. ``GPU_ONLY=true`` (a
 pull-request/<N> branch, which runs the gpu job alone) plans no job, and
 ``PERF_BASELINE=true`` (a manual run that takes the perf gate's baseline)
-plans the classifier and the perf gate.
+plans the classifier and the perf gate. ``PULL_REQUEST=true`` plans no test
+job: on a pull request each leg is tested in its build job.
 
 ``ci-ok.py classifier NAME...`` is the first step of a job that another
 workflow gates on the classifier (``docs.yml``, ``sanitizers.yml``): it fails
@@ -60,7 +61,13 @@ def classes(needs: dict, names: tuple[str, ...] = CLASSES) -> tuple[dict[str, bo
 
 
 def plan(
-    *, native: bool, python: bool, docs: bool, gpu_only: bool = False, perf_baseline: bool = False
+    *,
+    native: bool,
+    python: bool,
+    docs: bool,
+    gpu_only: bool = False,
+    perf_baseline: bool = False,
+    pull_request: bool = False,
 ) -> dict[str, bool]:
     """Whether each job of ``ci.yml`` that the summary waits for runs.
 
@@ -68,18 +75,27 @@ def plan(
     holds the two together.
     """
     whole = not gpu_only and not perf_baseline
+    # A pull request tests each leg in its build job.
+    shards = whole and python and not pull_request
     return {
         "changes": not gpu_only,
         "lint": whole,
-        "test": whole and python,
+        "build": whole and python,
+        "build-macos": whole and python,
+        "test": shards,
+        "test-macos": shards,
         "perf-gate": not gpu_only and python,
-        "test-free-threaded": whole and python,
+        "build-free-threaded": whole and python,
+        "perf-gate-base": whole and python,
+        "test-free-threaded": shards,
         "old-compilers": whole and native,
         "test-docs": whole and docs and not python,
     }
 
 
-def summary(needs: dict, *, gpu_only: bool = False, perf_baseline: bool = False) -> list[str]:
+def summary(
+    needs: dict, *, gpu_only: bool = False, perf_baseline: bool = False, pull_request: bool = False
+) -> list[str]:
     """What keeps the run of ``ci.yml`` from passing; nothing when it passes."""
     results = {
         job: need.get("result") if isinstance(need, dict) else None for job, need in needs.items()
@@ -97,7 +113,9 @@ def summary(needs: dict, *, gpu_only: bool = False, perf_baseline: bool = False)
             if job != "changes" and result not in ("success", "skipped")
         ]
         return problems
-    planned = plan(**answers, gpu_only=gpu_only, perf_baseline=perf_baseline)
+    planned = plan(
+        **answers, gpu_only=gpu_only, perf_baseline=perf_baseline, pull_request=pull_request
+    )
     for job, wanted in planned.items():
         if job not in results:
             problems.append(f"{job}: in the plan, but the summary does not wait for it")
@@ -135,6 +153,7 @@ def main(argv: list[str]) -> int:
             needs,
             gpu_only=os.environ.get("GPU_ONLY") == "true",
             perf_baseline=os.environ.get("PERF_BASELINE") == "true",
+            pull_request=os.environ.get("PULL_REQUEST") == "true",
         )
     for problem in problems:
         print(f"::error title=ci-ok::{problem}")

@@ -36,9 +36,12 @@ from collections.abc import Callable, Mapping, Sequence
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any
 
-from ._errors import UnsupportedError
+from ._errors import UnsupportedError, _hide
 from ._loops import _at
 from ._programs import _CheckedPerCall
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._system import Controller

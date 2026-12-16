@@ -9,7 +9,7 @@ Each GitHub release takes its notes from the section for its version, so
 every change worth telling users about goes in the top section, the next
 release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
-## [0.1.1] - Unreleased
+## [0.2.0] - Unreleased
 
 ### Added
 
@@ -2102,6 +2102,70 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **RK4 on the density matrix takes fewer array operations a step.** A
+  register too large for a kept map (more than 4 levels in all) steps its
+  driven stretches with RK4 on the state; each Lindbladian there is now
+  `a r + r b` and one stacked sum over the jump operators, with `a` and `b`
+  formed for a block of steps at once, instead of a few products per jump.
+  A step costs about a third of the array operations it did, the same
+  arithmetic to rounding: a flux CZ of two transmons at three levels each
+  simulates in less time.
+
+- **The shipped quantum systems are functions in a new namespace,
+  `pulse.systems`.** `pulse.systems.transmon_surface17(calibration=...)`,
+  `pulse.systems.transmon_lattice(qudit_count, topology="linear")`,
+  `pulse.systems.cat_chain(cat_count)` and
+  `pulse.systems.atom_array(atom_count, grid=False)` each build the system
+  that its name gives `pulse.quantum_system` (`"transmon_surface17"`,
+  `"transmon_lattice:N"` or `"transmon_lattice:N:ring"`, `"cat_chain:N"`,
+  `"atom_array:N"` or `"atom_array:N:grid"`), from the same code, and the two
+  are equal; `dir(pulse.systems)` lists them. `available_quantum_systems`,
+  `register_quantum_system` and `UnknownQuantumSystemError` moved there too.
+  `cudaq_pulse.quantum_systems` now holds only the parts systems are built
+  from: `transmon_surface17`, `transmon_lattice`, `available_quantum_systems`,
+  `register_quantum_system` and `UnknownQuantumSystemError` left it, as
+  `cat_chain` left `quantum_systems.cat` and `atom_array` left
+  `quantum_systems.neutral_atom`, with no aliases; reading one of them as an
+  attribute of its old module raises an `AttributeError` that names its place
+  in `pulse.systems` and its name form (a `from ... import` of it raises
+  Python's plain `ImportError`). `transmon_lattice` takes only the arguments its name
+  does: the keywords `base_frequency_hz`, `frequency_range_hz`,
+  `anharmonicity_hz`, `coupling_strength_hz`, `t1_us` and `t2_star_us` are
+  gone (build a lattice of other values with
+  `pulse.quantum_system(name=..., qudits=...)` or `qs.replace(...)`), and
+  `atom_array` takes `grid=True` where it took `topology="grid"`. Importing
+  `cudaq_pulse` loads `pulse.systems` only when it is first used, and the cat
+  and neutral-atom modules only when `cat_chain` or `atom_array` is first
+  called.
+- **An error from your own code reads short: its traceback shows your lines
+  only.** An error that is not a `PulseError` keeps its whole traceback, as
+  does an `InternalError` (a bug); a `PulseError` keeps your lines. One that
+  leaves a public call (calling a kernel, `lower`, `compile`, `simulate`,
+  `simulate_map`, `emulate`, `load`, `quantum_system`,
+  `export_to_controller`, `export_to_emulator`) leaves cudaq-pulse's own
+  lines out of its traceback, and drops the `PulseError` of cudaq-pulse that
+  caused it when its message begins or ends with that one's: a kernel that
+  reads a calibration its qudit does not publish printed about 30 lines over
+  two chained tracebacks, and now prints the calling line, the error, the
+  kernel line and one line saying that `CUDAQ_PULSE_TRACEBACK=full` shows
+  everything. Under pytest, a failing test's `PulseError` leaves
+  cudaq-pulse's lines out wherever it was raised (`bind` and `rebind`
+  included): each module of the package names a `__tracebackhide__`, which
+  pytest reads only when it shows a traceback; IPython and Jupyter still
+  show those lines for an error outside the public calls. An error your
+  own code raises, in a classical function, a callback or a quantum system
+  factory, keeps your lines. The error classes show and pickle by their public names,
+  `cudaq_pulse.CompilationError` rather than
+  `cudaq_pulse._errors.CompilationError`. The shortening runs only when an
+  error is raised: on a call that raises nothing, calling a kernel, `lower`
+  and `export_to_controller` run the same bytecode as before, and the other
+  calls one no-op instruction more.
+- **The driven oscillator example has its own number, 34.** Two examples
+  were numbered 33, so "example 33" could mean either. The driven
+  oscillator is now `examples/34_driven_oscillator_with_loss.py`, with the
+  same content; the examples page, `examples/README.md` and the API
+  reference name the new file (#952).
+
 - **One `cudaq-pulse` wheel per CPython version: 3.12, 3.13, 3.14 and 3.15.**
   They replace the one abi3 wheel per platform, so the extension is built
   against the full C API and reads lists and tuples in place, which a
@@ -3098,6 +3162,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
+  parameter refuses the qudits of an equal, separate quantum system.** Other
+  kernels already raised `QuantumSystemMismatchError` for them, as the
+  `quantum_system` option says. These accepted them, so a kernel with a
+  `list[float]` parameter pinned to a calibrated system and given the qudits
+  of its drifting copy simulated the calibrated values with no error.
+
+- **A measurement-conditioned `if` chooses between two waveforms its arms
+  name.** `if m: w = x` / `else: w = y`, then `drive(d, w)`, with `x` and
+  `y` made before the `if`, failed to compile with `RuntimeError: pulse
+  scheduling failed`. The drive now plays `x` or `y`, as one written in each
+  arm does. A waveform made inside an arm and played after the `if` is a
+  `CompilationError` that says to make it before the `if`.
+
+- **`not` of a measurement result compares with `==` and `!=`.**
+  `(not s0) == (not s1)`, `(not s1) != (s0 or s1)` and `flag == (not s1)`
+  failed to trace with "a measurement result is known only when the program
+  runs", though the same test written with `^`, or with its operands swapped,
+  compiled. They now compile to the condition Python gives.
 - **A classical function declared again reads the alias its string type hint
   names as it is bound then.** Under `from __future__ import annotations`, a
   hint's value was cached per module and annotation text for the life of the

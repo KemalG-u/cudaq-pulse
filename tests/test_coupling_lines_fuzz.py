@@ -130,27 +130,18 @@ def _schedule(kernel, policy: str, threshold: int):
 
 @pytest.mark.parametrize("policy", POLICIES)
 def test_rolled_and_unrolled_kernels_schedule_alike(policy):
-    rolled_loops = coupling_in_loops = 0
+    # That the loops stayed rolled, coupling lines among what they carry,
+    # and none is left written out: test/Python/coupling_lines_fuzz_loops.py.
     for seed in range(SEEDS):
         program = _program(seed)
         kernel = _kernel(program)
-        rolled, rolled_duration, text = _schedule(kernel, policy, 0)
-        unrolled, unrolled_duration, flat = _schedule(kernel, policy, 10**6)
+        rolled, rolled_duration, _ = _schedule(kernel, policy, 0)
+        unrolled, unrolled_duration, _ = _schedule(kernel, policy, 10**6)
         assert rolled == unrolled, (seed, program)
         assert rolled_duration == unrolled_duration, (seed, program)
-        assert "scf.for" not in flat
-        if "scf.for" in text:
-            rolled_loops += 1
-            coupling_in_loops += "-> (!pulse.coupling_line" in text or (
-                ", !pulse.coupling_line" in text.split("scf.for", 1)[1].split("\n", 1)[0]
-            )
         # Every event is scheduled, and each line's events follow one another.
         ends: dict[int, int] = {}
         for _kind, line, _qudit, start, duration in rolled:
             assert start is not None and duration is not None
             assert start >= ends.get(line, 0), (seed, line)
             ends[line] = start + duration
-    # The comparison is of loops that stayed rolled, coupling lines among
-    # what they carry.
-    assert rolled_loops >= SEEDS // 2, rolled_loops
-    assert coupling_in_loops >= SEEDS // 4, coupling_in_loops

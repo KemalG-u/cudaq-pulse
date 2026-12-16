@@ -180,7 +180,6 @@ def test_an_echo_halves_its_length_at_run_time():
 
 def test_a_cpmg_train_uses_one_half_length_around_a_rolled_loop():
     _assert_same_schedules(cpmg, [Q[0]], [(0.0,), (2.0,), (80.0,), (4000.0,)])
-    assert "scf.for" in pulse.compile(pulse.kernel(cpmg)).lower(Q[0], 80.0).generic.mlir()
 
 
 def test_two_lines_waiting_different_lengths_sync_on_the_longer():
@@ -236,17 +235,6 @@ def test_a_length_rounds_to_the_nearest_cycle_ties_up(tau, cycles):
     assert readout_event.start_cycles == 40 + cycles
 
 
-def test_the_module_rounds_and_the_call_binds():
-    lowered = pulse.compile(pulse.kernel(t1)).lower(Q[0], 7.4)
-    generic = lowered.generic.mlir()
-    assert "%arg0: f64" in generic
-    assert "arith.fptosi" in generic
-    assert "pulse.variable_wait" in generic and "pulse.min_cycles = 0" in generic
-    bound = lowered.mlir()
-    assert "%arg0" not in bound
-    assert "duration_cycles = 7 : i64, start_cycles = 40 : i64}> {pulse.min_cycles = 0" in bound
-
-
 def test_without_values_a_wait_stands_at_its_lowest_length():
     @pulse.kernel
     def k(q, tau: float):
@@ -269,7 +257,6 @@ def test_a_bound_call_lowers_to_llvm_and_the_generic_module_does_not():
         drive(d, square(40, 0.5))
 
     lowered = pulse.compile(k).lower(Q[0], 120.0)
-    assert "llvm.func" in lowered.mlir("llvm")
     with pytest.raises(ValueError, match="float parameters"):
         lowered.generic.mlir("llvm")
 

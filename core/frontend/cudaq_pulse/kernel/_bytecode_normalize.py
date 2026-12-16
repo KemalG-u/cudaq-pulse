@@ -42,7 +42,10 @@ from itertools import islice
 from types import CodeType
 from typing import TYPE_CHECKING, Any
 
-from .._errors import UnsupportedError
+from .._errors import UnsupportedError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # The module's variables' types, for type checkers: annotations at module
 # level would cost each process's import.

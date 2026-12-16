@@ -21,9 +21,13 @@ from collections.abc import Sequence
 from operator import itemgetter
 from typing import Any
 
+from ._errors import _hide
 from ._named_values import _COPIED, _copied, copy_programs
 from ._programs import _CheckedPerCall, _schedule_args
 from .compiler import _LISTED_EVENTS, ScheduledEvent, ScheduledKernel, _View
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # For a _KeptValuesChecked module (on a control system with a limit that
 # reads the values): how many checked calls with some lengths come before

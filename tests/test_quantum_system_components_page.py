@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """docs/api/quantum_system_components.rst runs and prints what it shows.
 
-Its code blocks, and the parts of ``examples/33_driven_oscillator_with_loss.py``
+Its code blocks, and the parts of ``examples/34_driven_oscillator_with_loss.py``
 it includes, run in order in one namespace, as a reader who pastes them would
 run them, and each output block is what the block before it prints, line for
 line, as on a tutorial page.

@@ -23,7 +23,7 @@ import struct
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from .._errors import ExecutionError, InvalidTypeError, InvalidValueError
+from .._errors import ExecutionError, InvalidTypeError, InvalidValueError, _hide
 from ..compiler import _dispatch_keys, _MachineModel
 from . import (
     ClassicalFunction,
@@ -33,6 +33,9 @@ from . import (
     _unsized_names,
     _wrong_length,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .. import _clocks

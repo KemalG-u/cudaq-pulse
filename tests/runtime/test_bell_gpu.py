@@ -10,37 +10,9 @@ import pytest
 from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
 
 from tests._handles import Q
-from tests.runtime._lowering import evolve, on, pulse_mlir
+from tests.runtime._lowering import evolve, on
 
 gpu = pytest.mark.gpu
-
-
-def test_bell_mlir_structure():
-    """Verify 2-qubit CR Bell MLIR has correct structure."""
-
-    @pulse.kernel
-    def bell_cr(q0, q1):
-        d0 = get_drive_line(q0)
-        d1 = get_drive_line(q1)
-        # pi/2 X on q0
-        x90 = gaussian(40, 0.25, 10.0)
-        drive(d0, x90)
-        sync(d0, d1)
-        # CR drive on q0 at q1's frequency (simplified)
-        cr = square(160, 0.05)
-        drive(d0, cr)
-        sync(d0, d1)
-        # pi/2 X on q1
-        drive(d1, x90)
-
-    ir = (bell_cr, Q[0], Q[1])
-    mlir = pulse_mlir(ir, clock_ghz=2.0, qudit_freq_hz={0: 5.0e9, 1: 5.1e9})
-
-    assert mlir.count("pulse.qudit_alloc") == 2
-    assert mlir.count("pulse.get_drive_line") == 2
-    assert "pulse.sync" in mlir
-    assert "pulse.square" in mlir
-    assert "pulse.gaussian" in mlir
 
 
 @gpu

@@ -331,7 +331,6 @@ def test_a_window_in_a_kept_loop_is_filled_in_every_round_and_the_loop_stays_kep
     assert [(w.start, w.end, w.rounds, w.filled) for w in program.idle_windows] == [
         (40, 400, 1000, True)
     ]
-    assert re.search(r"scf\.for", program.mlir())
     starts = [e.start for e in program.schedule if e.kind == "drive" and e.line == 1]
     assert starts[:4] == [0, 120, 400, 520]
 

@@ -6,6 +6,11 @@ used: by ``cudaq_pulse.ErrorCode``, or by reading an error's ``code``.
 
 from enum import StrEnum
 
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 __all__ = ["ErrorCode"]
 
 

@@ -260,7 +260,6 @@ def test_a_rolled_loop_is_scheduled_as_the_loop_unrolled(shape, schedule):
     unrolled = pulse.compile(kernels[shape], schedule=schedule, unroll_threshold=10**6).lower(
         *handles
     )
-    assert "scf.for" in rolled.mlir() and "scf.for" not in unrolled.mlir()
     assert sorted(map(repr, rolled.schedule)) == sorted(map(repr, unrolled.schedule))
 
 

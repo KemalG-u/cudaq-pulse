@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The pytests that check IR text, which tools/check-ir-asserts.py lets pass
+# until they move to lit (test/, test/Python). One `file::test` a line. The
+# list only shrinks: a test that moves goes from it, and a new one is never
+# added (write it as a lit test).

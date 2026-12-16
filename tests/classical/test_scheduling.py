@@ -334,7 +334,6 @@ def test_requests_of_lines_that_wait_on_their_own_keep_an_order_of_their_own():
     low = pulse.compile(requests_of_two_timelines, schedule="alap", passes=()).lower(
         Q[0], Q[1], Q[2]
     )
-    assert "classical.timeline" in low.mlir()
     eager, lazy = low.classical_report()
     assert (eager.function, lazy.function) == ("wait_length", "amplitude")
     assert lazy.submit_cycles < eager.submit_cycles
@@ -494,11 +493,7 @@ def test_a_loop_kept_as_a_loop_has_the_segments_of_its_iterations_written_out(
         )
         for threshold in (0, 10**6)
     )
-    # Under asap the loops stay as written (one may be peeled), a loop
-    # inside a loop included; alap may write an inner one out.
-    kept = rolled.mlir().count("scf.for")
-    assert kept >= (loops if schedule == "asap" else 1)
-    assert "scf.for" not in unrolled.mlir()
+    # The loops kept and written out are checked in test/Python.
     segments, after = rolled._segments()
     assert len(segments) == 1 + boundaries
     assert (segments, after) == unrolled._segments()

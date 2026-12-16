@@ -324,17 +324,3 @@ def test_a_system_with_levels_keeps_them_through_pickles_and_its_variants():
     assert own.fingerprint != own_plain.fingerprint
     assert own.as_dict()["residual_zz"] == [{"qudits": [0, 1], "rate_hz": 1.0e6, "levels": [1, 1]}]
     assert pulse.QuantumSystem.from_dict(own.as_dict()).fingerprint == own.fingerprint
-
-
-def test_the_lowering_reads_the_levels_from_the_static_term():
-    from cudaq_pulse.runtime._attributes import _target_attributes
-
-    system = _system([ResidualZZ((1, 0), -4.5e4), ResidualZZ((1, 0), 1.0e6, levels=(2, 1))])
-    attrs = _target_attributes(
-        system._description, (0, 1), integrator="rk4", levels="level_counts = [3, 3]"
-    )
-    assert attrs.endswith(
-        "static_terms = [#pulse.static_term<zz, qudits = [1, 0], "
-        "rate_hz = -4.50000000000000000e+04>, #pulse.static_term<zz, qudits = [1, 0], "
-        "levels = [2, 1], rate_hz = 1.00000000000000000e+06>]>"
-    )

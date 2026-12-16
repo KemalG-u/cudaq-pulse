@@ -20,10 +20,10 @@ from cudaq_pulse.quantum_systems import (
     Readout,
     SimulationModel,
     TransmonModel,
-    transmon_surface17,
 )
 from cudaq_pulse.runtime._call_tree import ReadoutModel
 from cudaq_pulse.runtime._calls import IQModel
+from cudaq_pulse.systems import transmon_surface17
 
 
 class _Unmodelled(Readout):

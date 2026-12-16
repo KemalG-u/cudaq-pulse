@@ -13,10 +13,13 @@ import numbers
 import warnings
 from typing import TYPE_CHECKING, Any
 
-from .._errors import PulseWarning
+from .._errors import PulseWarning, _hide
 from .._units import Time
 from ..compiler import CompileOptions
 from ._emitter import PulseIREmitter, tracing_frames
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .._device import QuantumSystem

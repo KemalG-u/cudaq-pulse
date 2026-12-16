@@ -42,7 +42,7 @@ import time
 
 import cudaq_pulse as pulse
 import numpy as np
-from cudaq_pulse.quantum_systems import transmon_surface17
+from cudaq_pulse.systems import transmon_surface17
 
 quantum_system = transmon_surface17()
 pulse_duration = 40 * pulse.ns

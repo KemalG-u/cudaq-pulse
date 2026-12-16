@@ -18,7 +18,11 @@ import math
 import numbers
 from typing import Any
 
+from .._errors import _hide
 from .ir_builder import CompilationError, IRValue, Parameter, is_symbolic
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # The records this module writes, as bindings.cpp numbers them: [move line
 # index, result] and [line, result line, cycles, n, n qudits, n from-sites,

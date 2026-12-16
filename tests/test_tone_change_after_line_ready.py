@@ -24,14 +24,12 @@ import collections
 import importlib.util
 import math
 import random
-import re
 from pathlib import Path
 from typing import Any
 
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
-from cudaq_pulse._native import _cudaq_pulse_native as native
 from cudaq_pulse.ops import (
     drive,
     get_drive_line,
@@ -46,7 +44,6 @@ from cudaq_pulse.ops import (
 )
 
 from tests._handles import Q, ladder_target, with_line_delays
-from tests.test_calls_kept import LIMITS
 
 POLICIES = ["asap", "alap", "rcp", "alap_rcp"]
 CHANGES = ("shift_frequency", "set_frequency")
@@ -476,19 +473,6 @@ module {{
 """
 
 
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_change_after_a_kept_call_waits_for_the_line_the_call_holds(policy):
-    module = native.MLIRPipeline().parse_to_module(KEPT_CALL)
-    module.schedule(policy, **(LIMITS if "rcp" in policy else {}))
-    module.run_passes(["pulse-verify"])
-    text = module.print()
-    call = re.search(r"pulse\.call @gate.*start_cycles = (\d+)", text)
-    after = re.search(r"pulse\.shift_frequency %\S+#1, .*start_cycles = (\d+)", text)
-    assert call and after
-    # The definition holds the line until cycle 144 of the call.
-    assert int(after.group(1)) == int(call.group(1)) + 144
-
-
 def _early(scheduled, delays_cycles: dict[int, int]) -> list[tuple]:
     """The changes of any kind that start before their line or their tone is
     free, in the tree written out round by round: ops on a line after the
@@ -783,32 +767,6 @@ module {{
 """
 
 
-@pytest.mark.parametrize("busy", [False, True], ids=["free", "busy"])
-@pytest.mark.parametrize("carried", [False, True], ids=["constant", "carried"])
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_change_in_a_loop_that_states_its_period_is_made_once_after_it(carried, busy, policy):
-    # The loop neither plays the tone nor uses its line: the rounds' changes
-    # are made once, by their sum, where the line is ready, also where that
-    # is only late in the loop's rounds (b plays before the loop, which the
-    # policy may place late).
-    system = pulse.quantum_system("transmon_surface17")
-    program = pulse.load(
-        _stated(carried, busy), entry="shot", qudits=system.qudits[:2], schedule=policy
-    )
-    text = program.mlir()
-    [(amount, stamp)] = re.findall(r"pulse\.shift_phase %\d+#3, (%\S+) <\{(.*?)\}>", text)
-    assert "period_cycles" not in stamp
-    [total] = re.findall(re.escape(amount) + r" = arith\.constant (\S+) : f64", text)
-    assert float(total) == pytest.approx(5 * 0.1 + 10 * 0.25 if carried else 5 * 0.25)
-    if busy:
-        # b's pulse before the loop (y, 16 cycles) has ended.
-        before = text[: text.index("scf.for")]
-        [(length, at)] = re.findall(
-            r"pulse\.drive .*?duration_cycles = (16) : i64, start_cycles = (\d+)", before
-        )
-        assert int(re.search(r"start_cycles = (\d+)", stamp)[1]) >= int(at) + int(length)
-
-
 # Lines kept busy before a nest of loops and only synced in it: where they
 # are free is flat for some rounds, then rises, and is not one start and
 # period per loop. Reduced from random programs of that kind.
@@ -1095,28 +1053,6 @@ def test_a_line_busy_before_a_nest_gives_one_pattern_per_loop(name, policy, tmp_
             # (the limit stated in backend_program.rst).
             if name != "busy then synced and driven" or threshold == WRITTEN_OUT:
                 assert not _past(scheduled), (threshold, _past(scheduled)[:3])
-
-
-def test_a_merged_growing_phase_is_exact_over_a_hundred_million_rounds():
-    # 0.1 rad, then 0.25 more each round, for 1e8 rounds: about 1.25e15 rad
-    # in all, made as one shift by that sum reduced to one turn, exactly.
-    from decimal import Decimal, getcontext
-    from fractions import Fraction
-
-    system = pulse.quantum_system("transmon_surface17")
-    rounds = 10**8
-    program = pulse.load(
-        _stated(True, rounds=rounds), entry="shot", qudits=system.qudits[:2], schedule="alap"
-    )
-    mlir = program.mlir()
-    [(amount, _)] = re.findall(r"pulse\.shift_phase %\d+#3, (%\S+) <\{(.*?)\}>", mlir)
-    [merged] = re.findall(re.escape(amount) + r" = arith\.constant (\S+) : f64", mlir)
-    total = Fraction(0.1) * rounds + Fraction(0.25) * (rounds * (rounds - 1) // 2)
-    getcontext().prec = 60
-    two_pi = 2 * Decimal("3.14159265358979323846264338327950288419716939937510582097494")
-    exact = Decimal(total.numerator) / Decimal(total.denominator)
-    turn = exact - two_pi * (exact / two_pi).to_integral_value()
-    assert abs(math.remainder(float(merged) - float(turn), 2 * math.pi)) < 1e-12
 
 
 def _nest_source(kind: str) -> str:

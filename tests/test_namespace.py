@@ -23,6 +23,7 @@ TOP_LEVEL = {
     "BranchCoverage",
     "quantum_system",
     "QuantumSystem",
+    "systems",
     "Qudit",
     "Register",
     "Controller",
@@ -226,6 +227,7 @@ def test_every_public_error_is_a_pulse_error_and_keeps_its_builtin_base():
     import cudaq_pulse.controller
     import cudaq_pulse.quantum_systems
     import cudaq_pulse.runtime
+    import cudaq_pulse.systems
 
     builtin = {
         "InvalidValueError": ValueError,
@@ -261,6 +263,7 @@ def test_every_public_error_is_a_pulse_error_and_keeps_its_builtin_base():
             cudaq_pulse.controller,
             cudaq_pulse.runtime,
             cudaq_pulse.quantum_systems,
+            cudaq_pulse.systems,
         )
         for name in module.__all__
         if isinstance(getattr(module, name), type)

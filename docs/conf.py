@@ -98,6 +98,18 @@ def _landing(app, pagename, templatename, context, doctree):
         app.add_css_file("landing.css")
 
 
+def _defined_in(app, modname, attribute):
+    """The module an error class is written in: the classes that show by
+    their public name, ``cudaq_pulse.CompilationError``, have ``cudaq_pulse``
+    as their ``__module__``, which holds no source for the [source] link."""
+    if modname != "cudaq_pulse":
+        return None
+    from cudaq_pulse._errors import _DEFINED_IN
+
+    return _DEFINED_IN.get(attribute.split(".")[0])
+
+
 def setup(app):
+    app.connect("viewcode-follow-imported", _defined_in)
     app.connect("html-page-context", _waveform_explorer)
     app.connect("html-page-context", _landing)

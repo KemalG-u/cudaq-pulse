@@ -210,6 +210,7 @@
 "tests/classical/test_adaptive_t1_estimates.py" = "a committed benchmark report is reproduced: a numeric regression check"
 
 [level2.tests]
+"tests/test_rebind_definitions.py::test_the_swaps_hold_where_a_context_keeps_few_modules" = "the swap tests again in a subprocess, at a context of 3 modules"
 "tests/test_kernel_map.py::test_a_measured_reset_in_every_round_keeps_one_tone" = "eleven measured rounds: every branch simulated for the map and the probe"
 "tests/test_controller_detector_paths.py::test_generated_programs_are_checked_alike_by_every_form_of_the_check" = "generated programs: the three forms of the detector check against a search of every pair"
 "tests/test_controller_detector_paths.py::test_generated_loops_in_step_are_checked_alike_by_every_form_of_the_check" = "generated loops beside each other: the three forms of the detector check against a search of every pair"

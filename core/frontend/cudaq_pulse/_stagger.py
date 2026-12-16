@@ -16,6 +16,11 @@ from __future__ import annotations
 import heapq
 from typing import TYPE_CHECKING, Any
 
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
 

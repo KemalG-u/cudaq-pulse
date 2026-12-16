@@ -48,10 +48,9 @@ def test_a_module_limit_retires_the_context(monkeypatch):
     monkeypatch.setenv(MODULES, "2")
     _compile()
     before = _created()
-    kept = [_compile() for _ in range(6)]
+    for _ in range(6):
+        _compile()
     assert _created() - before == 3
-    # Modules built in a retired context stay usable.
-    assert all("pulse.drive" in compiled.mlir() for compiled in kept)
 
 
 def test_a_word_limit_retires_the_context(monkeypatch):

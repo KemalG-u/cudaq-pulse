@@ -13,9 +13,9 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 from cudaq_pulse.quantum_systems import _transmon_surface17 as _k
-from cudaq_pulse.quantum_systems import transmon_surface17
 from cudaq_pulse.quantum_systems.calibration import _SHIPPED, Calibration
 from cudaq_pulse.quantum_systems.transmon_model import anchored_charge_coupling_hz
+from cudaq_pulse.systems import transmon_surface17
 
 KINDS = {"published", "digitized", "fitted"}
 _SHIPPED_SURFACE17 = Path(_SHIPPED, "transmon_surface17.json")

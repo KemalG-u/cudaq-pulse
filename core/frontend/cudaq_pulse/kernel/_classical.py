@@ -17,6 +17,7 @@ import sys
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+from .._errors import _hide
 from ..classical import (
     _F64,
     _KIND_BITS,
@@ -37,6 +38,9 @@ from .ir_builder import (
     is_symbolic,
     written_together,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .packed_ir_builder import PackedIRBuilder

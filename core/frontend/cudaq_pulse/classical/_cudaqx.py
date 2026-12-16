@@ -48,7 +48,7 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
-from .._errors import ExecutionError, InvalidTypeError
+from .._errors import ExecutionError, InvalidTypeError, _hide
 from . import (
     ClassicalFunction,
     _Bits,
@@ -57,6 +57,9 @@ from . import (
     _NotReadyError,
     dispatch_key,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # The module CUDA-Q QEC's realtime functions live in (cudaq_qec.qec), from
 # cudaq-qec 0.6.0 (pybind11) to 0.9.1 (nanobind).

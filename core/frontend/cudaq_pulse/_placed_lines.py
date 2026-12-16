@@ -38,11 +38,14 @@ from typing import TYPE_CHECKING, Any
 from . import _clocks
 from ._clocks import ClockPlan
 from ._device import Qudit
-from ._errors import CompilationError, InvalidTypeError
+from ._errors import CompilationError, InvalidTypeError, _hide
 from ._programs import _structure
 from .compiler import _DEFAULT_MACHINE
 from .kernel._kernel import Kernel, _dispatchers, _static_key
 from .kernel._placing import _Placing, _tracing
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._device import QuantumSystem

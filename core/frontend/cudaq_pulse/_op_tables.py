@@ -9,7 +9,10 @@ from __future__ import annotations
 from dataclasses import FrozenInstanceError
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from ._errors import InvalidValueError, NotFoundError
+from ._errors import InvalidValueError, NotFoundError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from typing import Self

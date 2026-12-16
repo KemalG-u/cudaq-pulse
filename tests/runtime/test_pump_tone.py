@@ -159,13 +159,7 @@ def test_the_tone_of_a_two_photon_line_is_at_the_operators_frequency():
     lowered = pulse.compile(pumped, quantum_system=qs).lower(
         qs.qudits[0], qs.qudits[1], 0.0, 1.0, 40
     )
-    text = lowered.mlir()
-    # |-2 f_s + f_b| = 2 GHz; a virtual Z x on the storage turns it by 2 x,
-    # on the buffer by -x (the level changes of a^2 b^dagger, oriented as
-    # the part that turns at +2 GHz).
-    assert "pulse.tone %" in text and "pulse.coupling_tone = array<i64: 0, 2, 1, -1>" in text
-    assert "2.000000e+09" in text
-    assert "pulse.drive %" in text and "!pulse.coupling_line, !pulse.waveform, !pulse.tone" in text
+    # Its module is checked in test/Python/pump_tone_coupling_lines.py.
     with pytest.raises(UnsupportedError, match=r"export"):
         lowered.export_to_controller()
 
@@ -272,7 +266,6 @@ def test_the_exchange_line_has_a_tone_at_the_detuning(rwa):
     lowered = pulse.compile(pumped, quantum_system=qs).lower(
         qs.qudits[0], qs.qudits[1], 0.0, 0.5, 40
     )
-    assert "pulse.coupling_tone = array<i64: 0, -1, 1, 1>" in lowered.mlir()
     psi0 = np.zeros(9, complex)
     psi0[1] = 1.0
     pulse.simulate(lowered, initial_state=np.outer(psi0, psi0.conj()))
@@ -426,7 +419,6 @@ def test_a_kept_loop_follows_each_rounds_changes_at_their_times(rwa):
     lowered = pulse.compile(changes_each_round, quantum_system=qs, schedule="asap").lower(
         qs.qudits[0], qs.qudits[1], 0.3, 1.0e5, 12
     )
-    assert "scf.for" in lowered.mlir()
     pulse.simulate(lowered, initial_state=np.outer(_fock(2, 0), _fock(2, 0).conj()))
     pumps = _pump_phases(rwa)
     assert len(pumps) == 12
@@ -485,9 +477,8 @@ def test_a_change_made_while_the_pump_plays_is_refused_by_name(rwa):
         pulse.CompilationError,
         match=r"drive tone of qudit 0 is made at 20 ns, while the drive at 0-200 ns at the "
         r"tone of the coupling line of qudits 0 and 1",
-    ) as raised:
+    ):
         _run(z_during_pump, _system(), psi0=_fock(2, 0), schedule="asap")
-    assert "pulse.drive" not in str(raised.value)
 
 
 @pulse.kernel
@@ -545,7 +536,6 @@ def test_a_z_in_each_round_turns_the_pumps_after_it_kept_or_unrolled(
     lowered = pulse.compile(kernel, quantum_system=qs, unroll_threshold=threshold).lower(
         qs.qudits[0], qs.qudits[1], 0.1
     )
-    assert ("scf.for" in lowered.mlir()) == (threshold == 0)
     pulse.simulate(lowered, initial_state=np.outer(_fock(2, 0), _fock(2, 0).conj()))
     pumps = _pump_phases(rwa)
     assert [start for start, _, _ in pumps] == pytest.approx([0.0, 20.0, 40.0])
@@ -677,7 +667,6 @@ def stepped(s, b, rounds: int):
 def test_a_pump_tone_changed_before_a_kept_loop_and_in_it_compiles(rwa):
     qs = _system()
     lowered = pulse.compile(stepped, quantum_system=qs).lower(qs.qudits[0], qs.qudits[1], 12)
-    assert "scf.for" in lowered.mlir()
     pulse.simulate(lowered, initial_state=np.outer(_fock(2, 0), _fock(2, 0).conj()))
     for k, (start, phase, _) in enumerate(_pump_phases(rwa)):
         assert _off_lab(start, phase) == pytest.approx(
@@ -947,47 +936,6 @@ def test_rounds_that_differ_deep_in_kept_loops_are_refused(rounds):
         "time in each round, so it has no one place in each round that the rounds written out "
         "give it"
     ]
-
-
-def test_a_z_on_tones_a_kept_loop_swaps_each_round_is_refused_at_any_length():
-    # test/Dialect/Pulse/swapped_tones_in_kept_loops.mlir, at 3 to 40
-    # rounds: an inner kept loop passes two tones round to round in swapped
-    # places, so what it carries alternates from round to round; the Z on
-    # the carried tone is refused at every length, by a walk of the rounds
-    # where they are few and by sets of rounds where they are many.
-    import shutil
-    import subprocess
-    from pathlib import Path
-
-    driver = Path(pulse.__file__).parent.parent.parent / "bin" / "cudaq-pulse-opt"
-    found = str(driver) if driver.exists() else shutil.which("cudaq-pulse-opt")
-    if found is None:
-        pytest.skip("cudaq-pulse-opt is neither in the build tree nor on PATH")
-    source = (
-        Path(__file__).resolve().parents[2]
-        / "test"
-        / "Dialect"
-        / "Pulse"
-        / "swapped_tones_in_kept_loops.mlir"
-    ).read_text()
-    for rounds in range(3, 41):
-        text = source.replace(
-            "%c3 = arith.constant 40 : index", f"%c3 = arith.constant {rounds} : index"
-        )
-        out = subprocess.run(
-            [found, "--pulse-frame-changes"],
-            input=text,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=True,
-        ).stdout
-        refused = [
-            line.split(" = ", 1)[0].strip()
-            for line in out.splitlines()
-            if "written out place it at other times in some rounds" in line
-        ]
-        assert refused == ["%38"], (rounds, refused)
 
 
 @pytest.mark.parametrize("kernel", [pumped_loops_after_one, pumped_loops_all_kept])

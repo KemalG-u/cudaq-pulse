@@ -23,7 +23,7 @@ from typing import Any
 
 from . import ops as _operations
 from ._device import Qudit, Register
-from ._errors import CompilationError, Problem
+from ._errors import CompilationError, Problem, _hide
 from ._units import Time
 from .classical import ClassicalFunction
 from .kernel import _bytecode_normalize as bc
@@ -39,6 +39,9 @@ from .kernel.packed_ir_builder import (
     _RecordFinder,
     _Stop,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # What a failure starts with: of the passes, which check such a point before
 # the schedule, and of the schedule itself, which refuses it when no pass

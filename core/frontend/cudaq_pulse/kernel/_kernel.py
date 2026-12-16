@@ -45,7 +45,7 @@ from .._device import (
     Qudit,
     Register,
 )
-from .._errors import InvalidTypeError
+from .._errors import InvalidTypeError, PulseError, _short_traceback
 from ..compiler import (
     _DEFAULT_MACHINE,
     CompileOptions,
@@ -57,9 +57,13 @@ from ._guard import Guard, build_guard, pin_arguments
 
 if typing.TYPE_CHECKING:
     from .._idle import IdleReplacement
+from .._errors import _hide
 from ._schedule_blocks import root_schedule, validate_kernel_schedule, validate_max_duration
 from ._unroll import resolve_unroll_threshold
 from .ir_builder import CompilationError, Parameter, SymbolicValueError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 CACHE_SIZE_ENV = "CUDAQ_PULSE_CACHE_SIZE"
 DEFAULT_CACHE_SIZE = 32
@@ -776,11 +780,25 @@ class Kernel[**P]:
         returns ``None``. One call is one shot: for many, pass
         ``k.lower(*args)`` to ``cudaq_pulse.simulate`` with ``shots_count``.
         """
-        return self._dispatch.call(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.call(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def lower(self, *args: P.args, **kwargs: P.kwargs) -> ScheduledKernel:
         """Compile for these arguments without running; see ``ScheduledKernel``."""
-        return self._dispatch.lower(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.lower(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def cache_info(self) -> CacheInfo:
         """Specializations held, compiled and evicted by ``k(...)`` calls."""
@@ -1091,11 +1109,25 @@ class CompiledKernel[**P]:
         returns ``None``. One call is one shot: for many, pass what
         ``.lower(*args)`` returns to ``cudaq_pulse.simulate`` with ``shots_count``.
         """
-        return self._dispatch.call(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.call(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def lower(self, *args: P.args, **kwargs: P.kwargs) -> ScheduledKernel:
         """The module for these arguments, specialized and scheduled."""
-        return self._dispatch.lower(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.lower(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def _view(self) -> ScheduledKernel:
         general = self._dispatch.general

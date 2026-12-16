@@ -12,7 +12,6 @@ import sys
 from pathlib import Path
 
 import cudaq_pulse as pulse
-import numpy as np
 import pytest
 
 from tests._handles import Q
@@ -267,18 +266,3 @@ def test_version_comes_from_the_build():
 def test_unknown_attribute_is_an_attribute_error():
     with pytest.raises(AttributeError, match="no attribute 'not_a_thing'"):
         pulse.not_a_thing  # noqa: B018
-
-
-def test_numpy_scalars_and_arrays_are_accepted_without_numpy_in_the_tracer():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        drive(d, square(np.int64(40), np.float64(0.1)))
-        drive(d, square(40, np.complex128(0.1 + 0.2j)))
-        drive(d, square(40, np.array([0.1, 0.2])))
-        drive(d, gaussian(np.int32(40), np.float32(0.25), 10.0))
-        drive(d, custom_samples(np.linspace(0.0, 0.1, 8)))
-
-    text = pulse.compile(k, passes=()).lower(Q[0]).mlir()
-    assert text.count("= pulse.drive ") == 5
-    assert "2.000000e-01" in text

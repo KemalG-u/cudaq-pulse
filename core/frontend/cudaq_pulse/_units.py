@@ -25,7 +25,10 @@ import sys
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, NoReturn, SupportsIndex
 
-from ._errors import InvalidTypeError, InvalidValueError
+from ._errors import InvalidTypeError, InvalidValueError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from fractions import Fraction

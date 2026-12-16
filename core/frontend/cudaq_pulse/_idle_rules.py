@@ -9,8 +9,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ._errors import InvalidTypeError, InvalidValueError, UnsupportedError
+from ._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _hide
 from ._idle import IdleReplacement, _cycles
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._device import Qudit

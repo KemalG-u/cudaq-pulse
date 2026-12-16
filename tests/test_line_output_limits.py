@@ -40,6 +40,7 @@ from cudaq_pulse.ops import (
     wf_scale,
 )
 
+from tests import _seeds
 from tests._handles import ladder_target
 
 # Qudit i at 5 GHz + i * 100 MHz, on a 1 GHz clock: a line that plays one
@@ -1088,9 +1089,10 @@ _LIMITED_BOXES = [
 ]
 
 
-@pytest.mark.parametrize(
-    "seed", [s if s < 4 else pytest.param(s, marks=pytest.mark.level2) for s in range(150)]
-)
+_FIVE_ROUNDS_SEEDS = [s if s < 4 else pytest.param(s, marks=pytest.mark.level2) for s in range(20)]
+
+
+@pytest.mark.parametrize("seed", _FIVE_ROUNDS_SEEDS)
 def test_kept_loops_read_from_five_rounds_give_the_violations_of_every_round(seed, monkeypatch):
     from cudaq_pulse import _line_limits
 
@@ -1107,6 +1109,16 @@ def test_kept_loops_read_from_five_rounds_give_the_violations_of_every_round(see
         monkeypatch.setattr(_line_limits, "_SUMMARIZE", True)
         assert summarized[1] == every[1]
         assert list(summarized[0]) == list(every[0])
+
+
+@pytest.mark.level3
+def test_kept_loops_read_from_five_rounds_give_the_violations_of_every_round_at_every_seed():
+    _seeds.every_seed(
+        test_kept_loops_read_from_five_rounds_give_the_violations_of_every_round,
+        range(150),
+        keep="_FIVE_ROUNDS_SEEDS",
+        monkeypatch=True,
+    )
 
 
 _ROUNDS_TURNED = 70
@@ -1536,10 +1548,10 @@ def _fuzz_reference(kernel, rate, bases, counted=None):
     return worst * rate
 
 
+# Level 1, every seed: 400 programs take 11 s, which made seed 1 the slowest
+# case of level 0; level 0 keeps the written-out cases of each rule above.
 @pytest.mark.parametrize(
-    "seed",
-    [pytest.param(1, marks=pytest.mark.level0)]
-    + [pytest.param(seed, marks=pytest.mark.level1) for seed in range(2, 6)],
+    "seed", [pytest.param(seed, marks=pytest.mark.level1) for seed in range(1, 6)]
 )
 def test_random_programs_are_checked_as_the_line_plays_them(seed, tmp_path):
     # Random programs on the 0-1, 1-2 and 0-2 tones of one line (envelopes
@@ -1547,7 +1559,7 @@ def test_random_programs_are_checked_as_the_line_plays_them(seed, tmp_path):
     # random, tones moved off their frequencies onto each other's, measured
     # branches, loops kept or written out, 1 to 3 samples per cycle) against
     # the largest step of the export's own samples, under a limit near that
-    # step: no false fit, no false refusal. 5 x 400 programs (400 at level 0),
+    # step: no false fit, no false refusal. 5 x 400 programs,
     # which catch a wrong sign of the turn and a phase counted from the wrong
     # frequency; more seeds found nothing more.
     import importlib.util
@@ -1995,9 +2007,14 @@ _TURNING_BOXES = [
 ]
 
 
-@pytest.mark.parametrize(
-    "seed", [s if s in (0, 47) else pytest.param(s, marks=pytest.mark.level2) for s in range(60)]
-)
+#: 0 and 47: the seeds at level 1 since the test came with the fix of a kept
+#: loop read with the phases of its third round.
+_FOLDED_SEEDS = [
+    s if s in (0, 47) else pytest.param(s, marks=pytest.mark.level2) for s in [*range(19), 47]
+]
+
+
+@pytest.mark.parametrize("seed", _FOLDED_SEEDS)
 def test_kept_loops_whose_turns_are_folded_give_the_violations_of_every_round(seed, monkeypatch):
     from cudaq_pulse import _line_limits
 
@@ -2017,6 +2034,16 @@ def test_kept_loops_whose_turns_are_folded_give_the_violations_of_every_round(se
         _alike_written_out(
             summarized[0], _line_limits.violations(written, limits)[0], kept, written
         )
+
+
+@pytest.mark.level3
+def test_kept_loops_whose_turns_are_folded_give_the_violations_of_every_round_at_every_seed():
+    _seeds.every_seed(
+        test_kept_loops_whose_turns_are_folded_give_the_violations_of_every_round,
+        range(60),
+        keep="_FOLDED_SEEDS",
+        monkeypatch=True,
+    )
 
 
 def _phase_turns(seed):
@@ -2097,9 +2124,10 @@ def _phase_turns_kernel(offsets, plan, outer, inner, threshold):
     return pulse.kernel(body, unroll_threshold=threshold)
 
 
-@pytest.mark.parametrize(
-    "seed", [s if s < 2 else pytest.param(s, marks=pytest.mark.level2) for s in range(80)]
-)
+_TURN_PHASES_SEEDS = [s if s < 2 else pytest.param(s, marks=pytest.mark.level2) for s in range(20)]
+
+
+@pytest.mark.parametrize("seed", _TURN_PHASES_SEEDS)
 def test_kept_loops_that_turn_phases_give_the_violations_of_the_loops_written_out(
     seed, monkeypatch
 ):
@@ -2122,3 +2150,13 @@ def test_kept_loops_that_turn_phases_give_the_violations_of_the_loops_written_ou
         assert summarized[1] == every[1] == out[1]
         assert list(summarized[0]) == list(every[0])
         _alike_written_out(summarized[0], out[0], kept, written)
+
+
+@pytest.mark.level3
+def test_kept_loops_that_turn_phases_give_the_violations_of_the_loops_written_out_at_every_seed():
+    _seeds.every_seed(
+        test_kept_loops_that_turn_phases_give_the_violations_of_the_loops_written_out,
+        range(80),
+        keep="_TURN_PHASES_SEEDS",
+        monkeypatch=True,
+    )

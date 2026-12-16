@@ -26,8 +26,12 @@ from collections.abc import Mapping
 from typing import Any
 
 from .._device import QuantumSystem
+from .._errors import _hide
 from ._file_steps import add_step
 from .base import _Calibrations
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # A circuit or a charge coupling not read from the calibration yet.
 _UNREAD: Any = object()

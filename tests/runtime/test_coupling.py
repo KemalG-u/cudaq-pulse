@@ -443,10 +443,6 @@ def test_gpu_lowering_builds_the_cpu_operator(pulses, levels, operators, monkeyp
     on_both = re.search(r"create_elementary_op .*mode_extents = array<i64: \d+, \d+>", text)
     assert bool(on_both) == (operators == "fused" and levels < 5)
     assert ("multidiagonal" in text) == (operators != "dense" and levels == 5)
-    # Fused, the two pulses are one term per quadrature, whose callback sums
-    # their envelopes.
-    summed = text.count("cudm.callback_kind = 512")
-    assert summed == (2 if operators == "fused" and pulses == 2 else 0)
     cpu = _at(cpu_terms, times)
     assert np.abs(cpu).max() > 0.04
     np.testing.assert_allclose(_at(gpu_terms, times), cpu, atol=1e-12)
@@ -473,8 +469,6 @@ def test_the_pulses_of_a_drive_share_its_callbacks_when_fused(operators, monkeyp
     module = on(_pair(3.9e9, 5.9e9), train, Q[0])._concrete()
     pipeline = MLIRPipeline()
     text = pipeline.run_qop_to_cudm(pipeline.run_pulse_to_qop(module.print()))
-    kinds = re.findall(r"cudm\.append_elementary_product .*cudm\.callback_kind = (\d+)", text)
-    assert kinds == (["512"] * 2 if operators == "fused" else ["1"] * (2 * pulses))
     dims, times = (2,), [0.5, 333.3, 777.7, 1039.5]
     cpu = _at(list(_cpu_hamiltonian(module.operator_program([]), dims)), times)
     assert np.abs(cpu).max() > 4.0e-4
@@ -600,12 +594,12 @@ def test_upstream_passes_keep_the_operator(passes):
     source = lowered._concrete().print()
     pipeline = MLIRPipeline()
     reference = pipeline.run_qop_to_cudm(pipeline.run_pulse_to_qop(source))
+    # That qop.evolve and one cudm.evolve are kept is checked in lit
+    # (test/Python/coupling_upstream_passes.py).
     qop = optimized(pipeline.run_pulse_to_qop(optimized(source)))
-    assert "qop.evolve" in qop
     text = pipeline.run_qop_to_cudm(qop)
     dims, times = (3, 3), [0.0, 3.3, 11.7, 19.9]
     expected = _at(list(_cudm_hamiltonian(reference, dims)), times)
     assert np.abs(expected).max() > 0.04
     found = _at(list(_cudm_hamiltonian(text, dims)), times)
     np.testing.assert_allclose(found, expected, atol=1e-12)
-    assert text.count("cudm.evolve") == reference.count("cudm.evolve") == 1

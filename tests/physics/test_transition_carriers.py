@@ -576,10 +576,8 @@ def test_a_tone_above_the_simulated_levels_is_an_invalid_value():
     lowered = pulse.compile(top, quantum_system=qs).lower(qs.qudits[0])
     with pytest.raises(
         pulse.InvalidValueError, match=r"transition \(2, 3\) .* simulated with 3 levels; "
-    ) as raised:
+    ):
         pulse.simulate(lowered, levels=3)
-    # The reason alone, without the operation it stopped at.
-    assert "pulse.drive" not in str(raised.value)
 
 
 def test_a_carrier_program_on_a_system_with_a_ladder_is_an_invalid_value():

@@ -12,11 +12,22 @@ import pytest
 from tests._handles import Q
 
 
+@pytest.fixture
+def limit():
+    """Python's default recursion limit, set for the test: a test earlier in
+    the process may have raised it (mypy's ``api.run`` sets 2**14), and the
+    rounds are counted from it."""
+    before = sys.getrecursionlimit()
+    sys.setrecursionlimit(1000)
+    yield 1000
+    sys.setrecursionlimit(before)
+
+
 @pytest.mark.parametrize("branches", ["all", "sampled"])
-def test_more_measured_rounds_than_the_recursion_limit_simulate(branches):
+def test_more_measured_rounds_than_the_recursion_limit_simulate(branches, limit):
     # The qudit is never driven, so every round has one outcome and the tree
     # is one path as deep as the rounds.
-    rounds = sys.getrecursionlimit() + 100
+    rounds = limit + 100
     source = "def kernel(q):\n    line = get_drive_line(q)\n    probe = get_readout_line(q)\n"
     source += "    sync(line, probe)\n    readout(probe, square(16, 0.05))\n" * rounds
     scope = dict(vars(pulse))
@@ -34,10 +45,10 @@ def _longer(bit: pulse.Bits, wait_cycles: float) -> float:
 
 
 @pytest.mark.parametrize("branches", ["all", "sampled"])
-def test_more_rounds_of_a_measure_and_call_loop_than_the_recursion_limit_simulate(branches):
+def test_more_rounds_of_a_measure_and_call_loop_than_the_recursion_limit_simulate(branches, limit):
     # Each round reads out and calls a function whose answer sets the next
     # round's wait, so the one path takes a measurement and a call per round.
-    rounds = sys.getrecursionlimit() + 100
+    rounds = limit + 100
 
     @pulse.kernel
     def kernel(q, wait_cycles: float):

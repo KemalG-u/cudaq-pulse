@@ -17,8 +17,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from .._errors import InvalidTypeError, InvalidValueError, _closest
+from .._errors import InvalidTypeError, InvalidValueError, _closest, _hide
 from .ir_builder import CompilationError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # Policies a called kernel can be scheduled with on its own.
 BLOCK_SCHEDULES = frozenset({"asap", "alap"})

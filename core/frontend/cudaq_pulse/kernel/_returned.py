@@ -26,6 +26,7 @@ from __future__ import annotations
 import pickle
 from typing import Any
 
+from .._errors import _hide
 from ._kernel import _Measured, _Sequence
 from .ir_builder import (
     AnswerValue,
@@ -35,6 +36,9 @@ from .ir_builder import (
     contains_answer,
     is_symbolic,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__: list[str] = []
 

@@ -13,8 +13,11 @@ from collections.abc import Sequence
 from types import FunctionType
 from typing import Any
 
-from ._errors import InvalidValueError
+from ._errors import InvalidValueError, _hide
 from .kernel.ir_builder import MAX_CYCLES, _SymbolicNumber
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # Longest wait a call may ask for: lengths stay exact in a float.
 _MAX_WAIT_CYCLES = MAX_CYCLES

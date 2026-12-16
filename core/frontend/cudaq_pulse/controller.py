@@ -70,8 +70,12 @@ from ._errors import (
     InvalidValueError,
     PulseError,
     UnsupportedError,
+    _hide,
 )
 from .kernel.ir_builder import CompilationError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 try:
     # hashlib's own blake2b, without hashlib's import of OpenSSL (a millisecond).

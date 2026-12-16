@@ -188,7 +188,6 @@ def test_every_operation_starts_and_ends_on_its_controllers_grid(schedule):
     )
     events = [e for e in lowered.schedule if e.kind in ("drive", "readout", "wait")]
     assert events and all(e.start % 4 == 0 and e.end % 4 == 0 for e in events)
-    assert "controllers = [#pulse.controller<grid_cycles = 4>]" in lowered.mlir()
     # The program clock runs on; only the starts moved.
     plain = pulse.compile(mixed, schedule=schedule).lower(Q[0], Q[1])
     assert len(plain.schedule) == len(lowered.schedule)

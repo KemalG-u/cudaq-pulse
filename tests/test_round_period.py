@@ -56,7 +56,6 @@ def test_a_kernel_states_the_period_of_its_loop(system, policy):
     late = policy in ("alap", "alap_rcp")
     assert starts(program, 0) == [0, 72, 144, 184]
     assert starts(program, 1) == ([48, 120, 192, 208] if late else [0, 72, 144, 160])
-    assert "} {pulse.period_cycles = 72 : i64}" in program.mlir()
 
 
 def test_the_period_is_a_number_of_cycles_or_a_time(system):
@@ -246,7 +245,6 @@ def test_in_a_kernel_with_its_own_schedule_it_leaves_the_kernels_before_it_alone
     assert starts(stated, 1) == starts(plain, 1) == [64]
     assert starts(plain, 0) == [0, 80, 120, 160]
     assert starts(stated, 0) == [0, 80, 152, 224]
-    assert "} {pulse.period_cycles = 72 : i64}" in stated.mlir()
 
 
 def test_outside_a_kernel_it_raises():
@@ -619,8 +617,6 @@ def test_a_period_longer_than_the_loop_needs_holds_in_every_round(policy, rounds
         e.start_cycles for e in program.schedule if e.kind == "drive" and e.duration_cycles == 40
     )
     assert len(a) == rounds and {y - x for x, y in zip(a, a[1:], strict=False)} == {104}, a[:4]
-    loops = [line for line in program.mlir().splitlines() if "scf.for" in line]
-    assert len(loops) == 1 and f"%c0 to %c{rounds} step %c1" in loops[0], loops
     (loop,) = program.timing.loops
     assert (loop.trips, loop.period_cycles) == (rounds, 104)
 

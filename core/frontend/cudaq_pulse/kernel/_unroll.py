@@ -12,7 +12,10 @@ the size of the module.
 
 from __future__ import annotations
 
-from .._errors import InvalidTypeError, InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 DEFAULT_UNROLL_THRESHOLD = 8
 

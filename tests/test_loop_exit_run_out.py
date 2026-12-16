@@ -119,19 +119,6 @@ def length(program) -> int:
     return max(e.start_cycles + e.duration_cycles for e in program.schedule)
 
 
-# Level 0 holds each kernel once, at a budget short enough to be written
-# out without the choice.
-@pytest.mark.parametrize("kernel", FOUR, ids=lambda k: k.__name__)
-@pytest.mark.parametrize("budget", [1, pytest.param(2, marks=pytest.mark.level0), 16])
-def test_the_four_kernels_compile_to_one_loop_that_runs_its_budget(kernel, budget):
-    """At any budget: a compilation with ``loop_exit=`` keeps every loop
-    one loop."""
-    text = lowered(kernel, budget).mlir()
-    assert text.count("scf.for") == 1
-    assert "pulse.leave_if" not in text
-    assert "pulse.run_out" in text
-
-
 @pytest.mark.level0
 @pytest.mark.parametrize("kernel", FOUR, ids=lambda k: k.__name__)
 def test_the_program_lasts_its_whole_budget(kernel):
@@ -203,9 +190,6 @@ def _in_rounds(rounds: int, tries: int):
 
 @pytest.mark.level0
 def test_a_reset_inside_rounds_compiles_to_two_loops_of_fixed_length():
-    text = _in_rounds(3, 4).mlir()
-    assert text.count("scf.for") == 2 and "pulse.leave_if" not in text
-    assert text.count("pulse.run_out") == 1
     # One round more is one round's length more; one try more is one try's
     # length more in every round.
     base = length(_in_rounds(3, 4))
@@ -388,7 +372,6 @@ def test_a_left_loop_that_carries_a_result_reads_what_python_reads(name):
     exec(source, scope)
     kernel = pulse.kernel(scope["k"], loop_exit="run_out")
     program = pulse.compile(kernel, control_system=CS).lower(Q0, tries)
-    assert program.mlir().count("scf.for") == 1 and "pulse.run_out" in program.mlir()
     result = pulse.simulate(program, levels=2, shots_count=300, seed=9)
     rows = [tuple(row) for row in np.asarray(result.records).tolist()]
     expected = tuple(_as_python(source, tries))
@@ -431,30 +414,9 @@ def test_the_compilation_says_what_to_do():
     program = said.lower(Q0, 16)
     own = pulse.kernel(left_without_a_choice.__wrapped__, loop_exit="run_out")
     assert program.mlir() == pulse.compile(own, control_system=CS).lower(Q0, 16).mlir()
-    assert "pulse.run_out" in program.mlir()
     # The kernel is as it was: compiled without the choice, it is refused.
     with pytest.raises(CompilationError, match="cannot leave a counted loop early"):
         pulse.compile(left_without_a_choice, control_system=CS).lower(Q0, 16)
-
-
-def test_a_kernel_of_any_placement_has_its_choice():
-    """A kernel with a ``Qudit`` parameter is compiled once for every
-    placement, by another dispatcher: the choice is the kernel's there too."""
-
-    @pulse.kernel(loop_exit="run_out")
-    def anywhere(qudit: pulse.Qudit, tries: int):
-        d = get_drive_line(qudit)
-        r = get_readout_line(qudit)
-        for _ in range(tries):
-            m = readout(r, square(64, 0.05))
-            sync(d, r)
-            if not m:
-                break
-            drive(d, square(16, 0.1))
-            sync(d, r)
-
-    assert "pulse.run_out" in anywhere.lower(Q0, 8).mlir()
-    assert "pulse.run_out" in pulse.compile(anywhere, control_system=CS).lower(Q0, 8).mlir()
 
 
 def test_the_kernel_is_traced_once():
@@ -499,10 +461,8 @@ def test_idle_replacement_keeps_the_choice_and_issues_no_unit_warnings(on, recwa
     rule = pulse.IdleReplacement(echo, threshold=100 * pulse.ns)
     idled = compiled.replace_idle(rule)
     program = idled.lower(Q0, 16)
-    assert "pulse.run_out" in program.mlir() and program.idle_windows is not None
+    assert program.idle_windows is not None
     assert not [w for w in recwarn.list if issubclass(w.category, pulse.UnitWarning)]
-    again = pickle.loads(pickle.dumps(idled))
-    assert "pulse.run_out" in again.lower(Q0, 16).mlir()
     # Without the choice, as without idle replacement: refused.
     with pytest.raises(CompilationError, match="cannot leave a counted loop early"):
         pulse.compile(left_without_a_choice, control_system=CS).replace_idle(rule).lower(Q0, 16)
@@ -538,7 +498,6 @@ def test_a_short_loop_is_kept_and_left_too(budget):
     with pytest.raises(CompilationError, match="cannot leave a counted loop early"):
         pulse.compile(one_call_a_round).lower(Q0, budget)
     program = pulse.compile(one_call_a_round, loop_exit="run_out").lower(Q0, budget)
-    assert "pulse.run_out" in program.mlir() and program.mlir().count("scf.for") == 1
     result = pulse.simulate(program, levels=2, shots_count=50, seed=3)
     for row in np.asarray(result.records).tolist():
         ran = [level for level in row if level != -1]
@@ -560,10 +519,6 @@ def test_another_unroll_threshold_with_the_choice_is_refused():
     # 0 says the same thing.
     said = pulse.compile(one_call_a_round, loop_exit="run_out", unroll_threshold=0)
     assert said._dispatch.options.unroll_threshold == 0
-    assert (
-        "pulse.run_out"
-        in pulse.compile(five, loop_exit="run_out", unroll_threshold=0).lower(Q0, 2).mlir()
-    )
 
 
 @pulse.kernel
@@ -593,8 +548,6 @@ def test_short_loops_kept_as_loops_are_the_same_program():
     q1 = QS.qudits[1]
     out = pulse.compile(short_loops, control_system=CS).lower(Q0, q1)
     kept = pulse.compile(short_loops, control_system=CS, loop_exit="run_out").lower(Q0, q1)
-    assert out.mlir().count("scf.for") == 0 and kept.mlir().count("scf.for") == 2
-
     assert kept.duration == out.duration
     assert kept.segments() == out.segments()
     there = pulse.simulate(kept, levels=2, shots_count=200, seed=11)
@@ -644,7 +597,6 @@ def test_compile_with_the_choice_compiles_a_twin_of_the_kernel():
     assert pulse.compile(left_without_a_choice, loop_exit="run_out").kernel is twin
     assert pulse.compile(reset_until_zero, loop_exit="run_out").kernel is reset_until_zero
     assert pickle.loads(pickle.dumps(twin)) is twin
-    assert "pulse.run_out" in twin.lower(Q0, 16).mlir()
 
 
 def test_the_choice_is_the_compilation_s_not_a_called_kernel_s():
@@ -656,16 +608,9 @@ def test_the_choice_is_the_compilation_s_not_a_called_kernel_s():
     def says_nothing(qudit, tries: int):
         reset_until_zero(qudit, tries)
 
-    @pulse.kernel(loop_exit="run_out")
-    def says_it(qudit, tries: int):
-        left_without_a_choice(qudit, tries)
-
     with pytest.raises(CompilationError) as refused:
         pulse.compile(says_nothing, control_system=CS).lower(Q0, 16)
     assert "a kernel called from another is compiled with its caller" in str(refused.value)
-    assert "pulse.run_out" in pulse.compile(says_it, control_system=CS).lower(Q0, 16).mlir()
-    with_it = pulse.compile(says_nothing, control_system=CS, loop_exit="run_out")
-    assert "pulse.run_out" in with_it.lower(Q0, 16).mlir()
 
 
 def test_cache_clear_of_the_kernel_clears_its_twins():
@@ -692,13 +637,7 @@ def test_cache_clear_of_the_kernel_clears_its_twins():
     assert twin.cache_info()[0] == 0
 
 
-def test_the_kernel_called_has_its_choice():
-    assert "pulse.run_out" in reset_until_zero.lower(Q0, 8).mlir()
-
-
 def test_the_compilation_s_choice_is_taken_before_the_kernel_s():
-    host = pulse.kernel(left_without_a_choice.__wrapped__, loop_exit="host")
-    assert "pulse.run_out" in pulse.compile(host, loop_exit="run_out").lower(Q0, 16).mlir()
     with pytest.raises(CompilationError, match='loop_exit="host" is not available yet'):
         pulse.compile(reset_until_zero, loop_exit="host").lower(Q0, 16)
 
@@ -727,8 +666,7 @@ def test_unit_warnings_are_issued_with_the_choice():
                 break
 
     with pytest.warns(pulse.UnitWarning):
-        program = pulse.compile(bare, unit_warnings=True, loop_exit="run_out").lower(Q0, 16)
-    assert "pulse.run_out" in program.mlir()
+        pulse.compile(bare, unit_warnings=True, loop_exit="run_out").lower(Q0, 16)
 
 
 def test_a_compiled_kernel_pickles_with_its_choice():

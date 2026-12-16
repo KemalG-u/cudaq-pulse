@@ -1,10 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Transmon quantum systems.
+"""Transmon quantum systems: what ``pulse.systems.transmon_surface17`` and
+``pulse.systems.transmon_lattice`` are built from, and what goes with them.
 
 ``transmon_surface17`` is the 17-qubit distance-three surface-code quantum system of
 Krinner et al., Nature 605, 669 (2022), arXiv:2112.03708, built from the
 values the paper publishes (``_transmon_surface17``, with a citation for each).
+``CZ_LAYERS`` are the time steps of its CZs, ``transmon_surface17_idle_zz_hz`` its
+idle ZZ and ``transmon_surface17_flux_cz`` its CZ as a calibration definition.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import numbers
 import threading
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidTypeError, InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError, _hide
 from . import _transmon_surface17 as _k
 from .base import (
     _DRIVE_GATES,
@@ -30,10 +33,12 @@ from .base import (
     _two_state_confusion,
 )
 
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from .._device import QuantumSystem
     from .calibration import Calibration
 
 #: The CZs of one error correction cycle of ``transmon_surface17``, layer by layer
@@ -52,63 +57,7 @@ CZ_LAYERS: tuple[tuple[tuple[int, int], ...], ...] = (
 )
 
 
-def transmon_surface17(calibration: Any = "transmon_surface17") -> QuantumSystem:
-    """17-qubit surface-code quantum system of Krinner et al., Nature 605, 669 (2022).
-
-    Qudits 0-16 are D1-D9, X1-X4, Z1-Z4, the column order of the paper's
-    Tab. I; ``PhysicalQudit.label`` carries the name. The 24 couplings are the
-    auxiliary-data pairs of the stabilizers of Tab. II::
-
-        Z1: D1 D4         X1: D2 D3
-        Z2: D4 D5 D7 D8   X2: D1 D2 D4 D5
-        Z3: D2 D3 D5 D6   X3: D5 D6 D8 D9
-        Z4: D6 D9         X4: D7 D8
-
-    Data qubits idle at 3.74-4.14 GHz (their lower sweet spot) and
-    auxiliary qubits at 5.89-6.33 GHz (their upper one), with idle
-    frequencies, anharmonicities, T1 and Ramsey T2* from Tab. I.
-
-    The paper's device-wide J / 2 pi ~ 7 MHz (Methods A) is the
-    ``|11> <-> |20>`` coupling of the CZ at each pair's interaction point (7.4
-    MHz measured on X2-D4 at 4.4 GHz, Hellings et al., arXiv:2503.04610).
-    *calibration* (a ``Calibration``, the name of a shipped one, or None)
-    supplies the system-wide charge coupling g_c (fitted to the X2-D4
-    measurement, 3.12 MHz in ``transmon_surface17``), and each coupling is the
-    exchange J_qq = g_c ``<0|n_a|1> <0|n_d|1>`` at the qubits' idle points:
-    5.67-6.08 MHz with the shipped ``transmon_surface17``. With
-    ``calibration=None`` it is the published value over sqrt(2), 4.95 MHz.
-    Each coupling's ``CZ`` calibration is a ``FluxCZ``: 98 ns on average,
-    with 15 ns buffers, at the pair's interaction frequency of Fig. 6c.
-    ``CZ_LAYERS`` gives the time steps the CZs run in.
-    Each qudit's ``X`` is the published 40 ns DRAG pulse with sigma = 10 ns;
-    its amplitude is not published, so amplitudes are angular rates in
-    rad/ns and ``get_calibration`` gives the pi pulse's. Readout physics is
-    that of Tab. I, and the ``READOUT`` pulse that of App. F1. The shipped
-    ``transmon_surface17`` calibration fits what the paper does not publish:
-    each ``X``'s DRAG coefficient (0.51-0.58 ns), an ``X`` of each qudit's
-    1-2 transition (``transition=(1, 2)``, 20 ns) and readout assignment
-    errors with which ``readout="model"`` reproduces Tab. I's two-state
-    readout errors. ``calibration=None`` leaves them out.
-
-    No residual ZZ is listed: the paper gives no per-pair values, only
-    that the calculated idle ZZ is below about 8 kHz. Simulated with three
-    or more levels, the couplings produce it; ``transmon_surface17_idle_zz_hz`` gives
-    the charge model's value, -4.5 to -7.3 kHz with ``transmon_surface17``.
-    """
-    if calibration is None:
-        from .._device import _calibrated
-
-        return _calibrated(
-            _published_surface17(), None, "transmon_surface17(calibration=None)", None, None
-        )
-    from .._device import quantum_system
-
-    if calibration == "transmon_surface17":
-        return quantum_system("transmon_surface17")
-    return quantum_system("transmon_surface17", calibration=calibration)
-
-
-# The description ``transmon_surface17(calibration)`` is built from.
+# The description ``pulse.systems.transmon_surface17(calibration)`` is built from.
 def _described_surface17(calibration: Any = "transmon_surface17") -> _Description:
     if isinstance(calibration, str):
         return _calibrated_surface17(calibration)
@@ -337,80 +286,17 @@ def transmon_surface17_flux_cz() -> str:
     return DEFINITION
 
 
-def transmon_lattice(
-    qudit_count: int,
-    *,
-    base_frequency_hz: float = 5.0e9,
-    frequency_range_hz: float = 100e6,
-    anharmonicity_hz: float = -330e6,
-    coupling_strength_hz: float = 3.0e6,
-    t1_us: float = 25.0,
-    t2_star_us: float = 15.0,
-    topology: str = "linear",
-) -> QuantumSystem:
-    """A transmon quantum system of *qudit_count* uniform qudits on a chain,
-    ring or grid, named ``"transmon_lattice:N"`` (``"transmon_lattice:N:ring"``
-    or ``":grid"`` for the other topologies), as the registry names it.
-
-    Parameters
-    ----------
-    qudit_count : int
-        Number of qudits.
-    base_frequency_hz : float
-        Frequency of qudit 0.
-    frequency_range_hz : float
-        Total frequency range, from qudit 0 to qudit N-1: qudit i is at
-        ``base_frequency_hz + i * frequency_range_hz / (N - 1)``.
-    anharmonicity_hz : float
-        Uniform anharmonicity (negative for transmon).
-    coupling_strength_hz : float
-        Uniform nearest-neighbor coupling.
-    t1_us, t2_star_us : float
-        Uniform decoherence times.
-    topology : str
-        ``"linear"`` (chain), ``"ring"``, or ``"grid"`` (square lattice
-        with side length = ceil(sqrt(qudit_count))).
-    """
-    from .._device import _calibrated
-
-    built = _described_lattice(
-        qudit_count,
-        base_frequency_hz=base_frequency_hz,
-        frequency_range_hz=frequency_range_hz,
-        anharmonicity_hz=anharmonicity_hz,
-        coupling_strength_hz=coupling_strength_hz,
-        t1_us=t1_us,
-        t2_star_us=t2_star_us,
-        topology=topology,
-    )
-    return _calibrated(built, None, f"transmon_lattice({qudit_count})", None, None)
-
-
-# The description ``transmon_lattice(...)`` is built from.
-def _described_lattice(
-    qudit_count: int,
-    *,
-    base_frequency_hz: float = 5.0e9,
-    frequency_range_hz: float = 100e6,
-    anharmonicity_hz: float = -330e6,
-    coupling_strength_hz: float = 3.0e6,
-    t1_us: float = 25.0,
-    t2_star_us: float = 15.0,
-    topology: str = "linear",
-) -> _Description:
+# The description ``pulse.systems.transmon_lattice(qudit_count, topology=...)``
+# and the name ``"transmon_lattice:N"`` are built from: qudit i at
+# 5.0 GHz + i * 100 MHz / (N - 1), anharmonicity -330 MHz, T1 25 us, T2* 15 us,
+# neighbours coupled at 3 MHz.
+def _described_lattice(qudit_count: int, *, topology: str = "linear") -> _Description:
     if isinstance(qudit_count, bool) or not isinstance(qudit_count, numbers.Integral):
         raise InvalidTypeError(f"qudit_count must be an int, got {qudit_count!r}")
     if qudit_count < 1:
         raise InvalidValueError(f"qudit_count must be >= 1, got {qudit_count}")
-    # Two floats, as the defaults are, are two frequencies; anything else is looked at.
-    if base_frequency_hz.__class__ is not float or frequency_range_hz.__class__ is not float:
-        for field, value in (
-            ("base_frequency_hz", base_frequency_hz),
-            ("frequency_range_hz", frequency_range_hz),
-        ):
-            # A bool is a numbers.Real, but not a frequency.
-            if isinstance(value, bool) or not isinstance(value, numbers.Real):
-                raise InvalidTypeError(f"{field} must be a number of Hz, got {value!r}")
+    base_frequency_hz = 5.0e9
+    frequency_range_hz = 100e6
 
     import math as _math
 
@@ -419,9 +305,9 @@ def _described_lattice(
         qudits[i] = PhysicalQudit(
             index=i,
             frequency_hz=base_frequency_hz + i * frequency_range_hz / max(qudit_count - 1, 1),
-            anharmonicity_hz=anharmonicity_hz,
-            t1_us=t1_us,
-            t2_star_us=t2_star_us,
+            anharmonicity_hz=-330e6,
+            t1_us=25.0,
+            t2_star_us=15.0,
             label=f"Q{i}",
         )
 
@@ -444,7 +330,7 @@ def _described_lattice(
     else:
         raise InvalidValueError(f"Unknown topology {topology!r}. Use 'linear', 'ring', or 'grid'.")
 
-    couplings = [Coupling((a, b), coupling_strength_hz) for a, b in edges]
+    couplings = [Coupling((a, b), 3.0e6) for a, b in edges]
 
     return _Description(
         name=name,

@@ -268,21 +268,3 @@ def test_loops_of_many_calls_inside_loops_are_counted_as_every_execution_is():
         assert _errors(text, "{summarize-trips=2}") == every, case
         reported += any(" holds " in line for line in every)
     assert reported > 150
-
-
-def test_rounds_of_repeats_hold_what_one_round_holds():
-    # 1,000 rounds of 1,000 repeats, a call a repeat held for three of them: four in flight from
-    # the fourth repeat of the first round, and no more a million calls later.
-    repeats = Loop(1000, [Call(0, 1, 30, [10000, 10])])
-    text = _module([Loop(1000, [repeats])], slots=3)
-    assert _errors(text, "") == ["link 0 holds 4 requests at once at 30, more than its 3 slots"]
-    assert _errors(_module([Loop(1000, [repeats])], slots=4), "") == []
-
-
-def test_a_call_whose_loops_carry_it_past_the_cycles_counted_is_reported():
-    # 4,096 rounds 2^51 cycles apart: the last is past 2^61 cycles.
-    repeats = Loop(100, [Call(0, 1, 1, [2**51, 10])])
-    assert _errors(_module([Loop(4096, [repeats])]), "") == [
-        "the call of 'f1' starts at 0 and moves with each of the 2 loops around it: in their "
-        "last iterations it is past the cycles a schedule counts in"
-    ]

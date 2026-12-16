@@ -128,6 +128,7 @@ def test_a_page_that_moved_whole_keeps_a_page_that_links_its_new_place():
         assert f":doc:`{target.replace(os.sep, '/')}`" in text, (source, target)
 
 
+@pytest.mark.skipif(not (_ROOT / "docs" / "_ext").is_dir(), reason="needs the source tree's docs/")
 def test_a_moved_address_may_pick_a_targets_tab():
     sys.path.insert(0, str(_ROOT / "docs" / "_ext"))
     try:

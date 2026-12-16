@@ -42,10 +42,11 @@ def test_the_page_runs_and_prints_what_it_shows(tmp_path, monkeypatch):
 @pytest.mark.level0
 @pytest.mark.parametrize(("spec", "count"), [("atom_array:4", 4), ("atom_array:5:grid", 5)])
 def test_the_name_and_the_function_build_one_system(spec, count):
-    from cudaq_pulse.quantum_systems.neutral_atom import NeutralAtomModel, atom_array
+    from cudaq_pulse.quantum_systems.neutral_atom import NeutralAtomModel
+    from cudaq_pulse.systems import atom_array
 
     named = pulse.quantum_system(spec)
-    built = atom_array(count, topology="grid" if spec.endswith("grid") else "linear")
+    built = atom_array(count, grid=spec.endswith("grid"))
     assert named.name == built.name == spec
     assert named == built and named.fingerprint == built.fingerprint
     assert named.model == NeutralAtomModel(c6_hz_um6=862.69e9)
@@ -80,7 +81,7 @@ def test_the_name_loads_the_neutral_atom_module_only_when_it_is_looked_up():
     code = (
         "import sys, cudaq_pulse as pulse\n"
         "pulse.quantum_system('transmon_lattice:2')\n"
-        "assert 'atom_array' in pulse.quantum_systems.available_quantum_systems()\n"
+        "assert 'atom_array' in pulse.systems.available_quantum_systems()\n"
         "assert 'cudaq_pulse.quantum_systems.neutral_atom' not in sys.modules\n"
         "pulse.quantum_system('atom_array:2')\n"
         "assert 'cudaq_pulse.quantum_systems.neutral_atom' in sys.modules\n"

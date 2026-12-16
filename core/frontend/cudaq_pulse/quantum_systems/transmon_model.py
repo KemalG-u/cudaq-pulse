@@ -27,7 +27,10 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 
-from .._errors import InvalidValueError
+from .._errors import InvalidValueError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = ["ChargeCoupledPair", "TransmonCircuit", "anchored_charge_coupling_hz"]
 
