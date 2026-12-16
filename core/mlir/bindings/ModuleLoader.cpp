@@ -967,6 +967,9 @@ public:
     if ((*source)->hasAttr(pulse::kCouplingLinesAttr))
       module->getOperation()->setAttr(pulse::kCouplingLinesAttr,
                                       builder_.getUnitAttr());
+    // So does a module that moves qudits (pulse.get_move_line).
+    if ((*source)->hasAttr("pulse.moves")) [[unlikely]]
+      module->getOperation()->setAttr("pulse.moves", builder_.getUnitAttr());
     // The classical functions the program calls are stated by the module,
     // beside its functions; the links they travel on are the control
     // system's, written by the caller.

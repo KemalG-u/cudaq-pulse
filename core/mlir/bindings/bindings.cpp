@@ -9847,8 +9847,11 @@ public:
           static_cast<size_t>(carrier) < slots.readoutCount
               ? builder.getF64FloatAttr(slots.readoutFrequencies[carrier])
               : frequency;
+      // A drive line of several qudits (a broadcast line) is its first
+      // qudit's: its tone's frequency is the line's (pulse-broadcast-lines).
       for (mlir::Operation *user : arg.getUsers())
-        if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(user)) {
+        if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(user) &&
+            user->getOperand(0) == arg) {
           user->setAttr("frequency_hz", mlir::isa<pulse::GetReadoutLineOp>(user)
                                             ? readoutFrequency
                                             : frequency);

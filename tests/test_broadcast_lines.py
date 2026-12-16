@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import pickle
+import re
 import subprocess
 import sys
 
@@ -780,8 +781,11 @@ def test_a_program_on_a_broadcast_line_loads_as_it_was_compiled(beam, step_hz):
     for kernel, indices in ((by_one, (1,)), (by_all, (0, 1, 2)), (by_two_names, (0, 2))):
         program = _lowered(kernel, qs, box, *indices)
         restored = _restored(program, qs, box)
-        # The line is the control system's, its tone at the line's frequency.
-        assert _acquisitions(restored) == _acquisitions(program)
+        # The line is the control system's, its tone at the line's frequency;
+        # a loaded line also names the slot of its (first) qudit.
+        assert [
+            re.sub(r", pulse.slot = \d+ : i64", "", line) for line in _acquisitions(restored)
+        ] == _acquisitions(program)
         _same(program, restored)
 
 

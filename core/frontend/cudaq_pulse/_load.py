@@ -281,8 +281,9 @@ def load(
     and a function the entry calls allocates none. A line, a tone and a
     link stay one from where they start: a branch whose arms give two as
     one result, a loop that yields another than it takes in, one made by
-    anything but a Pulse or classical operation, ``scf.if`` or ``scf.for``, and a qudit picked by another
-    operation or passed through a branch or a loop are refused. What the
+    anything but a Pulse or classical operation, ``scf.if`` or ``scf.for``,
+    and a qudit picked by another operation or passed through a branch or a
+    loop are refused. What the
     function returns is dropped: read a record from its
     readout in the export. Attributes another compiler put on the function
     or on its operations are not part of the program: an operation keeps its
@@ -465,7 +466,7 @@ def load(
                 load_held = builder.load_function if again is None else builder.load_function_from
                 # A function that allocates its qudits gets a drive line of
                 # several qudits only on a control system with a broadcast line.
-                shares = machine._system._shares if machine._system is not None else False
+                shares: Any = machine._system._shares if machine._system is not None else False
                 generic: Any = load_held(
                     held,
                     named,
