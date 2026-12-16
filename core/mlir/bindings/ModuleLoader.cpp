@@ -1099,11 +1099,12 @@ public:
     main.setPublic();
     // Attributes of other compilers on the operations are not the program's:
     // only an operation's own attributes, the Pulse dialect's, the mark of
-    // a wait whose length is an answer, on such a wait, and the two phases
-    // of a drive are kept. What the classical check writes on a call it
-    // writes again, and answers bound to a call (`classical.answers`, which
-    // a simulation writes on its own copy) are not a module's to state: a
-    // loaded program takes every answer while it runs.
+    // a wait whose length is an answer, on such a wait, the two phases of
+    // a drive and the number of the line an acquisition takes are kept. What
+    // the classical check writes on a call it writes again, and answers bound
+    // to a call (`classical.answers`, which a simulation writes on its own
+    // copy) are not a module's to state: a loaded program takes every answer
+    // while it runs.
     Marked marked{main, entry, std::nullopt};
     // The marks compile gives the tone of a coupling line and the changes
     // that tone follows are given again from the quantum system once the
@@ -1127,6 +1128,10 @@ public:
              isRunTimeWait(op, marked)) ||
             llvm::is_contained(own, attribute.getName()) ||
             isDrivePhase(op, attribute) ||
+            // Which of its qudit's lines of the role an acquisition takes,
+            // on a control system that names its lines (LineTrace.h).
+            (attribute.getName().getValue() == "line" &&
+             mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op)) ||
             // A statement's qudits and line offsets are the program's.
             (attribute.getName().getValue().starts_with("simulation.") &&
              mlir::isa<simulation::ExpectationOp>(op)))
