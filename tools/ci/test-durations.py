@@ -25,15 +25,23 @@ from pathlib import Path
 
 def read(paths: list[Path]) -> tuple[dict[str, float], list[str]]:
     """The longest time of each node id over the logs *paths*, and the
-    failed tests with their reasons."""
+    failed tests with their reasons. A test that failed and then passed when
+    run once more (tests/_run.py) is listed as such."""
     times: dict[str, float] = {}
     failed = []
     for path in paths:
+        last: dict[str, tuple[str, str]] = {}
         for line in path.read_text(encoding="utf-8").splitlines():
             test, outcome, seconds, *reason = line.split("\t")
             times[test] = max(times.get(test, 0.0), float(seconds))
             if outcome == "failed":
-                failed.append(f"{test}  ({path.parent.name}) {' '.join(reason)}")
+                last[test] = ("failed", " ".join(reason))
+            elif test in last:
+                last[test] = ("passed when run again", last[test][1])
+        failed += [
+            f"{test}  ({path.parent.name}, {outcome}) {reason}"
+            for test, (outcome, reason) in last.items()
+        ]
     return times, failed
 
 

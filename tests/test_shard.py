@@ -208,7 +208,10 @@ def test_the_tool_keeps_slow_tests_by_id_and_the_rest_by_file(tmp_path):
     second.write_text("tests/a.py::slow\tpassed\t6.0\t\ntests/a.py::y\tfailed\t0.3\tcall: E boom\n")
     times, failed = tool.read([first, second])
     assert times == {"tests/a.py::slow": 6.0, "tests/a.py::x": 0.1, "tests/a.py::y": 0.3}
-    assert failed == ["tests/a.py::y  (b) call: E boom"]
+    assert failed == [
+        "tests/a.py::y  (b, failed) call: E boom",
+        "tests/a.py::slow  (b, passed when run again) call: E late",
+    ]
     assert tool.compact(times, 1.0) == {"tests/a.py": 0.2, "tests/a.py::slow": 6.0}
     out = tmp_path / "durations.json"
     assert tool.main([str(first), str(second), "--output", str(out)]) == 0

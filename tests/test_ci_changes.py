@@ -251,7 +251,7 @@ def test_the_editor_types_check_runs_in_one_test_leg_from_a_fresh_environment():
     assert '--python "$RUNNER_TEMP/user/bin/python"' in check
     assert '--pyright "$RUNNER_TEMP/user/bin/pyright"' in check
     # The leg is in the matrix, and pyright is the version the tests use.
-    assert "platform: [linux-x86_64, linux-aarch64, macos-aarch64]\n" in test
+    assert "platform: [linux-x86_64, linux-aarch64]\n" in test
     assert 'python: ["3.12", ' in test
     assert "- { platform: linux-x86_64, runner: ubuntu-24.04 }" in test
     version = re.search(r'"pyright==([\d.]+)"', (_ROOT / "pyproject.toml").read_text()).group(1)
