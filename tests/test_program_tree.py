@@ -881,21 +881,29 @@ _OTHER_FILES = (
     "tests/test_controller_rolled_loops.py",
     "tests/test_frames.py",
 )
-#: The tests of those files in parts, each a case of its own, so that CI's
-#: shards run them side by side: the structured export of the flux CZ example,
-#: which takes most of the time, the rest of its file, and the other two
-#: files. Each part is pytest's arguments and what it finds at least:
-#: programs with a tree of their own in a whole tree, and node kinds.
-#: Together the parts are every test of the files once.
+#: The tests of those files in two parts, each a case of its own, so that
+#: CI's shards run them side by side. Each part is pytest's arguments and
+#: what it finds at least: programs with a tree of their own in a whole tree
+#: (252 and 199 when written), and node kinds; together at least 300
+#: programs and every kind of node a tree has. The structured export of the
+#: flux CZ example is left out: its programs all hold a coupling line, which
+#: the Recorder passes over, and it took 500 to 860 s of the 600 to 960.
 _FLUX_CZ = (
     "tests/test_controller_structured.py::"
     "test_unrolling_each_program_an_example_lowers_gives_its_flat_export"
     "[transmon/transmon_surface17_flux_cz.py]"
 )
 _PARTS = {
-    "structured_flux_cz": ((_FLUX_CZ,), 10**9, set()),
-    "structured_rest": ((_OTHER_FILES[0], f"--deselect={_FLUX_CZ}"), 10**9, set()),
-    "rolled_loops_and_frames": (_OTHER_FILES[1:], 10**9, set()),
+    "structured": (
+        (_OTHER_FILES[0], f"--deselect={_FLUX_CZ}"),
+        250,
+        {"for", "if", "sync", "submit", "answer", "wait", "shift_phase"},
+    ),
+    "rolled_loops_and_frames": (
+        _OTHER_FILES[1:],
+        190,
+        {"for", "if", "sync", "wait", "shift_phase"},
+    ),
 }
 
 
