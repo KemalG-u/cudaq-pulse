@@ -10,7 +10,7 @@ TIMED = "pulse.schedule_state = #pulse.schedule_state<timed>"
 MOD = f"""
 module {{
   func.func private @g(%d0: !pulse.drive_line, %t0: !pulse.tone, %d1: !pulse.drive_line, %t1: !pulse.tone) -> ({T}, {T})
-      attributes {{pulse.length_cycles = 16 : i64, {TIMED}}} {{
+      attributes {{pulse.length_cycles = 12 : i64, {TIMED}}} {{
     %n = arith.constant 8 : i64
     %amp = arith.constant 0.2 : f64
     %zero = arith.constant 0.0 : f64
