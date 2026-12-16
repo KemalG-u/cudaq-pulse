@@ -52,8 +52,8 @@ def _owner(cls: type, name: str) -> type:
 @pytest.mark.level0
 def test_a_program_prints_one_line_for_repr_and_a_timeline_for_print():
     program = cases.rabi()
-    assert repr(program) == (
-        "<ScheduledKernel rabi_with_readout on transmon_surface17: 550 ns, 2 lines (D1), 2 pulses>"
+    assert (
+        repr(program) == "<ScheduledKernel rabi_with_readout on transmon_surface17: 1 qudit, 7 ops>"
     )
     text = format(program, "unicode,100")
     assert text.splitlines()[0].startswith("rabi_with_readout on transmon_surface17")
@@ -301,3 +301,76 @@ def test_an_emulation_prints_its_answer_latencies_against_the_budget():
     assert sum("budget" in line for line in lines) == 2  # the head and its bin
     assert lines[-1].lstrip().startswith("median")
     assert "\n" not in repr(run) and " at 0x" not in repr(run)
+
+
+class _Rows(np.ndarray):
+    """Records that note each read."""
+
+    reads: list[object] = []
+
+    def __getitem__(self, key: object) -> object:
+        type(self).reads.append(key)
+        return np.asarray(super().__getitem__(key))
+
+
+class _Branches(list):
+    """Branches that note each read and refuse to be walked whole."""
+
+    reads: list[object] = []
+
+    def __getitem__(self, key: object) -> object:
+        type(self).reads.append(key)
+        return super().__getitem__(key)
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        raise AssertionError("a print walked every branch")
+
+
+def test_a_million_shots_print_from_a_bounded_number_of_them():
+    import dataclasses
+
+    from cudaq_pulse import _text
+    from cudaq_pulse.classical import emulation
+
+    shots = 1_000_000
+    base = pulse.simulate(cases.reset(), shots_count=8)
+    width = len(base.measurements)
+    rows = np.zeros((shots, width), dtype=np.int64)
+    rows[_text._SHOTS :] = 7  # a level only the rows past the bound hold
+    records = rows.view(_Rows)
+    branch = base.branches[0]
+    branches = _Branches([type(branch)(branch.levels, 1e-6)] * shots)
+    branches[_text._SHOTS + 1] = type(branch)((5,) * width, 0.5)
+    result = dataclasses.replace(base, records=records, branches=branches)
+    _Rows.reads.clear()
+    _Branches.reads.clear()
+    start = time.perf_counter()
+    text = format(result, "unicode,100")
+    took = time.perf_counter() - start
+    assert all(
+        isinstance(key, slice) and key.stop is not None and key.stop <= _text._SHOTS
+        for key in _Rows.reads
+    ), _Rows.reads
+    assert _Branches.reads == [slice(None, _text._SHOTS)], _Branches.reads
+    assert "  7 " not in text and "(5," not in text
+    assert f"of the first {_text._SHOTS:,}" in text and "1,000,000" in text
+    assert took < 2.0, f"{took:.2f} s"
+
+    # An emulation's calls: those of the first _CALLS shots are read.
+    trace = emulation.CallTrace.__new__(emulation.CallTrace)
+    vars(trace).update(latency_ns=100.0, budget_ns=500.0, in_time=True)
+
+    class _Shots(list):
+        reads: list[object] = []
+
+        def __getitem__(self, key: object) -> object:
+            type(self).reads.append(key)
+            return super().__getitem__(key)
+
+        def __iter__(self):  # type: ignore[no-untyped-def]
+            raise AssertionError("a print walked every shot")
+
+    run = emulation.EmulationResult(calls=_Shots([[trace]] * shots), wall_s=1.0)
+    text = format(run, "unicode,100")
+    assert _Shots.reads == [slice(None, _text._CALLS)], _Shots.reads
+    assert f"{_text._CALLS:,} calls in the first {_text._CALLS:,} shots" in text

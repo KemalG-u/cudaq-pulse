@@ -20,10 +20,12 @@ that repeats, and at most ``_EVENTS`` events of it.
 from __future__ import annotations
 
 import dataclasses
+import heapq
 import math
 import os
 import shutil
 import sys
+import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -43,6 +45,10 @@ _PIPE_WIDTH = 100
 _MAX_LINES = 60
 # The most events a schedule drawing reads.
 _EVENTS = 10_000
+# The most shots (records, branches) a print reads.
+_SHOTS = 100_000
+# The most samples a waveform's print takes.
+_SAMPLES = 4096
 # The most rows of a table, unless ``full``.
 _TABLE_ROWS = 20
 
@@ -405,18 +411,23 @@ def _matrix(
     """|m| as glyphs (block-averaged above 16 x 16) and, up to 6 x 6, numbers."""
     import numpy as np
 
-    a = np.abs(np.asarray(m))
-    if a.ndim != 2 or a.size == 0:
+    m = np.asarray(m)
+    if m.ndim != 2 or m.size == 0:
         return [f"{label}: empty"]
-    rows, cols = a.shape
+    rows, cols = m.shape
     note = ""
     if rows > 16 or cols > 16:
+        # Block means of |m|, a band of rows at a time: no copy of m.
         r = math.ceil(rows / 16)
         c = math.ceil(cols / 16)
-        pr, pc = (-rows) % r, (-cols) % c
-        padded = np.pad(a, ((0, pr), (0, pc)))
-        a = padded.reshape(padded.shape[0] // r, r, padded.shape[1] // c, c).mean(axis=(1, 3))
+        starts = np.arange(0, cols, c)
+        a = np.empty((math.ceil(rows / r), len(starts)))
+        for i in range(a.shape[0]):
+            band = np.abs(m[i * r : (i + 1) * r]).sum(axis=0)
+            a[i] = np.add.reduceat(band, starts) / (r * c)
         note = f" (block-averaged from {rows}{s.g['x']}{cols})"
+    else:
+        a = np.abs(m)
     finite = a[np.isfinite(a)]
     top = float(finite.max()) if finite.size else 0.0
     scale = top if top > 1.0 else 1.0
@@ -496,7 +507,11 @@ def _fields(obj: Any) -> list[tuple[str, Any, bool]]:
         defaults = getattr(type(obj).__init__, "__kwdefaults__", None) or {}
         for name in names:
             value = getattr(obj, name, None)
-            out.append((name, value, name in defaults and value == defaults[name]))
+            try:
+                same = name in defaults and bool(value == defaults[name])
+            except Exception:  # noqa: BLE001 - arrays compare elementwise
+                same = False
+            out.append((name, value, same))
         return out
     return out
 
@@ -593,6 +608,16 @@ def labels(system: Any) -> dict[int, str]:
     return out
 
 
+def label_of(system: Any, index: int) -> str:
+    """The label of qudit *index* of *system* (its index where it has none)."""
+    try:
+        qudit = system.physical_qudits[index]
+    except Exception:  # noqa: BLE001
+        return str(index)
+    label = getattr(qudit, "label", None)
+    return str(label) if label else str(index)
+
+
 def _runs(names: Sequence[str], dash: str = "-") -> str:
     """*names* with runs of one prefix and consecutive numbers as ``D1-D9``."""
     groups: list[tuple[str, int, int] | str] = []
@@ -632,19 +657,26 @@ def _brief(names: Sequence[str], most: int = 40, dash: str = "-") -> str:
 
 
 def kernel_name(program: Any) -> str:
-    """The name of the kernel a scheduled program was compiled from."""
-    text = getattr(program, "_text", None)
-    if not isinstance(text, str):
+    """The name of the kernel a scheduled program was compiled from (or the
+    function it was loaded as), kept at compile time; a call's view reads
+    its generic module's."""
+    while program is not None:
         try:
-            text = program.mlir()
-        except Exception:  # noqa: BLE001
-            return "program"
-    head = text[:300]
-    at = head.find("module @")
-    if at < 0:
-        return "program"
-    name = head[at + 8 :].split(None, 1)[0]
-    return name.strip('"') or "program"
+            return str(program._name)
+        except AttributeError:
+            program = getattr(program, "_generic", None)
+    return "program"
+
+
+# Each program's walk, made by its first print: a program does not change.
+_walks: weakref.WeakKeyDictionary[Any, _Walk] = weakref.WeakKeyDictionary()
+
+
+def _walk(program: Any) -> _Walk:
+    walk = _walks.get(program)
+    if walk is None:
+        walk = _walks[program] = _Walk(program)
+    return walk
 
 
 class _Walk:
@@ -800,25 +832,14 @@ def _who(groups: Sequence[str], s: Style) -> str:
 
 @_shorts("ScheduledKernel")
 def _short_program(program: Any) -> str:
+    # What the program keeps from its compile, not read from its module: a
+    # repr costs the same for any program.
     system = program.quantum_system
     name = kernel_name(program)
-    parts: list[str] = []
-    walk = _Walk(program)
-    length = _program_length(program, walk)
-    clock = float(system.clock_ghz)
-    if length is not None and walk.scheduled:
-        parts.append(ns(length / clock))
-    else:
-        parts.append("lengths set by its values")
-    names = labels(system)
-    qudits = sorted({q for line in program.lines for q in line.qudits})
-    who = _brief([names.get(q, str(q)) for q in qudits], 24)
-    parts.append(count(len(program.lines), "line") + (f" ({who})" if who else ""))
-    loop = walk.window_loop()
-    if loop is not None:
-        parts.append(f"loop x{loop['trips']:,} of {ns(loop['period'] / clock)}")
-    else:
-        parts.append(count(sum(walk.pulses), "pulse"))
+    parts = [count(len(program.qudits), "qudit")]
+    ops = program.metrics.op_count
+    if ops:
+        parts.append(count(ops, "op"))
     if program.parameters:
         parts.append("parameters " + ", ".join(program.parameters))
     text = f"<ScheduledKernel {name} on {system.name}: {', '.join(parts)}>"
@@ -831,7 +852,7 @@ def _draw_program(program: Any, s: Style, tail: Sequence[str] = ()) -> list[str]
     system = program.quantum_system
     clock = float(system.clock_ghz)
     name = kernel_name(program)
-    walk = _Walk(program)
+    walk = _walk(program)
     names = labels(system)
     rows = _line_names(program, names)
     length = _program_length(program, walk)
@@ -1000,7 +1021,7 @@ def _short_detail(detail: Any) -> str:
     if len(events) <= _EVENTS:
         pulses = sum(1 for e in events if type(e).__name__ == "Pulse")
     elif program is not None:
-        pulses = sum(_Walk(program).pulses)  # counted from the rolled program
+        pulses = sum(_walk(program).pulses)  # counted from the rolled program
     else:
         pulses = sum(1 for e in events[:_EVENTS] if type(e).__name__ == "Pulse")
     return (
@@ -1089,7 +1110,13 @@ def _iq(wave: Mapping[str, Any], cycles: int, s: Style, unit: str = "cycles") ->
     try:
         from .controller import sample_waveform
 
-        samples = sample_waveform(wave, cycles, 1)
+        # A long pulse is sampled every n cycles (n of 1, 2, 5, 10, 20, ...,
+        # a rate the export takes exactly), at most _SAMPLES samples, over
+        # its whole multiples of n.
+        step = 1
+        while cycles > step * _SAMPLES:
+            step *= 5 if str(step)[0] == "2" else 2
+        samples = sample_waveform(wave, cycles - cycles % step, 1 / step)
     except Exception:  # noqa: BLE001 - a custom waveform is not sampled here
         return ["  (no samples: the waveform is computed when the program runs)"]
     return _iq_lines(samples, s)
@@ -1223,11 +1250,13 @@ def _grid(system: Any, s: Style) -> list[str] | None:
             xs = sorted({round(p[0], 6) for p in positions})
             ys = sorted({round(p[1], 6) for p in positions})
             if len(xs) * len(ys) <= 4 * n:
+                column = {x: k for k, x in enumerate(xs)}
+                row = {y: k for k, y in enumerate(ys)}
                 for i in layout:
                     p = positions[i] if i < len(positions) else None
                     if p is None:
                         return None
-                    place[i] = (ys.index(round(p[1], 6)), xs.index(round(p[0], 6)))
+                    place[i] = (row[round(p[1], 6)], column[round(p[0], 6)])
     if not place:
         # Numbered rows of a lattice: qudit r * c + k at row r, column k,
         # with exactly the lattice's neighbours coupled.
@@ -1501,8 +1530,7 @@ def _draw_system(system: Any, s: Style) -> list[str]:
 
 @_shorts("Qudit")
 def _short_qudit(q: Any) -> str:
-    names = labels(q.quantum_system)
-    label = names.get(q.index, str(q.index))
+    label = label_of(q.quantum_system, q.index)
     at = f" ({q.index})" if label != str(q.index) else ""
     logical = f", position {q.logical}" if q.logical != q.index else ""
     return f"<Qudit {label}{at} of {q.quantum_system.name}{logical}>"
@@ -1957,9 +1985,14 @@ def _draw_result(r: Any, s: Style) -> list[str]:
         if records is None:
             out.append(head)
             continue
-        column = np.asarray(records)[:, k] if len(records) else np.zeros(0, dtype=int)
+        # At most _SHOTS shots are counted: records scale with the shots.
+        column = np.asarray(records[:_SHOTS])[:, k] if len(records) else np.zeros(0, dtype=int)
         taken = column[column >= 0]
-        out.append(f"{head}{g['sep']}{count(len(taken), 'shot')}")
+        if len(records) > _SHOTS:
+            head += f"{g['sep']}{count(len(taken), 'shot')} of the first {_SHOTS:,}"
+        else:
+            head += f"{g['sep']}{count(len(taken), 'shot')}"
+        out.append(head)
         if len(taken):
             values, counts = np.unique(taken, return_counts=True)
             total = int(counts.sum())
@@ -1968,17 +2001,24 @@ def _draw_result(r: Any, s: Style) -> list[str]:
     if len(r.measurements) > 4:
         out.append(f"{g['ell']} {len(r.measurements) - 4} more readouts; records holds every shot")
     # Branches.
-    branches = sorted(
-        r.branches, key=lambda b: -b.probability if math.isfinite(b.probability) else 0
-    )
-    if branches and (len(branches) > 1 or r.measurements):
-        out.append(f"branches ({len(branches):,}, by probability)")
-        limit = len(branches) if s.full else 8
-        for b in branches[:limit]:
+    # At most _SHOTS branches are read: sampled branches scale with the shots.
+    every = r.branches
+    read = every[:_SHOTS] if len(every) > _SHOTS else every
+    if read and (len(every) > 1 or r.measurements):
+        out.append(f"branches ({len(every):,}, by probability)")
+        limit = len(read) if s.full else 8
+        top = heapq.nlargest(
+            limit,
+            read,
+            key=lambda b: b.probability if math.isfinite(b.probability) else -math.inf,
+        )
+        for b in top:
             out.append("  " + _branch_text(b, g))
-        if len(branches) > limit:
-            rest = sum(b.probability for b in branches[limit:])
-            out.append(f"  {g['ell']} {len(branches) - limit:,} more, probability {rest:.5f}")
+        if len(read) > len(top):
+            rest = math.fsum(b.probability for b in read) - math.fsum(b.probability for b in top)
+            out.append(f"  {g['ell']} {len(read) - len(top):,} more, probability {rest:.5f}")
+        if read is not every:
+            out.append(f"  {g['ell']} the first {_SHOTS:,} branches read of {len(every):,}")
     return out
 
 
@@ -2026,11 +2066,7 @@ def _closest_gate(m: Any) -> tuple[str, float] | None:
 def _short_map(m: Any) -> str:
     who = ", ".join(f"qudit {q}" for q in m.qudits)
     levels = "/".join(map(str, m.levels))
-    best = _closest_gate(m)
-    # An error within rounding of 0 (1e-16 on one machine, 0 on another) is 0.
-    error = num(best[1], 3) if best and abs(best[1]) >= 1e-12 else "0"
-    near = f", closest gate {best[0]}, error {error}" if best else ""
-    return f"<KernelMap {who} ({levels} levels){near}>"
+    return f"<KernelMap {who} ({levels} levels)>"
 
 
 @_draws("KernelMap")
@@ -2038,12 +2074,16 @@ def _draw_map(m: Any, s: Style) -> list[str]:
     g = s.g
     head = _short_map(m)[1:-1]
     parts = [head]
+    best = _closest_gate(m)
+    if best is not None:
+        # An error within rounding of 0 (1e-16 on one machine, 0 on another) is 0.
+        error = num(best[1], 3) if abs(best[1]) >= 1e-12 else "0"
+        parts.append(f"closest gate {best[0]}, error {error}")
     try:
         leak = m.leakage()
         parts.append(f"leakage {num(leak, 3) if abs(leak) >= 1e-12 else '0'}")
     except Exception:  # noqa: BLE001
         pass
-    best = _closest_gate(m)
     if best is not None:
         try:
             from .gates import Gate
@@ -2078,19 +2118,22 @@ def _draw_emulation(run: Any, s: Style) -> list[str]:
     # its shots.
     shots = run.calls[:_CALLS] if len(run.calls) > _CALLS else run.calls
     traces = [c for i, shot in enumerate(shots) for k, c in enumerate(shot) if (i, k) not in sent]
-    calls = sum(len(shot) for shot in run.calls)
+    calls = sum(len(shot) for shot in shots)
     late = sum(not c.in_time for c in traces)
+    whole = shots is run.calls
     head = [
         "EmulationResult",
         count(len(run.calls), "shot"),
-        count(calls, "call"),
+        count(calls, "call") if whole else f"{calls:,} calls in the first {_CALLS:,} shots",
         f"{late:,} late ({100 * late / len(traces):.1f}%)" if traces else "0 late",
     ]
     if run.wall_s > 0:
-        head.append(f"{num(calls / run.wall_s)} calls/s")
+        # Past _CALLS shots, the rate of the shots read, scaled to all of them.
+        rate = calls / run.wall_s * (1 if whole else len(run.calls) / len(shots))
+        head.append(f"{'' if whole else 'about '}{num(rate)} calls/s")
     head.append(f"{num(run.wall_s)} s wall")
     out = _wrap(head, s)
-    if shots is not run.calls:
+    if not whole:
         out.append(f"late calls and latencies of the first {_CALLS:,} shots")
     if not traces:
         out.append("no answered calls")

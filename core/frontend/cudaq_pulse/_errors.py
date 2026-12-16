@@ -71,6 +71,9 @@ class _Printable:
         builtin = _after_printable(type(self), "__format__")
         if builtin is not None:
             return str(builtin(self, spec))
+        if not spec and type(self).__str__ is not _Printable.__str__:
+            # A type with its own text: f"{x}" is str(x), whole.
+            return str(self)
         from . import _text
 
         return _text.render(self, spec)
@@ -97,32 +100,6 @@ def _long_repr(self: Any) -> str:
     from . import _text
 
     return _text.short(self)
-
-
-def _value_repr(self: Any) -> str:
-    """The constructor call that makes this dataclass, its fields at their
-    defaults left out."""
-    from dataclasses import MISSING, fields
-
-    parts = []
-    for f in fields(self):
-        if not f.repr or not f.init:
-            continue
-        value = getattr(self, f.name)
-        if f.default is not MISSING:
-            default: Any = f.default
-        elif f.default_factory is not MISSING:
-            default = f.default_factory()
-        else:
-            parts.append(f"{f.name}={value!r}")
-            continue
-        try:
-            same = type(value) is type(default) and bool(value == default)
-        except (TypeError, ValueError):
-            same = False
-        if not same:
-            parts.append(f"{f.name}={value!r}")
-    return f"{type(self).__name__}({', '.join(parts)})"
 
 
 # What ``dataclass(frozen=True)`` sets on a class whose body does not.

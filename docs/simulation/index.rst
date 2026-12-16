@@ -70,7 +70,7 @@ The kernel here is the calibrated X of ``transmon_surface17``:
 .. code-block:: text
    :class: output
 
-   KernelMap qudit 0 (3 levels), closest gate X, error 7.57e-04 · leakage 1.45e-04
+   KernelMap qudit 0 (3 levels) · closest gate X, error 7.57e-04 · leakage 1.45e-04
    Pauli error X 3.45e-04, Y 3.05e-04, Z 2.68e-04
    superoperator |S|, 9×9
              ██

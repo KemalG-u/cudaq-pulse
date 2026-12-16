@@ -1,4 +1,4 @@
-KernelMap qudit 0 (2 levels), closest gate X, error 0.00218 | leakage 0
+KernelMap qudit 0 (2 levels) | closest gate X, error 0.00218 | leakage 0
 Pauli error Y 0.00266, X 3.43e-04, Z 2.67e-04
 superoperator |S|, 4x4
         ##     0.0030   0.0485   0.0485   0.9970

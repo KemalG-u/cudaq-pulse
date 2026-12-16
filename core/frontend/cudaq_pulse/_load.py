@@ -595,6 +595,7 @@ def load(
             qudits=tuple(sorted(carriers)),
             options=options,
         )
+        program._name = entry
         if stated:
             called = _ClassicalFunctions(stated)
             called.routes = routes

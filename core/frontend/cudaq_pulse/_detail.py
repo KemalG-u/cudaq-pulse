@@ -128,6 +128,13 @@ class Detail(_Printable):
     # Its program's timeline and a count of its events, never the events.
     __repr__ = _long_repr
 
+    def __getstate__(self) -> dict[str, Any]:
+        # The program its print draws stays behind: a pickle or a copy holds
+        # the records only.
+        state = dict(self.__dict__)
+        state.pop("_program", None)
+        return state
+
 
 def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
     """``ScheduledKernel.detail``."""

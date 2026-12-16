@@ -316,7 +316,7 @@ if typing.TYPE_CHECKING:
     Bits: typing.TypeAlias = list[int]  # noqa: UP040
 else:
 
-    class Bits(list, _Printable):
+    class Bits(list):
         """Measurements read as bits (``outcome != 0``), bit-packed on the wire.
 
         A kernel passes a list of measurements, ``fn.submit([m0, m1])``; the

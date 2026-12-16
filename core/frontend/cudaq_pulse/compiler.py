@@ -1039,6 +1039,10 @@ class ScheduledKernel(_Printable):
         # their ``_load._Read`` with the state its rebinds share); unset for
         # a compiled one.
         "_loaded_from",
+        # The name of the kernel it was compiled from (or the function it
+        # was loaded as), for its repr; unset on a call's view, which reads
+        # its generic module's.
+        "_name",
     )
 
     # Its controllers' clocks, when one is not the program clock or they
@@ -1061,6 +1065,7 @@ class ScheduledKernel(_Printable):
     _export_parts: _Parts
     _programs: tuple[tuple[ScheduledKernel, ...], tuple[int, ...]]
     _loaded_from: Any
+    _name: str
     # Whether its calls take the module kept for their lengths
     # (``_kept_lengths``).
     _takes_kept: ClassVar[bool] = False
@@ -2417,6 +2422,7 @@ def _build(
         lowered.classical = called = _ClassicalFunctions(calls)
         called.routes = builder.routes  # type: ignore[assignment]
     lowered.runtime_selects = runtime_selects
+    lowered._name = name
     if role is not None:
         role.slots = slots
         role.lines = builder.used_slots

@@ -299,7 +299,8 @@ def test_a_map_says_what_it_cannot_take():
         pulse.simulate_map("half")
     with pytest.raises(InvalidValueError, match="acts on states of dimension 2"):
         m(np.eye(3))
-    assert repr(m) == "<KernelMap qudit 0 (2 levels), closest gate X90, error 0>"
+    assert repr(m) == "<KernelMap qudit 0 (2 levels)>"
+    assert "closest gate X90, error 0" in str(m)
 
 
 # An option simulate_map shares with simulate, checked as simulate checks it,
