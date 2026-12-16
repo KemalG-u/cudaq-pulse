@@ -200,8 +200,16 @@ jobs:
           uv run --no-sync python benchmarks/compiler/controller_export.py --small
 
       # Scaling guards compare two sizes in one process, so a shared
-      # runner's speed cancels out: a regression fails the job.
+      # runner's speed cancels out: a regression fails the job. Every guard
+      # traces kernels, and the tracer decodes each Python version's own
+      # bytecode (kernel/_bytecode_normalize.py), so all of them run once
+      # per version: on every Linux x86-64 leg, the free-threaded one
+      # (test-free-threaded) included, and on macOS (another allocator and
+      # libc). The Linux aarch64 legs run versions an x86-64 leg runs, on
+      # the same libc and allocator; no guard depends on the architecture
+      # (a guard that did would be marked to run there too).
       - name: Perf guard (scaling and memory)
+        if: matrix.platform != 'linux-aarch64'
         run: >
           PYTHONPATH=build/dev/python uv run --no-sync python -m pytest
           tests/test_perf_guard.py --run-benchmarks -m scaling -q
@@ -272,7 +280,14 @@ jobs:
     if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && needs.changes.outputs.python == 'true' }}
     needs: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The tree (about 12 min), a wait for the base measured beside it (at
+    # most 5 min, tools/perf-gate-fetch-base.sh) and, without it, the base
+    # measured here (about 13 min).
+    timeout-minutes: 40
+    # actions: read, to take the base perf-gate-base measured.
+    permissions:
+      contents: read
+      actions: read
     container:
       # .github/perf-gate's image (perf-gate-image.yml prints the digest): the
       # Ubuntu 24.04 base with packages.lock's compiler, Valgrind, git, gh and
@@ -326,10 +341,18 @@ jobs:
       # against a measured baseline. Without Valgrind or `setarch -R`, or
       # with a baseline in bootstrap mode, the gate would pass having gated
       # nothing (perf-gate.py --help).
+      #
+      # The base is measured beside this job, while this job measures the
+      # tree, by the perf-gate-base job on a runner of its own; when a row
+      # needs it, the gate takes that job's artifact (--fetch-base) if it
+      # stands for a base measured here: the same base, judged the same way,
+      # on a host of the same environment, kernel and CPU (perf-gate.py
+      # measured_beside); otherwise it measures the base here, as before.
       - name: Perf gate
         env:
           PERF_BASELINE: ${{ inputs.perf_baseline }}
           BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           base="$BEFORE"
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then base="$(git rev-parse HEAD^1)"; fi
@@ -341,6 +364,8 @@ jobs:
           if [ "$PERF_BASELINE" = true ]; then strict=; fi
           uv run --no-sync python tools/perf-gate.py \
             ${strict:+--strict} ${base:+--base-commit "$base"} \
+            --base-measured perf-gate/base \
+            --fetch-base "sh tools/perf-gate-fetch-base.sh perf-gate/base perf-gate-base-" \
             --out perf-gate/perf_gate.json --dumps perf-gate/callgrind \
             --summary "$GITHUB_STEP_SUMMARY"
 
@@ -362,6 +387,59 @@ jobs:
           path: perf-gate/callgrind
           if-no-files-found: warn
           retention-days: 14
+
+  # The perf gate's base, measured on a runner of its own while the gate
+  # measures the tree, as the gate would measure it when a row fails
+  # (perf-gate.py --base-only): on the tree's build when the change keeps
+  # the base's measured code, else built beside it. Its artifact is
+  # perf-gate.py's --base-measured; the gate measures the base itself when
+  # this one does not stand for a base measured there. The same image,
+  # setup and base commit as the perf-gate job.
+  perf-gate-base:
+    name: perf gate base (the change's base, linux-x86_64)
+    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && needs.changes.outputs.python == 'true' }}
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: ghcr.io/nvidia/cudaq-pulse/perf-gate@sha256:ced99b381105a44c1f08fc82f8e7cba598e9e484c2f2f65668328443dcd81dfa
+      options: --security-opt seccomp=unconfined
+    env:
+      UV_COMPILE_BYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.23"
+          python-version: "3.12.15"
+      - run: uv sync --locked --no-default-groups --group build
+      - uses: ./.github/actions/mlir-toolchain
+
+      # The perf-gate job's base commit, found as there.
+      - name: Measure the base
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base="$BEFORE"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then base="$(git rev-parse HEAD^1)"; fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            base="$(git merge-base HEAD origin/main)"
+          fi
+          if [ -n "$base" ]; then
+            uv run --no-sync python tools/perf-gate.py --base-commit "$base" --base-only perf-gate/base
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: perf-gate-base-${{ github.run_attempt }}
+          path: perf-gate/base
+          if-no-files-found: ignore
+          retention-days: 3
 
   # Free-threaded CPython: the extension is built to run without the GIL and
   # the CPU suite, at the levels of the test job, runs with the GIL off; any
@@ -424,6 +502,13 @@ jobs:
             && format('0 --changed-paths={0}/changed-paths.txt', runner.temp)
             || '2 -n auto --dist worksteal -v' }}
         run: uv run --no-sync cmake --build build/dev --target check-pulse
+
+      # As the test job's: every scaling guard, with the GIL off, whose
+      # locks the GIL build does not take.
+      - name: Perf guard (scaling and memory)
+        run: >
+          PYTHONPATH=build/dev/python uv run --no-sync python -m pytest
+          tests/test_perf_guard.py --run-benchmarks -m scaling -q
 
   # The oldest compilers the build supports, Ubuntu 22.04's GCC 11 and
   # Clang 14, which lack parts of C++20 the newer ones have (Clang 14 cannot
@@ -524,7 +609,7 @@ jobs:
       ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
       && !inputs.perf_baseline && 'ci-ok' || 'ci-ok (a partial run, not the required check)' }}
     if: ${{ always() }}
-    needs: [changes, lint, test, test-docs, perf-gate, test-free-threaded, old-compilers]
+    needs: [changes, lint, test, test-docs, perf-gate, perf-gate-base, test-free-threaded, old-compilers]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

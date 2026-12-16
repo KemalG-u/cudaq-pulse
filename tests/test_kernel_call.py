@@ -810,6 +810,25 @@ def test_a_pinned_compile_rejects_a_separate_device_with_its_definition():
     assert ck.lower(dev.qudits[0], 0.1) is not None
 
 
+def test_a_pinned_compile_with_a_list_or_qudit_parameter_rejects_a_separate_device():
+    @pulse.kernel
+    def listed(q, amps: list[float]):
+        drive(get_drive_line(q), square(40, amps[0]))
+
+    @pulse.kernel
+    def placed(q: pulse.Qudit, amp: float):
+        drive(get_drive_line(q), square(40, amp))
+
+    dev = _device()
+    for kernel, arg in ((listed, [0.1]), (placed, 0.1)):
+        ck = pulse.compile(kernel, quantum_system=dev)
+        with pytest.raises(
+            pulse.QuantumSystemMismatchError, match="another, separate quantum system of it"
+        ):
+            ck.lower(_device().qudits[0], arg)
+        assert ck.lower(dev.qudits[0], arg).quantum_system is dev
+
+
 def test_a_compiled_kernel_called_in_a_kernel_names_the_kernel_to_call():
     @pulse.kernel
     def x(q):

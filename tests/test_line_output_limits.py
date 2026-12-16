@@ -1548,10 +1548,10 @@ def _fuzz_reference(kernel, rate, bases, counted=None):
     return worst * rate
 
 
+# Level 1, every seed: 400 programs take 11 s, which made seed 1 the slowest
+# case of level 0; level 0 keeps the written-out cases of each rule above.
 @pytest.mark.parametrize(
-    "seed",
-    [pytest.param(1, marks=pytest.mark.level0)]
-    + [pytest.param(seed, marks=pytest.mark.level1) for seed in range(2, 6)],
+    "seed", [pytest.param(seed, marks=pytest.mark.level1) for seed in range(1, 6)]
 )
 def test_random_programs_are_checked_as_the_line_plays_them(seed, tmp_path):
     # Random programs on the 0-1, 1-2 and 0-2 tones of one line (envelopes
@@ -1559,7 +1559,7 @@ def test_random_programs_are_checked_as_the_line_plays_them(seed, tmp_path):
     # random, tones moved off their frequencies onto each other's, measured
     # branches, loops kept or written out, 1 to 3 samples per cycle) against
     # the largest step of the export's own samples, under a limit near that
-    # step: no false fit, no false refusal. 5 x 400 programs (400 at level 0),
+    # step: no false fit, no false refusal. 5 x 400 programs,
     # which catch a wrong sign of the turn and a phase counted from the wrong
     # frequency; more seeds found nothing more.
     import importlib.util

@@ -9,6 +9,7 @@ import ctypes
 import importlib.util
 import json
 import os
+import shutil
 import statistics
 import subprocess
 import sys
@@ -2996,3 +2997,179 @@ def test_a_planted_cost_fails_though_one_run_s_listed_functions_moved_up():
     once = row([statistics.median(runs)])
     gate.judge_row(once, [gate.address_keyed_judgement(trees[0]["case"], base)])
     assert once.verdict == "address-keyed"
+
+
+def test_a_base_measured_beside_the_gate_stands_in_only_for_the_same_base_and_host(
+    tmp_path, monkeypatch
+):
+    """The perf-gate-base job's base (--base-only) is used in place of one
+    measured in the gate's job only when it is the same commit, judged the
+    same way, from as many starting states, on a host of the same
+    environment, kernel and CPU; otherwise the gate measures it itself."""
+    monkeypatch.setattr(gate, "_git", lambda *args: "abc123\n")
+    environment = {"python": "3.12.15", gate.VISIBLE_CPUS: 4}
+    beside = tmp_path / "beside"
+
+    def record(**changes):
+        data = {
+            "commit": "abc123",
+            "host": gate.host_key(environment),
+            "processes": 2,
+            "no_aslr": True,
+            "kind": "native-base",
+            "scope": "the change touches measured code: x.cpp",
+            "why": "",
+            "counts": {"compile_bell": [1000.0, {"bytecodes": 5}]},
+            **changes,
+        }
+        beside.mkdir(exist_ok=True)
+        (beside / gate.BASE_RECORD).write_text(json.dumps(data))
+        for k in range(2):
+            (beside / "dumps" / "native-base" / f"run{k}").mkdir(parents=True, exist_ok=True)
+
+    def measured(dumps):
+        return gate.measured_beside(
+            beside,
+            None,
+            "native-base",
+            "abc",
+            "the change touches measured code: x.cpp",
+            environment,
+            2,
+            dumps,
+            no_aslr=True,
+        )
+
+    record()
+    counts, why = measured(tmp_path / "dumps0")
+    assert why == "" and counts == {"compile_bell": (1000.0, {"bytecodes": 5})}
+    assert gate.run_dirs(tmp_path / "dumps0" / "native-base") != []
+    for k, changes in enumerate(
+        [
+            {"commit": "def456"},
+            {"why": "the base could not be built"},
+            {"kind": "base"},
+            {"scope": "the change touches measured code: y.cpp"},
+            {"processes": 3},
+            {"host": {**gate.host_key(environment), "kernel": "another"}},
+            {"host": {**gate.host_key(environment), gate.VISIBLE_CPUS: 8}},
+            # Address randomization on in the base's runs and off in the
+            # gate's, or a record from before the field.
+            {"no_aslr": False},
+            {"no_aslr": None},
+        ],
+        start=1,
+    ):
+        record(**changes)
+        counts, why = measured(tmp_path / f"dumps{k}")
+        assert counts is None and why.startswith("the base measured beside"), changes
+    # No record, or a fetch that failed: measured here.
+    assert (
+        gate.measured_beside(None, None, "base", "abc", "", environment, 2, tmp_path, no_aslr=True)[
+            0
+        ]
+        is None
+    )
+    record()
+    fetched = gate.measured_beside(
+        beside,
+        "exit 3",
+        "native-base",
+        "abc",
+        "",
+        environment,
+        2,
+        tmp_path / "fetched",
+        no_aslr=True,
+    )
+    assert fetched[0] is None and "not fetched" in fetched[1]
+    # A gate whose own runs had address randomization on takes only a base
+    # measured that way.
+    record(no_aslr=False)
+    counts, why = gate.measured_beside(
+        beside,
+        None,
+        "native-base",
+        "abc",
+        "the change touches measured code: x.cpp",
+        environment,
+        2,
+        tmp_path / "dumps_aslr",
+        no_aslr=False,
+    )
+    assert why == "" and counts is not None
+
+
+_FETCH = _ROOT / "tools" / "perf-gate-fetch-base.sh"
+# A stand-in for gh: the artifact id, the base job's status in this
+# attempt (as gh's --jq would print them) and the artifact's zip, from
+# the environment; every call is logged.
+_FAKE_GH = r"""#!/bin/sh
+echo "$*" >> "$GH_LOG"
+case "$2" in
+    */artifacts\?*) printf '%s\n' "$FAKE_ID" ;;
+    */jobs) printf '%s\n' "$FAKE_STATUS" ;;
+    */zip) cat "$FAKE_ZIP" ;;
+esac
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX shell script")
+@pytest.mark.parametrize(
+    ("artifact", "status", "fetched", "jobs_asked"),
+    [
+        # Found, whichever attempt made it: taken at once.
+        ("17", "", True, False),
+        # None, and no base job in this attempt (a re-run of the gate
+        # alone): the gate measures the base itself at once.
+        ("", "", False, True),
+        # None, and the base job finished without one.
+        ("", "completed", False, True),
+        # None, the base job still running, the deadline passed.
+        ("", "in_progress", False, True),
+    ],
+)
+def test_the_base_is_fetched_from_any_attempt_and_not_waited_for_in_vain(
+    tmp_path, artifact, status, fetched, jobs_asked
+):
+    import time
+    import zipfile
+
+    if shutil.which("sh") is None:
+        pytest.skip("needs sh")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(_FAKE_GH)
+    gh.chmod(0o755)
+    archive = tmp_path / "base.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("base.json", "{}")
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GH_LOG": str(tmp_path / "gh.log"),
+        "FAKE_ID": artifact,
+        "FAKE_STATUS": status,
+        "FAKE_ZIP": str(archive),
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GITHUB_RUN_ID": "1",
+        "GITHUB_RUN_ATTEMPT": "2",
+    }
+    start = time.monotonic()
+    done = subprocess.run(
+        ["sh", str(_FETCH), str(tmp_path / "out"), "perf-gate-base-", "0"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    # Never a sleep: each case ends on its first look.
+    assert time.monotonic() - start < 10
+    assert (done.returncode == 0) == fetched, done.stdout + done.stderr
+    assert (tmp_path / "out" / "base.json").is_file() == fetched
+    log = (tmp_path / "gh.log").read_text()
+    # The artifact is looked up by its prefix, in every attempt of the run.
+    assert "repos/owner/repo/actions/runs/1/artifacts?per_page=100" in log
+    assert "perf-gate-base-" in log
+    assert ("attempts/2/jobs" in log) == jobs_asked

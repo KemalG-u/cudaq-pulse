@@ -3153,6 +3153,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
+  parameter refuses the qudits of an equal, separate quantum system.** Other
+  kernels already raised `QuantumSystemMismatchError` for them, as the
+  `quantum_system` option says. These accepted them, so a kernel with a
+  `list[float]` parameter pinned to a calibrated system and given the qudits
+  of its drifting copy simulated the calibrated values with no error.
+
 - **A measurement-conditioned `if` chooses between two waveforms its arms
   name.** `if m: w = x` / `else: w = y`, then `drive(d, w)`, with `x` and
   `y` made before the `if`, failed to compile with `RuntimeError: pulse

@@ -69,9 +69,7 @@ class _Placing(_Dispatcher):
                 pin = self.pin
                 if pin is None or pin is quantum_system:
                     return quantum_system
-                if quantum_system != pin:
-                    raise _pin_mismatch(kernel.__name__, pin, quantum_system)
-                return pin
+                raise _pin_mismatch(kernel.__name__, pin, quantum_system)
         found: QuantumSystem | None = None
         seen: set[int] = set()
         wrong = None
@@ -101,7 +99,7 @@ class _Placing(_Dispatcher):
                 f"or a register of them, not {type(values[wrong]).__name__}"
             )
         if pin is not None:
-            if found is not None and found != pin:
+            if found is not None and found is not pin:
                 raise _pin_mismatch(kernel.__name__, pin, found)
             return pin
         if found is not None:

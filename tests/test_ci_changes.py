@@ -204,6 +204,7 @@ def _jobs(workflow):
 _CI = {
     "test": "python == 'true'",
     "perf-gate": "python == 'true'",
+    "perf-gate-base": "python == 'true'",
     "test-free-threaded": "python == 'true'",
     "old-compilers": "native == 'true'",
     "test-docs": "docs == 'true'",
@@ -310,7 +311,16 @@ def _answers(widest):
     }
 
 
-_ALL = ("changes", "lint", "test", "test-docs", "perf-gate", "test-free-threaded", "old-compilers")
+_ALL = (
+    "changes",
+    "lint",
+    "test",
+    "test-docs",
+    "perf-gate",
+    "perf-gate-base",
+    "test-free-threaded",
+    "old-compilers",
+)
 
 
 def _results(ran, **other):
@@ -318,7 +328,7 @@ def _results(ran, **other):
     return {**{job: "success" if job in ran else "skipped" for job in _ALL}, **other}
 
 
-_PYTHON_JOBS = ("changes", "lint", "test", "perf-gate", "test-free-threaded")
+_PYTHON_JOBS = ("changes", "lint", "test", "perf-gate", "perf-gate-base", "test-free-threaded")
 _NATIVE_JOBS = (*_PYTHON_JOBS, "old-compilers")
 _DOCS_JOBS = ("changes", "lint", "test-docs")
 
