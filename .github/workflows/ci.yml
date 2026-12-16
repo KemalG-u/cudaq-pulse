@@ -1,877 +1,175 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+# Probe branch only (never merged): the owed probes of the tone timing
+# branch 1 (runtime-tone-frequency-in-loops-2) against main, on CI runners.
 name: ci
 
-# A pull request reaches the GPU runners only as a pull-request/<N> branch:
-# a copy of the pull request that is pushed here after a maintainer has
-# vetted its commit (CONTRIBUTING.md, GPU CI). Those branches run the gpu
-# job alone; the pull_request event runs every job but gpu.
 on:
-  push:
-    branches: [main, "pull-request/[0-9]+"]
-  pull_request:
   workflow_dispatch:
     inputs:
-      gpu:
-        description: Also build with CUDAQ_PULSE_ENABLE_GPU=ON and run the GPU tests
-        type: boolean
-        default: false
-      # Run on a pull request's branch, its perf-gate-baseline artifact is the
-      # baseline to commit there (python tools/perf-gate.py --help, "taking a
-      # baseline").
-      perf_baseline:
-        description: Run only the perf gate, to take its baseline
-        type: boolean
-        default: false
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.perf_baseline && '-perf-baseline' || '' }}
-  cancel-in-progress: true
+      main_sha:
+        description: main commit to compare with
+        type: string
+        required: true
+      seeds:
+        description: fuzz seeds (count)
+        type: string
+        default: "2000"
 
 permissions:
   contents: read
 
 jobs:
-  # Which jobs the change needs, from the paths it touches
-  # (tools/ci-changes.py): "native" runs every job, "python" every job but
-  # old-compilers, "docs" only test-docs beside lint, and a change of none of
-  # them lint alone. A path the tool does not name is native. Only a pull
-  # request is classed: a push and a manual run are native. The ci-ok job
-  # holds the run to these answers (tools/ci-ok.py): a job's condition here
-  # and its line in that tool's plan say the same.
-  changes:
-    name: changes
-    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') }}
+  probes:
+    name: probes (${{ matrix.side }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      native: ${{ steps.kind.outputs.native }}
-      python: ${{ steps.kind.outputs.python }}
-      docs: ${{ steps.kind.outputs.docs }}
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [branch, main]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - id: kind
-        uses: ./.github/actions/changes
-
-  lint:
-    name: lint (pre-commit, zizmor)
-    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      - name: Main's tree with the probe scripts
+        if: matrix.side == 'main'
+        env:
+          MAIN_SHA: ${{ inputs.main_sha }}
+        run: |
+          cp -r _tc_read _tc_readG1b _tc_readG1c _probe "$RUNNER_TEMP/"
+          git checkout --force "$MAIN_SHA"
+          cp -r "$RUNNER_TEMP"/_tc_read "$RUNNER_TEMP"/_tc_readG1b "$RUNNER_TEMP"/_tc_readG1c "$RUNNER_TEMP"/_probe .
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
-      - run: uv sync --locked --only-group lint
-      # The hooks run ruff (lint and format), clang-format, the license,
-      # workflow-pin, release-hygiene and classical-remnant checks, and
-      # zizmor offline.
-      - run: uv run --no-sync pre-commit run --all-files --show-diff-on-failure
-      # pre-commit runs zizmor offline; online, it also checks that every
-      # pinned commit belongs to its action's repository.
-      - name: zizmor (online audits)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: uvx zizmor==1.31.1 --no-progress --min-severity medium .github
-
-  # Each leg is built once, here, and its build tree, less the object files,
-  # goes to the leg's jobs of the test job as an artifact; the lit suite and
-  # the runtime host tests run on the fresh tree. On a pull request a leg is
-  # one job: this one builds, then runs the pytest suite and the leg's
-  # checks, and the test job does not run.
-  #
-  # The jobs of a leg run the same steps, each step kept to the parts it
-  # belongs to by PART: "build" (this job on a push to main or a manual
-  # run), "all" (this job on a pull request), "checks" (part 0 of the test
-  # job) and "tests" (its parts 1 to SHARDS).
-  build:
-    name: ${{ github.event_name == 'pull_request' && 'test' || 'build and lit' }} (${{ matrix.platform }}, py${{ matrix.python }})
-    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && needs.changes.outputs.python == 'true' }}
-    needs: changes
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        # Every supported interpreter: the kernel frontend decodes each
-        # version's bytecode, and tests/kernel/test_ir_golden.py checks they
-        # all trace to the same IR. linux-aarch64 runs the oldest and the
-        # newest; the macOS legs are build-macos's. The test job has the same
-        # legs.
-        platform: [linux-x86_64, linux-aarch64]
-        python: ["3.12", "3.13", "3.14", "3.15"]
-        exclude:
-          - { platform: linux-aarch64, python: "3.13" }
-          - { platform: linux-aarch64, python: "3.14" }
-        include:
-          - { platform: linux-x86_64, runner: ubuntu-24.04 }
-          - { platform: linux-aarch64, runner: ubuntu-24.04-arm }
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
-      PART: ${{ github.event_name == 'pull_request' && 'all' || 'build' }}
-    steps: &leg-steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: ${{ matrix.python }}
       - run: uv sync --locked
       - uses: ./.github/actions/mlir-toolchain
-
-      - name: Configure
-        if: env.PART == 'build' || env.PART == 'all'
-        run: uv run --no-sync cmake --preset dev
-
-      - name: Build
-        if: env.PART == 'build' || env.PART == 'all'
-        run: uv run --no-sync cmake --build build/dev
-
-      # The lit suite and the runtime host tests have no level and always
-      # run; the pytest suite runs below.
-      - name: check-pulse (lit and runtime host tests)
-        if: env.PART == 'build' || env.PART == 'all'
-        run: uv run --no-sync cmake --build build/dev --target check-pulse-mlir check-pulse-runtime
-
-      # The jobs of the leg unpack it at the same path, so its absolute
-      # paths hold; nothing rebuilds there.
-      - name: Pack the build tree
-        if: env.PART == 'build'
-        run: tar -cf "$RUNNER_TEMP/build.tar" --exclude='*.o' build/dev
-      - if: env.PART == 'build'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: build-${{ matrix.platform }}-py${{ matrix.python }}
-          path: ${{ runner.temp }}/build.tar
-          if-no-files-found: error
-          retention-days: 3
-
-      - if: env.PART == 'checks' || env.PART == 'tests'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: build-${{ matrix.platform }}-py${{ matrix.python }}
-          path: ${{ runner.temp }}/build
-      - name: Unpack the build tree
-        if: env.PART == 'checks' || env.PART == 'tests'
-        run: tar -xf "$RUNNER_TEMP/build/build.tar"
-
-      # The paths a pull request changes, as the changes action lists them
-      # (.github/actions/changes): pytest reads them as data, and runs the
-      # test files among them beside level 0 (--changed-paths,
-      # tools/ci-changed-tests.py). Without the list the job fails.
-      - name: Paths this pull request changes
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: git diff --name-only --no-renames "$BASE" "$GITHUB_SHA" -- > "$RUNNER_TEMP/changed-paths.txt"
-
-      # As check-pulse runs it (cmake/CudaqPulseTesting.cmake), a failed
-      # test run once more (tests/_run.py). The log ends
-      # with the 30 slowest tests and with the test files of the change that
-      # ran above level 0 and the ones that were left. A push to main and a
-      # manual run take their part of levels 0 to 2 in one worker process per
-      # CPU (pytest-xdist), an idle worker taking tests from a busy one
-      # (worksteal); a pull request stays in one process, which prints the
-      # report of the changed test files. Each test's time and outcome go to
-      # a log as it ends, and a failed test is named as it fails, so a job
-      # cut off by its time limit still says what failed and where the time
-      # went; the log is uploaded whatever the outcome, and
-      # tools/ci/test-durations.py makes tests/durations.json from the logs.
-      - name: pytest
-        if: env.PART == 'tests' || env.PART == 'all'
-        working-directory: build/dev
+      - run: uv run --no-sync cmake --preset dev
+      - run: uv run --no-sync cmake --build build/dev
+      - name: Fuzz (fuzz1, both controllers, kept and written out)
         env:
           PYTHONPATH: ${{ github.workspace }}/build/dev/python
-          # One OpenBLAS and OpenMP thread per worker, in the tests' child
-          # processes too, which run beside the other workers: a worker per
-          # CPU already fills the runner, and each starting a BLAS thread per
-          # CPU as well made the numerical tests 20 to 60 times slower on
-          # Linux. macOS's Accelerate is left as it is: its threads did not
-          # slow the tests there, and one thread made the flux_cz tutorial
-          # script, a child process, run past its 900 s limit (600 to 650 s
-          # without).
+          SEEDS: ${{ inputs.seeds }}
           OMP_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
-          PYTEST_ADDOPTS: >-
-            --durations=30 --level
-            ${{ github.event_name == 'pull_request'
-            && format('0 --changed-paths={0}/changed-paths.txt', runner.temp)
-            || '2 -n auto --dist worksteal' }}
-          # On the command line, not in the options above: a test's child pytest
-          # inherits the environment, and runs its own tests whole.
-          SHARD: >-
-            ${{ github.event_name == 'pull_request' && '1/1'
-            || format('{0}/{1}', matrix.shard, env.SHARDS) }}
-        run: >
-          uv run --no-sync python "$GITHUB_WORKSPACE/tests/_run.py" "$GITHUB_WORKSPACE/tests" -q
-          -m "not gpu" --shard="$SHARD" --durations-log="$RUNNER_TEMP/durations.tsv"
-      - name: Upload the tests' times
-        if: always() && (env.PART == 'tests' || env.PART == 'all')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-durations-${{ matrix.platform }}-py${{ matrix.python }}-${{ matrix.shard || 1 }}
-          path: ${{ runner.temp }}/durations.tsv
-          if-no-files-found: warn
-          retention-days: 30
-
-      # A wheel's tests run from a copy of the test sources outside the
-      # checkout (tests/_sources.py). A test that reads a file the copy does
-      # not hold fails there at collection, which only the wheels workflow
-      # would see; collecting from the copy here catches it on the PR.
-      - name: A wheel's tests collect from their copy
-        if: env.PART == 'checks' || env.PART == 'all'
+        run: |
+          mkdir -p out/fz
+          seq 0 25 $((SEEDS-1)) | xargs -P "$(nproc)" -I{} sh -c \
+            "timeout 1500 uv run --no-sync python -m _tc_read.fuzz1 {} \$(( {} + 25 )) out/fz/c{}.jsonl 2>out/fz/c{}.err || echo 'chunk {} exit' \$? >> out/fz/exits.txt"
+          cat out/fz/c*.jsonl | wc -l
+          cat out/fz/exits.txt 2>/dev/null || true
+      - name: Native first unknown tone vs a scan of the events
+        if: matrix.side == 'branch'
+        env:
+          PYTHONPATH: ${{ github.workspace }}/build/dev/python
+        run: timeout 1800 uv run --no-sync python -m _tc_read.unknown_cmp 0 400 2>&1 | tee out/unknown_cmp.txt || true
+      - name: 1e8-round probes
         env:
           PYTHONPATH: ${{ github.workspace }}/build/dev/python
         run: |
-          copy="$RUNNER_TEMP/wheel-tests"
-          uv run --no-sync python tests/_sources.py copy "$copy"
-          cd "$copy"
-          uv run --no-sync --project "$GITHUB_WORKSPACE" python -m pytest \
-            --collect-only -q -m "not gpu" --level 2 > collected.txt \
-            || { tail -40 collected.txt; exit 1; }
-
-      - name: Every pass has a lit test
-        if: env.PART == 'checks' || env.PART == 'all'
-        run: uv run --no-sync python tools/check-pass-lit-tests.py build/dev/bin/cudaq-pulse-opt
-
-      # The extension's sources keep a form for the limited API, which no
-      # build compiles.
-      - name: The extension compiles against the limited API
-        if: env.PART == 'checks' || env.PART == 'all'
-        run: uv run --no-sync python tools/check-limited-api.py build/dev
-
-      - name: Native exports, sizes and import time
-        if: env.PART == 'checks' || env.PART == 'all'
-        run: uv run --no-sync python tools/check-native-exports.py build/dev/python --max-exports 8
-
-      - name: mypy
-        if: env.PART == 'checks' || env.PART == 'all'
-        run: MYPYPATH=build/dev/python uv run --no-sync mypy -p cudaq_pulse
-
-      - name: Stubs and typed public API
-        if: env.PART == 'checks' || env.PART == 'all'
+          mkdir -p out/big
+          timeout 3600 uv run --no-sync python -m _tc_readG1c.r2 > out/big/G1c_r2.txt 2>&1; echo "EXIT $?" >> out/big/G1c_r2.txt
+          timeout 3600 uv run --no-sync python -m _tc_readG1c.r1 > out/big/G1c_r1.txt 2>&1; echo "EXIT $?" >> out/big/G1c_r1.txt
+          timeout 3600 uv run --no-sync python -m _tc_readG1b.probe > out/big/G1b_probe.txt 2>&1; echo "EXIT $?" >> out/big/G1b_probe.txt
+          for k in 66 300; do
+            timeout 1200 uv run --no-sync python -m _tc_read.split flips 100000000 $k > out/big/split_flips_$k.txt 2>&1; echo "EXIT $?" >> out/big/split_flips_$k.txt
+            timeout 1200 uv run --no-sync python -m _tc_read.split nest 100000000 $k > out/big/split_nest_$k.txt 2>&1; echo "EXIT $?" >> out/big/split_nest_$k.txt
+          done
+          timeout 1200 uv run --no-sync python -m _tc_read.bound > out/big/bound.txt 2>&1; echo "EXIT $?" >> out/big/bound.txt
+          tail -n 3 out/big/*.txt
+      - name: Timings, loops with no held-back change
         env:
-          MYPYPATH: build/dev/python
-          PYTHONPATH: build/dev/python
+          PYTHONPATH: ${{ github.workspace }}/build/dev/python
         run: |
-          uv run --no-sync python -m mypy.stubtest cudaq_pulse --allowlist tools/stubtest-allowlist.txt
-          uv run --no-sync mypy --strict --warn-unused-ignores tests/typing/public_api.py
-
-      # Op counts are gated by the perf-gate job and by
-      # tests/classical/test_no_call_identity.py; the times are informational.
-      - name: Compile-time benchmark (timing)
-        if: env.PART == 'checks' || env.PART == 'all'
-        run: >
-          PYTHONPATH=build/dev/python uv run --no-sync python
-          benchmarks/compiler/compile_time.py --iterations 5
-
-      - name: Pipeline and QEC scaling benchmarks (smoke)
-        if: env.PART == 'checks' || env.PART == 'all'
-        env:
-          PYTHONPATH: build/dev/python
-        run: |
-          uv run --no-sync python benchmarks/compiler/mlir_pipeline_bench.py --repeats 2
-          uv run --no-sync python benchmarks/simulation/qec_scaling.py --distances 3 5 --repeats 1
-          uv run --no-sync python benchmarks/simulation/simulate_scaling.py \
-            --repeats 1 --qudits 1 --levels 2 --rounds 2 --shots 1
-          uv run --no-sync python benchmarks/compiler/controller_export.py --small
-
-      # Scaling guards compare two sizes in one process, so a shared
-      # runner's speed cancels out: a regression fails the job. Every guard
-      # traces kernels, and the tracer decodes each Python version's own
-      # bytecode (kernel/_bytecode_normalize.py), so all of them run once
-      # per version: on every Linux x86-64 leg, the free-threaded one
-      # (test-free-threaded) included, and on macOS (another allocator and
-      # libc). The Linux aarch64 legs run versions an x86-64 leg runs, on
-      # the same libc and allocator; no guard depends on the architecture
-      # (a guard that did would be marked to run there too).
-      - name: Perf guard (scaling and memory)
-        if: (env.PART == 'checks' || env.PART == 'all') && matrix.platform != 'linux-aarch64'
-        run: >
-          PYTHONPATH=build/dev/python uv run --no-sync python -m pytest
-          tests/test_perf_guard.py --run-benchmarks -m scaling -q
-
-      # Times against the checked-in baselines are noisy on shared runners;
-      # a regression is reported as a warning on the run, not a failure.
-      - name: Perf guard (baselines, non-blocking)
-        if: env.PART == 'checks' || env.PART == 'all'
-        id: perf-baselines
-        continue-on-error: true
-        run: >
-          PYTHONPATH=build/dev/python uv run --no-sync python -m pytest
-          tests/test_perf_guard.py --run-benchmarks -m "benchmark and not scaling" -q
-
-      - name: Report a baseline perf regression
-        if: steps.perf-baselines.outcome == 'failure'
-        env:
-          PLATFORM: ${{ matrix.platform }}
-          PYTHON: ${{ matrix.python }}
-        run: >
-          echo "::warning title=Perf guard::tests/test_perf_guard.py is slower
-          than its baseline on $PLATFORM, py$PYTHON; see the
-          'Perf guard (baselines, non-blocking)' step"
-
-      # Editor types, on one leg: kernels type-check clean in Pylance's
-      # default mode (VS Code and VS Code-based editors) and in pyright's
-      # standard mode, with the package installed into a fresh environment
-      # and no configuration; a typo is still reported. The environment is
-      # outside the checkout, holds the files a wheel installs (scikit-build
-      # installs the same component) and none of the build's, and pyright
-      # runs from an empty directory (tools/check-editor-types.py). The
-      # steps come last, so they hide no other step's result.
-      - name: Editor types, install the CudaqPulse component
-        if: matrix.platform == 'linux-x86_64' && matrix.python == '3.12' && (env.PART == 'checks' || env.PART == 'all')
-        run: uv run --no-sync cmake --install build/dev --component CudaqPulse --prefix installed
-      - name: Editor types, fresh environment with cudaq-pulse installed
-        if: matrix.platform == 'linux-x86_64' && matrix.python == '3.12' && (env.PART == 'checks' || env.PART == 'all')
-        run: |
-          uv venv "$RUNNER_TEMP/user"
-          uv pip install --python "$RUNNER_TEMP/user/bin/python" \
-            pyright==1.1.414 "numpy>=2.0" "matplotlib>=3.9"
-          site=$("$RUNNER_TEMP/user/bin/python" -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
-          cp -R installed/. "$site/"
-      - name: Editor types, pyright (off and standard) over the examples and the docs
-        if: matrix.platform == 'linux-x86_64' && matrix.python == '3.12' && (env.PART == 'checks' || env.PART == 'all')
-        run: >
-          python3 tools/check-editor-types.py
-          --python "$RUNNER_TEMP/user/bin/python"
-          --pyright "$RUNNER_TEMP/user/bin/pyright"
-
-  # The macOS leg of the build job, apart so that the Linux legs' tests do
-  # not wait for a macOS runner: Python 3.12, on a pull request and on a
-  # push to main and a manual run. macOS runners are few; the nightly run
-  # (property-nightly.yml) tests macOS with Python 3.13 to 3.15.
-  build-macos:
-    name: ${{ github.event_name == 'pull_request' && 'test' || 'build and lit' }} (macos-aarch64, py${{ matrix.python }})
-    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && needs.changes.outputs.python == 'true' }}
-    needs: changes
-    runs-on: macos-15
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [macos-aarch64]
-        python: ["3.12"]
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
-      PART: ${{ github.event_name == 'pull_request' && 'all' || 'build' }}
-    steps: *leg-steps
-
-  # On a push to main and a manual run, the pytest suite of each leg of the
-  # build job, in SHARDS parts of about equal time (tests/_shard.py,
-  # tests/durations.json), and the leg's checks as part 0. A pull request
-  # runs test level 0 of the pytest suite (CONTRIBUTING.md, Test levels)
-  # on every leg, and with it the test files it adds or changes, up to
-  # level 2 (tools/ci-changed-tests.py), in the build job. Level 3, the
-  # suite under two hash seeds and coverage run every night
-  # (property-nightly.yml).
-  #
-  # A leg's tests wait for every leg's build (a matrix job waits for the
-  # whole matrix it needs), but not for its success: a leg whose build
-  # failed fails at the download, and the other legs still run their tests.
-  test:
-    name: test (${{ matrix.platform }}, py${{ matrix.python }}, ${{ matrix.shard == 0 && 'checks' || format('shard {0}', matrix.shard) }})
-    if: ${{ !cancelled() && !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && github.event_name != 'pull_request' && needs.changes.outputs.python == 'true' }}
-    needs: [changes, build]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        # The legs of the build job; the macOS legs are test-macos's.
-        platform: [linux-x86_64, linux-aarch64]
-        python: ["3.12", "3.13", "3.14", "3.15"]
-        exclude:
-          - { platform: linux-aarch64, python: "3.13" }
-          - { platform: linux-aarch64, python: "3.14" }
-        include:
-          - { platform: linux-x86_64, runner: ubuntu-24.04 }
-          - { platform: linux-aarch64, runner: ubuntu-24.04-arm }
-        # 0 to SHARDS.
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8]
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
-      PART: ${{ matrix.shard == 0 && 'checks' || 'tests' }}
-      SHARDS: 8
-    steps: *leg-steps
-
-  # The macOS legs of the test job, after build-macos.
-  test-macos:
-    name: test (macos-aarch64, py${{ matrix.python }}, ${{ matrix.shard == 0 && 'checks' || format('shard {0}', matrix.shard) }})
-    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && github.event_name != 'pull_request' && needs.changes.outputs.python == 'true' }}
-    needs: [changes, build-macos]
-    runs-on: macos-15
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [macos-aarch64]
-        python: ["3.12"]
-        # As the test job's.
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8]
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
-      PART: ${{ matrix.shard == 0 && 'checks' || 'tests' }}
-      SHARDS: 8
-    steps: *leg-steps
-
-  # The instructions executed by fixed compile, bind, submit, export and
-  # simulate cases, counted by Callgrind, and their program sizes, against
-  # benchmarks/baselines/perf_gate.json (tools/perf-gate.py). Both repeat
-  # exactly between runs, so this job blocks a merge; wall-clock times stay
-  # informational (the test job's perf guard). The counts also depend on the
-  # toolchain, so everything is pinned: the image by digest, with the
-  # compiler and Valgrind of an Ubuntu archive snapshot baked in
-  # (.github/perf-gate, built by perf-gate-image.yml), uv and Python by
-  # version. Changing a pin changes the counts, and the gate fails on
-  # counts from another environment than the baseline's until a new
-  # baseline is taken on the change's branch. A baseline that says "bootstrap": true and has no counts
-  # fails every run but the manual one with perf_baseline, which runs this
-  # job alone, to take a baseline, and fails that one too on main
-  # (CONTRIBUTING.md, The perf gate).
-  # Every change that can move it runs it: the compiler, the runtime and the
-  # Python package (needs.changes.outputs.python covers all three).
-  perf-gate:
-    name: perf gate (instructions and sizes, linux-x86_64)
-    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && needs.changes.outputs.python == 'true' }}
-    needs: changes
-    runs-on: ubuntu-24.04
-    # The tree (about 12 min), a wait for the base measured beside it (at
-    # most 5 min, tools/perf-gate-fetch-base.sh) and, without it, the base
-    # measured here (about 13 min).
-    timeout-minutes: 40
-    # actions: read, to take the base perf-gate-base measured.
-    permissions:
-      contents: read
-      actions: read
-    container:
-      # .github/perf-gate's image (perf-gate-image.yml prints the digest): the
-      # Ubuntu 24.04 base with packages.lock's compiler, Valgrind, git, gh and
-      # python3 installed, so no package server is reached when the gate runs.
-      image: ghcr.io/nvidia/cudaq-pulse/perf-gate@sha256:ced99b381105a44c1f08fc82f8e7cba598e9e484c2f2f65668328443dcd81dfa
-      # Valgrind lays out the program's stack from where its own was put,
-      # so the gate runs it under `setarch -R` (no address randomization),
-      # which Docker's default seccomp profile refuses.
-      options: --security-opt seccomp=unconfined
-    env:
-      UV_COMPILE_BYTECODE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          timeout 1800 uv run --no-sync python _tc_readG1c/bench.py 9 2>&1 | tee out/bench_G1c.txt || true
+          timeout 1800 uv run --no-sync python _tc_readG1b/bench.py 2>&1 | tee out/bench_G1b.txt || true
+          timeout 900 uv run --no-sync python -m _tc_read.v2cost 2>&1 | tee out/v2cost.txt || true
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # The build reads its version from the git tags.
-          fetch-depth: 0
-          persist-credentials: false
-      # The container runs as root on a workspace it does not own, which git
-      # refuses unless it is marked safe (the checkout step marks it only for
-      # itself); the gate compares the change with its base through git.
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.12.23"
-          python-version: "3.12.15"
-      - run: uv sync --locked --no-default-groups --group build
-      - uses: ./.github/actions/mlir-toolchain
-
-      # The gate builds a base it compares by calls the same way (GATE_CMAKE_ARGS),
-      # with the extension's symbols kept so that its functions have names.
-      - name: Build
-        run: uv run --no-sync python tools/perf-gate.py --build build/dev
-
-      # Callgrind runs side by side, each from a starting state of its own
-      # (perf-gate.py STATES, cases.py starting_state): a case's count is
-      # their median, and the summary shows how far they differ (the
-      # spread) next to each case's change. Two native
-      # runs after them count each case's Python work, which the baseline
-      # records and which labels a failure (perf-gate.py --help). A layout
-      # only row is compared with the base the change was applied to, which
-      # the gate measures in this job when such a row fails (--help, base
-      # comparison). A pull request runs on its merge commit, applied to the
-      # tip of its base branch when GitHub made the merge: that is its base,
-      # not the commit the branch began at, which the event names; a push's
-      # base is the previous tip; a run dispatched on a branch other than
-      # main has the branch's merge base with main (none when it takes a
-      # baseline).
-      #
-      # Every run but the one that takes a baseline is strict: it fails
-      # unless the counts were measured, with address randomization off,
-      # against a measured baseline. Without Valgrind or `setarch -R`, or
-      # with a baseline in bootstrap mode, the gate would pass having gated
-      # nothing (perf-gate.py --help).
-      #
-      # The base is measured beside this job, while this job measures the
-      # tree, by the perf-gate-base job on a runner of its own; when a row
-      # needs it, the gate takes that job's artifact (--fetch-base) if it
-      # stands for a base measured here: the same base, judged the same way,
-      # on a host of the same environment, kernel and CPU (perf-gate.py
-      # measured_beside); otherwise it measures the base here, as before.
-      - name: Perf gate
-        env:
-          PERF_BASELINE: ${{ inputs.perf_baseline }}
-          BEFORE: ${{ github.event.before }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          base="$BEFORE"
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then base="$(git rev-parse HEAD^1)"; fi
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ] \
-            && [ "$PERF_BASELINE" != true ]; then
-            base="$(git merge-base HEAD origin/main)"
-          fi
-          strict=yes
-          if [ "$PERF_BASELINE" = true ]; then strict=; fi
-          uv run --no-sync python tools/perf-gate.py \
-            ${strict:+--strict} ${base:+--base-commit "$base"} \
-            --base-measured perf-gate/base \
-            --fetch-base "sh tools/perf-gate-fetch-base.sh perf-gate/base perf-gate-base-" \
-            --out perf-gate/perf_gate.json --dumps perf-gate/callgrind \
-            --summary "$GITHUB_STEP_SUMMARY"
-
-      # This run's measurements in the baseline's format; the summary of a
-      # failed run gives the command that makes them the baseline.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: perf-gate-baseline
-          path: perf-gate/perf_gate.json
+          name: probes-${{ matrix.side }}
+          path: out
           retention-days: 14
 
-      # Callgrind's raw dumps and Valgrind's log for each run, to inspect
-      # the counts (callgrind_annotate reads them).
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: perf-gate-callgrind-dumps
-          path: perf-gate/callgrind
-          if-no-files-found: warn
-          retention-days: 14
-
-  # The perf gate's base, measured on a runner of its own while the gate
-  # measures the tree, as the gate would measure it when a row fails
-  # (perf-gate.py --base-only): on the tree's build when the change keeps
-  # the base's measured code, else built beside it. Its artifact is
-  # perf-gate.py's --base-measured; the gate measures the base itself when
-  # this one does not stand for a base measured there. The same image,
-  # setup and base commit as the perf-gate job.
-  perf-gate-base:
-    name: perf gate base (the change's base, linux-x86_64)
-    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && needs.changes.outputs.python == 'true' }}
-    needs: changes
+  callgrind:
+    name: callgrind (${{ matrix.side }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [branch, main]
     container:
       image: ghcr.io/nvidia/cudaq-pulse/perf-gate@sha256:ced99b381105a44c1f08fc82f8e7cba598e9e484c2f2f65668328443dcd81dfa
       options: --security-opt seccomp=unconfined
-    env:
-      UV_COMPILE_BYTECODE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Main's tree with the probe scripts
+        if: matrix.side == 'main'
+        env:
+          MAIN_SHA: ${{ inputs.main_sha }}
+        run: |
+          cp -r _tc_read _tc_readG1b _tc_readG1c _probe "$RUNNER_TEMP/"
+          git checkout --force "$MAIN_SHA"
+          cp -r "$RUNNER_TEMP"/_tc_read "$RUNNER_TEMP"/_tc_readG1b "$RUNNER_TEMP"/_tc_readG1c "$RUNNER_TEMP"/_probe .
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.23"
           python-version: "3.12.15"
       - run: uv sync --locked --no-default-groups --group build
       - uses: ./.github/actions/mlir-toolchain
-
-      # The perf-gate job's base commit, found as there.
-      - name: Measure the base
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          base="$BEFORE"
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then base="$(git rev-parse HEAD^1)"; fi
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            base="$(git merge-base HEAD origin/main)"
-          fi
-          if [ -n "$base" ]; then
-            uv run --no-sync python tools/perf-gate.py --base-commit "$base" --base-only perf-gate/base
-          fi
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: perf-gate-base-${{ github.run_attempt }}
-          path: perf-gate/base
-          if-no-files-found: ignore
-          retention-days: 3
-
-  # Free-threaded CPython: the extension is built to run without the GIL and
-  # the CPU suite, at the levels of the test job, runs with the GIL off; any
-  # extension that turns it back on fails the job. wheels.yml builds
-  # and tests the cp314t release wheels the same way. Built once, here, as
-  # the build job builds the test job's legs, and on a pull request tested
-  # here too.
-  build-free-threaded:
-    name: ${{ github.event_name == 'pull_request' && 'test' || 'build and lit' }} (linux-x86_64, py3.14t)
-    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && needs.changes.outputs.python == 'true' }}
-    needs: changes
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      PYTHONWARNINGS: "error:The global interpreter lock (GIL) has been enabled:RuntimeWarning"
-      # The type checkers' tests run in the test job (tests/_tools.py).
-      CUDAQ_PULSE_OPTIONAL_TOOLS: pyright,mypy
-      # As the build job's.
-      PART: ${{ github.event_name == 'pull_request' && 'all' || 'build' }}
-    steps: &free-threaded-steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: "3.14t"
-      # The lint and docs tools are checked on the GIL build.
-      - run: uv sync --locked --no-default-groups --group build --group test --group bench
-      - uses: ./.github/actions/mlir-toolchain
-
-      - name: Configure and build
-        if: env.PART == 'build' || env.PART == 'all'
-        run: |
-          uv run --no-sync cmake -S . -B build/dev -G Ninja \
-            -DCUDAQ_PULSE_BUILD_TESTS=ON \
-            -DCUDAQ_PULSE_FREE_THREADED=ON \
-            -DPython3_EXECUTABLE="$PWD/.venv/bin/python"
-          uv run --no-sync cmake --build build/dev
-
-      - name: Import without enabling the GIL
-        if: env.PART == 'build' || env.PART == 'all'
-        env:
-          PYTHONPATH: build/dev/python
-        run: >
-          .venv/bin/python -c "import sys, sysconfig, cudaq_pulse;
-          assert sysconfig.get_config_var('Py_GIL_DISABLED'), 'not a free-threaded interpreter';
-          assert not sys._is_gil_enabled(), 'importing cudaq_pulse enabled the GIL'"
-
-      - name: check-pulse (lit and runtime host tests)
-        if: env.PART == 'build' || env.PART == 'all'
-        run: uv run --no-sync cmake --build build/dev --target check-pulse-mlir check-pulse-runtime
-
-      - name: Pack the build tree
-        if: env.PART == 'build'
-        run: tar -cf "$RUNNER_TEMP/build.tar" --exclude='*.o' build/dev
-      - if: env.PART == 'build'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: build-linux-x86_64-py3.14t
-          path: ${{ runner.temp }}/build.tar
-          if-no-files-found: error
-          retention-days: 3
-
-      - if: env.PART == 'tests'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: build-linux-x86_64-py3.14t
-          path: ${{ runner.temp }}/build
-      - name: Unpack the build tree
-        if: env.PART == 'tests'
-        run: tar -xf "$RUNNER_TEMP/build/build.tar"
-
-      # As the build job.
-      - name: Paths this pull request changes
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: git diff --name-only --no-renames "$BASE" "$GITHUB_SHA" -- > "$RUNNER_TEMP/changed-paths.txt"
-
-      # Level 0 and the test files of the change for a pull request, levels
-      # 0 to 2 otherwise, as the build and test jobs. Level 0 holds three
-      # tests of tests/test_threads.py: concurrent compiles, and the kernel
-      # cache and the target cache filled from several threads at once.
-      - name: pytest
-        if: env.PART == 'tests' || env.PART == 'all'
-        working-directory: build/dev
+      - run: uv run --no-sync python tools/perf-gate.py --build build/dev
+      - name: Callgrind, per v2 export and per lower() (N=20 minus N=0)
         env:
           PYTHONPATH: ${{ github.workspace }}/build/dev/python
-          # As the build job's.
-          OMP_NUM_THREADS: "1"
-          OPENBLAS_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
-          PYTEST_ADDOPTS: >-
-            --durations=30 --level
-            ${{ github.event_name == 'pull_request'
-            && format('0 --changed-paths={0}/changed-paths.txt', runner.temp)
-            || '2 -n auto --dist worksteal' }}
-          # On the command line, not in the options above: a test's child pytest
-          # inherits the environment, and runs its own tests whole.
-          SHARD: >-
-            ${{ github.event_name == 'pull_request' && '1/1'
-            || format('{0}/{1}', matrix.shard, env.SHARDS) }}
-        run: >
-          uv run --no-sync python "$GITHUB_WORKSPACE/tests/_run.py" "$GITHUB_WORKSPACE/tests" -q
-          -m "not gpu" --shard="$SHARD" --durations-log="$RUNNER_TEMP/durations.tsv"
-      - name: Upload the tests' times
-        if: always() && (env.PART == 'tests' || env.PART == 'all')
+        run: |
+          mkdir -p out
+          py="$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
+          for prog in nested3 qec_rounds many_loops nested_retune walked_small; do
+            for what in v2 lower; do
+              for n in 0 20; do
+                setarch -R valgrind --tool=callgrind --callgrind-out-file="out/cg_${prog}_${what}_${n}.out" \
+                  "$py" _probe/nest1.py "$prog" "$n" "$what" > /dev/null 2> "out/cg_${prog}_${what}_${n}.log" || echo "FAILED $prog $what $n"
+              done
+              a=$(grep -m1 '^totals:' "out/cg_${prog}_${what}_0.out" | awk '{print $2}')
+              b=$(grep -m1 '^totals:' "out/cg_${prog}_${what}_20.out" | awk '{print $2}')
+              echo "$prog $what per-call $(( (b - a) / 20 ))" | tee -a out/per_call.txt
+            done
+          done
+      - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-durations-linux-x86_64-py3.14t-${{ matrix.shard || 1 }}
-          path: ${{ runner.temp }}/durations.tsv
-          if-no-files-found: warn
-          retention-days: 30
+          name: callgrind-${{ matrix.side }}
+          path: out
+          retention-days: 14
 
-      # As the build job's: every scaling guard, with the GIL off, whose
-      # locks the GIL build does not take; once, in part 1 or in the one job
-      # of a pull request.
-      - name: Perf guard (scaling and memory)
-        if: env.PART == 'all' || (env.PART == 'tests' && matrix.shard == 1)
-        run: >
-          PYTHONPATH=build/dev/python uv run --no-sync python -m pytest
-          tests/test_perf_guard.py --run-benchmarks -m scaling -q
-
-  # As the test job, on a push to main and a manual run.
-  test-free-threaded:
-    name: test (linux-x86_64, py3.14t, shard ${{ matrix.shard }})
-    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && github.event_name != 'pull_request' && needs.changes.outputs.python == 'true' }}
-    needs: [changes, build-free-threaded]
+  compare:
+    needs: [probes, callgrind]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        # The test job's parts 1 to SHARDS.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
-    env:
-      PYTHONWARNINGS: "error:The global interpreter lock (GIL) has been enabled:RuntimeWarning"
-      CUDAQ_PULSE_OPTIONAL_TOOLS: pyright,mypy
-      PART: tests
-      SHARDS: 8
-    steps: *free-threaded-steps
-
-  # The oldest compilers the build supports, Ubuntu 22.04's GCC 11 and
-  # Clang 14, which lack parts of C++20 the newer ones have (Clang 14 cannot
-  # capture a structured binding in a lambda; GCC 11 misparses a member
-  # template called through one in a class template). Build and lit only.
-  old-compilers:
-    name: build and lit (linux-x86_64, ${{ matrix.compiler }})
-    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && needs.changes.outputs.native == 'true' }}
-    needs: changes
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { compiler: gcc-11, cc: gcc-11, cxx: g++-11 }
-          - { compiler: clang-14, cc: clang-14, cxx: clang++-14 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          python-version: "3.12"
-      - run: uv sync --locked --no-default-groups --group build --group test
-      - uses: ./.github/actions/mlir-toolchain
-
-      - name: Configure and build
-        env:
-          CC: ${{ matrix.cc }}
-          CXX: ${{ matrix.cxx }}
+          path: art
+      - name: Compare
         run: |
-          uv run --no-sync cmake -S . -B build/dev -G Ninja \
-            -DCUDAQ_PULSE_BUILD_TESTS=ON \
-            -DPython3_EXECUTABLE="$PWD/.venv/bin/python"
-          uv run --no-sync cmake --build build/dev -j 4
-
-      - name: lit
-        run: uv run --no-sync cmake --build build/dev --target check-pulse-mlir
-
-  # A change to the pages or to a file that tests read (the README, the
-  # changelog, the contributing guide, the license files) and to nothing
-  # wider: the tests that read them, once, at every level. A wider change
-  # runs them in every test job, at the levels that job runs.
-  # tests/test_ci_changes.py holds this list against the tests.
-  test-docs:
-    name: test (the pages' tests, linux-x86_64, py3.12)
-    if: >-
-      ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline &&
-      needs.changes.outputs.docs == 'true' && needs.changes.outputs.python != 'true' }}
-    needs: changes
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: "3.12"
-      - run: uv sync --locked
-      - uses: ./.github/actions/mlir-toolchain
-      - name: Configure
-        run: uv run --no-sync cmake --preset dev
-      - name: Build
-        run: uv run --no-sync cmake --build build/dev
-      - name: The tests that read the pages
-        env:
-          PYTHONPATH: build/dev/python
-        run: >-
-          PATH="$PWD/build/dev/bin:$PATH" uv run --no-sync python -m pytest
-          tests/test_tutorials.py tests/test_tutorial_scripts.py tests/test_tutorial_figures.py
-          tests/test_examples.py tests/test_conventions.py tests/test_transmon_surface17_page.py
-          tests/test_cat_qubits_page.py tests/test_cat_chain_page.py tests/test_neutral_atoms_page.py
-          tests/test_atom_array_page.py
-          tests/test_targets.py
-          tests/test_docs_visuals.py tests/test_release_tools.py tests/test_readme_example.py
-          tests/test_scheduling_page.py tests/test_exposure.py tests/test_sequencer_backend_example.py
-          tests/test_writing_backends_page.py
-          tests/test_api_docs.py tests/test_quantum_system_components_page.py
-          tests/test_simulation_page.py
-          tests/test_error_codes.py tests/test_third_party_notices.py
-          tests/test_ci_changes.py tests/test_perf_gate.py
-          -q -m "not gpu" -p no:cacheprovider
-
-  # The check of this workflow to require on main. It always runs, and holds
-  # the run to the plan the classifier's answers give (tools/ci-ok.py): every
-  # job the change needs succeeded and every other job was skipped. A needed
-  # job that was skipped, cancelled or failed fails it, and so does a
-  # classifier that did not succeed or did not answer. It has the required
-  # name only for a pull request and for main: a pull-request/<N> branch and
-  # a perf-baseline run test only a part, on a commit that may be a pull
-  # request's head, and must not stand in for the real one.
-  ci-ok:
-    name: >-
-      ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
-      && !inputs.perf_baseline && 'ci-ok' || 'ci-ok (a partial run, not the required check)' }}
-    if: ${{ always() }}
-    needs: [changes, lint, build, build-macos, test, test-macos, test-docs, perf-gate, perf-gate-base, build-free-threaded, test-free-threaded, old-compilers]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Every job the change needs passed
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-          GPU_ONLY: ${{ startsWith(github.ref, 'refs/heads/pull-request/') }}
-          PERF_BASELINE: ${{ inputs.perf_baseline }}
-          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
-        run: python3 tools/ci-ok.py summary
-
-  # A source build with GPU support and the GPU tests (gpu-tests.yml), in the
-  # CUDA 12.9 development image on a GPU runner, once the GPU_RUNNERS
-  # repository variable names the GPU runners: on pushes to main and
-  # pull-request/<N>, and on manual runs with `gpu`. The CPU suites run in
-  # the jobs above. Releases are gated by gpu-install-test in wheels.yml.
-  gpu:
-    if: >-
-      vars.GPU_RUNNERS != '' &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.gpu))
-    uses: ./.github/workflows/gpu-tests.yml
-    with:
-      source: build
+          {
+            echo '```'
+            mkdir -p cmp/br cmp/mn
+            cp art/probes-branch/fz/c*.jsonl cmp/br/ ; cp art/probes-main/fz/c*.jsonl cmp/mn/
+            python3 _tc_read/summarize.py br mn cmp
+            python3 _probe/fzcmp.py cmp/mn cmp/br
+            echo "== callgrind branch"; cat art/callgrind-branch/per_call.txt
+            echo "== callgrind main"; cat art/callgrind-main/per_call.txt
+            echo '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
