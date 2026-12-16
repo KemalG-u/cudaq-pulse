@@ -117,7 +117,7 @@ counted = pulse.simulate(
     displace_and_count, storage, shots_count=2000, seed=11
 )
 outcomes = {
-    branch.levels[0]: branch.probability for branch in counted.branches
+    branch.outcomes[0]: branch.probability for branch in counted.branches
 }
 for n in range(8):
     print(

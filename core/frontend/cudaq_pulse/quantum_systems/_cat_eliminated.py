@@ -183,6 +183,7 @@ def simulate_eliminated(compiled: Any, target: Any, mapping: Any = None, **optio
         records=None,
         times_ns=(t_start, t_end),
         _states=[rho],
+        _labels=compiled.quantum_system,
     )
     vars(result)["_model"] = model
     return result

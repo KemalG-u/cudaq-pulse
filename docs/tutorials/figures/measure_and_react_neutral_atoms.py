@@ -82,8 +82,8 @@ def atom_reset_branches(page) -> None:
     first: dict[int, float] = {}
     both: dict[tuple[int, int], float] = {}
     for b in result.branches:
-        first[b.levels[0]] = first.get(b.levels[0], 0.0) + b.probability
-        both[b.levels] = both.get(b.levels, 0.0) + b.probability
+        first[b.outcomes[0]] = first.get(b.outcomes[0], 0.0) + b.probability
+        both[b.outcomes] = both.get(b.outcomes, 0.0) + b.probability
     outcomes, leaves = sorted(first), sorted(both)
 
     def fmt(x: float) -> str:

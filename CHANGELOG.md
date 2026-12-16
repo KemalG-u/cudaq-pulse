@@ -2132,7 +2132,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 - **`Event.PLAY` and `Capability.PLAY` are `Event.DRIVE` and
   `Capability.DRIVE`.** They print `drive`; their `value` stays `"play"`,
-  the word the `/2` export writes.
+  the word the `/2` export writes. `Event("drive")` and
+  `Capability("drive")` give the same members as `"play"`.
+- **Under a readout model, `Branch.levels` holds the true levels.** It held
+  the reported ones; use `Branch.outcomes` for what the readouts gave the
+  program. Under ideal readout the two are the same.
 - **RK4 on the density matrix takes fewer array operations a step.** A
   register too large for a kept map (more than 4 levels in all) steps its
   driven stretches with RK4 on the state; each Lindbladian there is now

@@ -374,7 +374,7 @@ it.
 
    result = pulse.simulate(scheduled, initial_state=plus, latency_branching=True)
    for branch in result.branches:
-       print(branch.levels, branch.probability, branch.answers("decode"))
+       print(branch.outcomes, branch.probability, branch.answers("decode"))
 
 - ``handlers={"decode": fn}`` replaces a function's body in every version
   of it, or provides one for a function declared with
@@ -390,8 +390,9 @@ it.
 - ``readout="model"`` reports outcomes through each qudit's confusion
   matrix; ``"model_with_decay"`` reports the same, and differs in the IQ
   points below.
-  Calls and branches see the reported outcome; the state is projected on the
-  true one, which ``result.true_records`` holds for each shot.
+  Measured ifs, calls and each branch's ``outcomes`` see the reported
+  outcome; the state is projected on the true one, which each branch's
+  ``levels`` and ``result.true_records`` (for each shot) hold.
 - A function that takes IQ points (``complex`` or ``list[complex]``) gets
   them synthesized per shot from a
   dispersive readout model, from the frequency of each readout's tone and

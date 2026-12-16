@@ -111,7 +111,7 @@ counted = pulse.simulate(
     displace_and_count, storage, shots_count=2000, seed=11
 )
 outcomes = {
-    branch.levels[0]: branch.probability for branch in counted.branches
+    branch.outcomes[0]: branch.probability for branch in counted.branches
 }
 for n in range(8):
     print(
@@ -433,7 +433,7 @@ for name, state in states.items():
         dt_ns=0.25,
     )
     read_one[name] = sum(
-        b.probability for b in result.branches if b.levels[0] == 1
+        b.probability for b in result.branches if b.outcomes[0] == 1
     )
     print(f"{name:9s}: P(ancilla reads 1) = {read_one[name]:.4f}")
 

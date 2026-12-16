@@ -124,7 +124,7 @@ for name, state in states.items():
         dt_ns=0.25,
     )
     read_one[name] = sum(
-        b.probability for b in result.branches if b.levels[0] == 1
+        b.probability for b in result.branches if b.outcomes[0] == 1
     )
     print(f"{name:9s}: P(ancilla reads 1) = {read_one[name]:.4f}")
 

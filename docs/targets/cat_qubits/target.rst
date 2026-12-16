@@ -358,7 +358,7 @@ turn and a readout, about ``pi / chi`` in all, |c-parity-ns| for a shift
            parity, storage, ancilla,
            initial_state=np.kron([1.0, 0.0], state), dt_ns=0.25,
        )
-       reads_one = sum(b.probability for b in result.branches if b.levels[0] == 1)
+       reads_one = sum(b.probability for b in result.branches if b.outcomes[0] == 1)
        print(f"{name}: the ancilla reads 1 with probability {reads_one:.3f}")
 
 .. code-block:: text

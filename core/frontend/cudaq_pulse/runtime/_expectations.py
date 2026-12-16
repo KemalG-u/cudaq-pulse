@@ -421,10 +421,16 @@ def _simulated(
         weight = float(np.real(np.trace(density)))
         weights.append(weight)
         # The level each measured qudit was in, beside what it reported.
-        true = [-1] * len(measurements)
-        for key, _ in path:
-            true[column[key]] = truth[key]
-        out_branches.append(Branch(tuple(true), weight, (), tuple(outcomes)))
+        reported = tuple(outcomes)
+        if model is None:
+            # Ideal readout: the levels are what was reported, one tuple.
+            true = outcomes
+            out_branches.append(Branch(reported, weight, (), reported))
+        else:
+            true = [-1] * len(measurements)
+            for key, _ in path:
+                true[column[key]] = truth[key]
+            out_branches.append(Branch(tuple(true), weight, (), reported))
         if true_rows is not None:
             true_rows.append(true)
     shots = None
@@ -458,6 +464,7 @@ def _simulated(
         times_ns=(t_start, t_end),
         true_records=true_records,
         _states=[leaf for leaf, _, _, _ in leaves],
+        _labels=lowered.quantum_system,
     )
     numbers = sorted({s.number for s in stops})
     table = np.full((len(leaves), len(numbers)), np.nan, dtype=np.complex128)

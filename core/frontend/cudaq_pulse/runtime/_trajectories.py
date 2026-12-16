@@ -631,6 +631,7 @@ def simulate_trajectories(
         branches=[Branch((), 1.0)],
         records=np.zeros((shots_count, 0), dtype=np.int64),
         times_ns=(t_start, t_end),
+        _labels=compiled.quantum_system,
     )
     result._projectors = projectors
     result._trajectories = shots_count

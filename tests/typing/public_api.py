@@ -195,7 +195,7 @@ assert_type(pulse.simulate(lowered, t_end=40 * pulse.ns, dt_ns=0.5), pulse.Simul
 assert_type(pulse.simulate(rabi, dev.qudits[0], 0.5), pulse.SimulationResult)
 assert_type(pulse.simulate(compiled, dev.qudits[0], 0.5), pulse.SimulationResult)
 simulated = pulse.simulate(lowered, shots_count=10)
-kept = simulated.postselect(lambda branch: branch.levels[0] == 0)
+kept = simulated.postselect(lambda branch: branch.outcomes[0] == 0)
 assert_type(kept, pulse.SimulationResult)
 assert_type(kept.acceptance, float)
 simulated.postselect(lambda branch: branch.answers("decode")[-1])

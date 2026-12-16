@@ -166,6 +166,12 @@ class Branch(_Printable):
         set_(self, "calls", calls)
         set_(self, "outcomes", outcomes or levels)
 
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # A branch pickled before it had outcomes reported its levels.
+        self.__dict__.update(state)
+        if "outcomes" not in state:
+            object.__setattr__(self, "outcomes", self.levels)
+
     def __repr__(self) -> str:
         # The constructor call, without calls or outcomes it does not have.
         parts = [f"levels={self.levels!r}", f"probability={self.probability!r}"]
@@ -218,14 +224,16 @@ class SimulationResult(_Printable):
     left out, with their couplings, as classical spectators in their ground
     state. ``measurements`` lists every measurement any path made, in the order of
     their end times; ``branches`` holds one ``Branch`` per path, with its
-    measured levels (one per entry of ``measurements``, -1 where that path
-    did not measure), its probability and its classical calls.
-    ``records`` holds one row of levels per shot, -1 where the shot did not
-    take the measurement, and ``returned`` what the kernel returned, for all
-    shots. The levels are those reported: with a readout model
-    (``simulate(readout=...)``) a level may be reported as another, and
-    ``true_records`` holds, row for row, the level each measured qudit was
-    in (with ``readout="ideal"`` it is ``records``). With
+    ``outcomes`` (the levels reported, one per entry of ``measurements``, -1
+    where that path did not measure), its ``levels`` (the levels the
+    measured qudits were in), its probability and its classical calls.
+    ``records`` holds one row of reported levels per shot, -1 where the shot
+    did not take the measurement, and ``returned`` what the kernel returned,
+    for all shots. With a readout model (``simulate(readout=...)``) a level
+    may be reported as another: measured ifs, calls and ``records`` see the
+    ``outcomes``, and ``true_records`` holds, row for row, the level each
+    measured qudit was in (with ``readout="ideal"`` it is ``records``, and
+    each branch's ``levels`` are its ``outcomes``). With
     ``branches="sampled"``, ``branches`` holds the branches the shots took,
     each with the fraction of shots that took it, and the state is their
     average. ``postselect`` gives the result over the branches a test
@@ -741,10 +749,11 @@ def simulate(
         mapping from qudits (quantum system indices or handles) to confusion
         matrices, as ``readout={q: [[0.98, 0.02], [0.1, 0.9]]}``, reports
         those qudits through the matrices given and the others as
-        ``"model"`` does; each row must be a distribution. Branches,
-        measured ifs, calls and ``records`` see the reported level,
-        whatever the matrix's size, the state is projected on the true one,
-        and ``result.true_records`` holds the true levels of each shot. A
+        ``"model"`` does; each row must be a distribution. Measured
+        ifs, calls, ``records`` and each branch's ``outcomes`` see the
+        reported level, whatever the matrix's size; the state is projected
+        on the true one, each branch's ``levels`` hold the true levels and
+        ``result.true_records`` the true levels of each shot. A
         call that takes IQ points (``complex`` or ``list[complex]``) gets
         points synthesized per shot from each readout's tone's frequency and
         its pulse's amplitude (``IQModel``). The true level is taken at the
@@ -2028,18 +2037,20 @@ def _simulate_tree(
         for key, k in leaf.path:
             outcomes[column[key]] = k
         # The level each measured qudit was in; under a readout model the
-        # path holds what was reported.
-        true = list(outcomes)
-        truth = leaf.truth or {}
-        for key, k in leaf.path:
-            true[column[key]] = truth[key][0] if key in truth else k
+        # path holds what was reported. Without one the two are one tuple.
+        reported = tuple(outcomes)
+        truth = leaf.truth
+        if truth:
+            true = list(outcomes)
+            for key, _ in leaf.path:
+                if key in truth:
+                    true[column[key]] = truth[key][0]
+            levels = tuple(true)
+        else:
+            true = outcomes
+            levels = reported
         branches.append(
-            Branch(
-                tuple(true),
-                float(np.real(np.trace(density))),
-                tuple(leaf.calls),
-                tuple(outcomes),
-            )
+            Branch(levels, float(np.real(np.trace(density))), tuple(leaf.calls), reported)
         )
         rows.extend([outcomes] * leaf.count)
         if true_rows is not None:
