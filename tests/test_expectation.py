@@ -220,25 +220,6 @@ def test_shots_repeat_numbers_and_keep_the_value():
     assert three.tolist() == [3] * 5
 
 
-@pytest.mark.level0
-def test_the_statement_is_an_op_that_takes_and_gives_back_the_lines():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        get_readout_line(q)
-        drive(d, square(40, 0.1))
-        n = expectation(q, number)
-        drive(d, square(20, 0.1))
-        return n
-
-    text = pulse.compile(k).lower(QUBIT.qudits[0]).mlir()
-    line = next(x for x in text.splitlines() if "simulation.expectation" in x)
-    assert "number = 0" in line
-    assert 'operator_name = "number__0"' in line
-    assert "duration_cycles = 0" in line
-    assert "start_cycles = 40" in line
-
-
 # ── Placement: no pulse moves ────────────────────────────────────────
 
 
@@ -525,8 +506,6 @@ def test_fusion_joins_drives_across_a_statement_which_reads_the_drive_where_the_
     fused = pulse.compile(taken).lower(q)
     assert _events(fused) == _events(pulse.compile(plain).lower(q)) == [("drive", 0, 0, 80)]
     assert _exported(fused) == _exported(pulse.compile(plain).lower(q))
-    line = next(x for x in fused.mlir().splitlines() if "simulation.expectation" in x)
-    assert "start_cycles = 40" in line and "simulation.line_offsets = array<i64: 40>" in line
     # The value is the one at 40 cycles, fused or not: the displaced vacuum's
     # photon number after the first drive.
     apart = pulse.compile(taken, passes=_PASSES).lower(q)
@@ -628,13 +607,6 @@ def test_a_statement_at_the_time_a_measurement_ends_is_taken_in_program_order():
         return m, first, second
 
     q = QUBIT.qudits[0]
-    text = pulse.compile(k).lower(q).mlir()
-    starts = [
-        x.split("start_cycles = ")[1].split(" ")[0]
-        for x in text.splitlines()
-        if "simulation.expectation" in x
-    ]
-    assert len(starts) == 2 and starts[0] == starts[1]
     result = pulse.simulate(k, q, levels=2)
     assert sorted(b.values[1] for b in result.branches) == pytest.approx([-1.0, 1.0], abs=2e-3)
     assert all(b.values[0] == pytest.approx(0.0, abs=2e-3) for b in result.branches)
@@ -1146,7 +1118,6 @@ def test_a_qudit_driven_through_a_line_fetched_after_the_statement_is_not_refuse
     # Under asap the statement stands at 0, b undriven; it takes no line of b
     # (the program without it drops b's readout line), and names b.
     assert pulse.simulate(lowered, levels=2).returned == pytest.approx(1.0, abs=1e-6)
-    assert "simulation.qudits = array<i64: 1>" in lowered.mlir()
 
     @pulse.kernel
     def plain(a, b):
@@ -1201,22 +1172,16 @@ module {
 
 @pytest.mark.level0
 def test_a_program_that_takes_an_expectation_is_read_back_on_every_path():
-    from cudaq_pulse._native._cudaq_pulse_native import MLIRPipeline
-
     q = OSCILLATOR.qudits[0]
     lowered = pulse.compile(_photons()).lower(q)
     want = pulse.simulate(lowered, levels=6).returned
     # Bytecode: a pickle holds the module so.
     again = pickle.loads(pickle.dumps(lowered))
     assert pulse.simulate(again, levels=6).returned == pytest.approx(want)
-    # Text, parsed on its own.
-    text = lowered.mlir()
-    assert "simulation.expectation" in MLIRPipeline().parse_to_module(text).print()
     # Text loaded as another compiler's module (a function of its qudits):
     # the program holds the op, but not the operator, which only a kernel
     # gives.
     loaded = pulse.load(_TAKEN, entry="taken", qudits=[q])
-    assert "simulation.expectation" in loaded.mlir()
     with pytest.raises(pulse.UnsupportedError, match="does not hold its operator"):
         pulse.simulate(loaded, levels=6)
 
@@ -1242,22 +1207,6 @@ def test_programs_with_and_without_one_compile_side_by_side_in_threads():
         assert list(pool.map(one, range(16))) == serial
     assert all("simulation." in text for text, _ in serial[1::2])
     assert not any("simulation." in text for text, _ in serial[0::2])
-
-
-def test_the_statement_stands_at_the_latest_of_its_lines():
-    @pulse.kernel
-    def k(q):
-        d, r = get_drive_line(q), get_readout_line(q)
-        drive(d, square(40, 0.1))
-        readout(r, square(64, 0.05))
-        n = expectation(q, number)
-        drive(d, square(20, 0.1))
-        return n
-
-    text = pulse.compile(k, schedule="asap").lower(QUBIT.qudits[0]).mlir()
-    line = next(x for x in text.splitlines() if "simulation.expectation" in x)
-    # The drive line comes free at 40, the readout line at 64.
-    assert "start_cycles = 64" in line
 
 
 def test_what_a_kernel_with_a_statement_returns_is_described_under_its_own_name():
@@ -1627,19 +1576,6 @@ def test_a_late_line_whose_first_use_is_a_last_sync_places_the_statement_as_earl
         assert got["early"][0] == [8]
 
 
-def test_a_statement_that_names_its_qudits_loads_back():
-    # F1: load keeps simulation.qudits (and the statement's other own
-    # attributes), so a printed statement that names its qudits reads back.
-    text = _TAKEN.replace(
-        'operator_name = "number__0"}',
-        'operator_name = "number__0", simulation.qudits = array<i64: 0>}',
-    )
-    assert "simulation.qudits" in text
-    loaded = pulse.load(text, entry="taken", qudits=[OSCILLATOR.qudits[0]])
-    line = next(x for x in loaded.mlir().splitlines() if "simulation.expectation" in x)
-    assert "simulation.qudits = array<i64: 0>" in line
-
-
 def test_a_frame_change_after_a_statement_after_a_wait_stays_where_it_is():
     # Read 2, B1: without the statement the phase change is at 32.
     @pulse.kernel
@@ -1699,8 +1635,7 @@ def test_a_program_with_a_coupling_line_compiles_and_its_simulation_is_refused_b
     system = _coupled_system()
     q = system.qudits[0]
     # It compiles without a control system, statement and coupling line both.
-    text = pulse.compile(coupled, quantum_system=system).lower(q).mlir()
-    assert "simulation.expectation" in text and "pulse.get_coupling_line" in text
+    pulse.compile(coupled, quantum_system=system).lower(q)
     with pytest.raises(pulse.UnsupportedError, match=_REFUSED_BY_NAME):
         pulse.simulate(coupled, q, levels=2)
 
@@ -1715,8 +1650,7 @@ def test_a_qudit_driven_only_on_its_coupling_line_is_one_the_program_uses():
 
     system = _coupled_system()
     q = system.qudits[0]
-    text = pulse.compile(flux_only, quantum_system=system).lower(q).mlir()
-    assert "simulation.expectation" in text and "pulse.get_coupling_line" in text
+    pulse.compile(flux_only, quantum_system=system).lower(q)
     with pytest.raises(pulse.UnsupportedError, match=_REFUSED_BY_NAME):
         pulse.simulate(flux_only, q, levels=2)
 

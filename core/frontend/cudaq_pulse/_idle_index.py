@@ -12,6 +12,10 @@ from bisect import bisect_left, bisect_right
 from typing import TYPE_CHECKING
 
 from . import _idle_windows as _windows
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

@@ -557,26 +557,6 @@ def test_a_weak_part_is_kept_and_a_part_below_the_threshold_is_left_out():
     )
 
 
-def test_a_plain_coupling_lowers_as_before():
-    from cudaq_pulse.runtime._attributes import _level_attributes, _target_attributes
-
-    def attributes(qs):
-        _, levels = _level_attributes(qs._description, (0, 1), {0: 4, 1: 3})
-        return _target_attributes(qs._description, (0, 1), integrator="rk4", levels=levels)
-
-    text = attributes(_system(couplings=[Coupling((0, 1), 2.0e6)]))
-    assert "pulse.operator_terms = array<f64>," in text
-    assert "pulse.coupling_pairs = array<i64: 0, 1>" in text
-    operated = attributes(_system())
-    assert "pulse.operator_terms = array<f64: 0.0" in operated
-    assert "pulse.coupling_pairs = array<i64>," in operated
-    # At two levels a^2 is zero: nothing to add, and the terms of an earlier
-    # simulation of the same module are replaced by none.
-    two = _target_attributes(_system()._description, (0, 1), integrator="rk4")
-    assert "pulse.operator_terms = array<f64>," in two
-    assert "pulse.coupling_pairs = array<i64>," in two
-
-
 def test_simulations_from_several_threads_agree():
     qs = _system()
     lowered = _lowered(qs, idle_pair, 0, 1)

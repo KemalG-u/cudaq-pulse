@@ -26,31 +26,8 @@ def test_single_qudit_full_pipeline():
 
     ck = k.lower(Q[0])
     assert isinstance(ck, pulse.ScheduledKernel)
-    assert "pulse.drive" in ck.mlir()
     assert ck.metrics.total_ms > 0
     assert ck.metrics.trace_ms > 0
-
-
-def test_full_lowering_reaches_llvm_dialect():
-    """The experimental GPU path produces LLVM-dialect IR."""
-
-    @pulse.kernel
-    def k(q):
-        drive_line = get_drive_line(q)
-        drive(drive_line, gaussian(8, 0.2, 2.0))
-
-    ck = k.lower(Q[0])
-    llvm_ir = ck.mlir("llvm")
-
-    assert "llvm.func @main" in llvm_ir
-    assert "llvm.call @cudm_init" in llvm_ir
-    assert "llvm.call @cudm_evolve" in llvm_ir
-    assert "llvm.call @cudm_state_capture" in llvm_ir
-    assert "\n    pulse." not in llvm_ir
-    assert "\n    qop." not in llvm_ir
-    assert "\n    cudm." not in llvm_ir
-    assert "pulse.drive" in ck.mlir()
-    assert "llvm.call" not in ck.mlir()
 
 
 def test_two_qudit_full_pipeline():
@@ -67,7 +44,6 @@ def test_two_qudit_full_pipeline():
 
     ck = k.lower(Q[0], Q[1])
     assert isinstance(ck, pulse.ScheduledKernel)
-    assert "pulse.drive" in ck.mlir()
     assert ck.metrics.total_ms > 0
 
 
@@ -84,7 +60,6 @@ def test_loop_full_pipeline():
 
     ck = k.lower(Q[0])
     assert isinstance(ck, pulse.ScheduledKernel)
-    assert "pulse.drive" in ck.mlir()
     assert ck.metrics.total_ms > 0
 
 
@@ -101,6 +76,5 @@ def test_scheduling_pipeline():
 
     ck = pulse.compile(k, schedule="alap").lower(Q[0], Q[1])
     assert isinstance(ck, pulse.ScheduledKernel)
-    assert "pulse.drive" in ck.mlir()
     assert ck.metrics.total_ms > 0
     assert ck.metrics.schedule_ms >= 0

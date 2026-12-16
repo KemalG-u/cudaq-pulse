@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 from typing import Any
 
+from .._errors import _hide
 from ..kernel import _bytecode_normalize as _bc
 from ._infer import (
     _EXIT,
@@ -35,6 +36,9 @@ from ._infer import (
     _State,
     _why,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # ── Instructions ────────────────────────────────────────────────────────────
 

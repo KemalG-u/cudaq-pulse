@@ -20,7 +20,7 @@ import sys
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
-from .._errors import CompilationError, NotFoundError, UnsupportedError
+from .._errors import CompilationError, NotFoundError, UnsupportedError, _hide
 from ._acquire import _WF_SCALE_COMPLEX
 from .ir_builder import IRValue
 from .packed_ir_builder import (
@@ -42,6 +42,9 @@ from .packed_ir_builder import (
     PackedIRBuilder,
     _header,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._emitter import PulseIREmitter

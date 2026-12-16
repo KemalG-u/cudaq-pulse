@@ -10,9 +10,12 @@ from __future__ import annotations
 from typing import Any
 
 from .._device import Qudit
-from .._errors import InternalError
+from .._errors import InternalError, _hide
 from ._emitter import _ACQUIRES
 from .ir_builder import CompilationError, IRValue
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 _BOUND = (
     "binds its qudits at each call (parameters annotated Qudit or Register), so it names "

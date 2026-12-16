@@ -28,8 +28,8 @@ from cudaq_pulse import ControlSystem
 from cudaq_pulse.classical import Link
 from cudaq_pulse.classical import calibration as cal
 from cudaq_pulse.classical.loop import EstimateLog, ParameterStore
-from cudaq_pulse.quantum_systems import transmon_surface17
 from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck, Telegraph
+from cudaq_pulse.systems import transmon_surface17
 
 # square(pi_duration, pi_amp) is a pi pulse; at half the amplitude, a pi/2.
 pi_duration = 20 * pulse.ns

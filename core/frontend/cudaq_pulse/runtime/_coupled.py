@@ -41,9 +41,12 @@ from typing import Any
 
 import numpy as np
 
-from .._errors import InvalidValueError, NotFoundError, UnsupportedError
+from .._errors import InvalidValueError, NotFoundError, UnsupportedError, _hide
 from . import simulate as _simulate
 from ._attributes import _level_attributes
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # How the refusal of a program that holds a coupling line starts
 # (bindings.cpp, refuseSimulatedCouplingLines; PulseToQOp.cpp).

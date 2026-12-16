@@ -28,6 +28,8 @@ from cudaq_pulse import Controller, ControlSystem, controller
 from cudaq_pulse.controller import ControllerLimitError, check
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
+from tests import _seeds
+
 SCHEDULES = ["asap", "alap", "rcp", "alap_rcp"]
 QUDITS = 4
 
@@ -1220,7 +1222,10 @@ def _in_step(rng: random.Random, rounds: int, each: int) -> str:
     return "\n".join(lines) + "\n"
 
 
-@pytest.mark.parametrize("seed", range(60))
+_IN_STEP_SEEDS = list(range(20))
+
+
+@pytest.mark.parametrize("seed", _IN_STEP_SEEDS)
 def test_generated_loops_in_step_are_checked_alike_by_every_form_of_the_check(monkeypatch, seed):
     rng = random.Random(7000 + seed)
     source = _in_step(rng, rng.choice([4, 70, 90]), rng.choice([3, 5, 70]))
@@ -1235,6 +1240,16 @@ def test_generated_loops_in_step_are_checked_alike_by_every_form_of_the_check(mo
     for recovery in (0, 4, 12, 40):
         limits = Controller(detectors={1: 0, 2: 0, 3: 0}, detector_recovery_cycles=recovery)
         _agree(monkeypatch, lowered, limits)
+
+
+@pytest.mark.level3
+def test_generated_loops_in_step_are_checked_alike_by_every_form_of_the_check_at_every_seed():
+    _seeds.every_seed(
+        test_generated_loops_in_step_are_checked_alike_by_every_form_of_the_check,
+        range(60),
+        keep="_IN_STEP_SEEDS",
+        monkeypatch=True,
+    )
 
 
 @pytest.mark.parametrize("synced", [False, True])
@@ -1490,7 +1505,10 @@ LIMITS = [
 ]
 
 
-@pytest.mark.parametrize("seed", range(60))
+_PROGRAM_SEEDS = list(range(20))
+
+
+@pytest.mark.parametrize("seed", _PROGRAM_SEEDS)
 def test_generated_programs_are_checked_alike_by_every_form_of_the_check(monkeypatch, seed):
     rng = random.Random(1000 + seed)
     # Short loops are walked; long ones are sampled natively and summarized.
@@ -1503,6 +1521,16 @@ def test_generated_programs_are_checked_alike_by_every_form_of_the_check(monkeyp
     ).lower(*QPU.qudits)
     for limits in LIMITS:
         _agree(monkeypatch, lowered, limits, trips == (2,))
+
+
+@pytest.mark.level3
+def test_generated_programs_are_checked_alike_by_every_form_of_the_check_at_every_seed():
+    _seeds.every_seed(
+        test_generated_programs_are_checked_alike_by_every_form_of_the_check,
+        range(60),
+        keep="_PROGRAM_SEEDS",
+        monkeypatch=True,
+    )
 
 
 def test_generated_programs_have_violations_and_fits():

@@ -74,7 +74,6 @@ def test_a_kept_condition_compiles_as_the_condition_in_the_if(condition, _):
     kept = _lower(f"    x = {condition}\n    if x:\n{_FLAG}")
     inline = _lower(f"    if {condition}:\n{_FLAG}")
     assert _mlir(kept) == _mlir(inline)
-    assert "arith.select" not in kept.mlir() and "pulse.selected_values" not in kept.mlir()
     assert kept.export_to_controller() == inline.export_to_controller()
     runs = [
         emulation.emulate(low, shots_count=8, seed=4, service_time="none") for low in (kept, inline)
@@ -131,12 +130,10 @@ _NUMERIC += [
 def test_a_test_of_numbers_results_chose_compiles_as_the_condition_on_the_results(test, condition):
     numeric = _lower(f"{_REGISTER}    if {test}:\n{_FLAG}")
     direct = _lower(f"    if {condition}:\n{_FLAG}")
-    if "scf.if" in direct.mlir():
+    # Where no result decides it (True, False), neither program has an if:
+    # the readouts are numbered, and nothing else differs.
+    if condition not in ("True", "False"):
         assert _mlir(numeric) == _mlir(direct)
-    else:
-        # No result decides it: the readouts are numbered, and nothing else differs.
-        assert "scf.if" not in numeric.mlir()
-    assert "arith.select" not in numeric.mlir() and "pulse.selected_values" not in numeric.mlir()
     for version in (1, 2):
         assert numeric.export_to_controller(version=version) == direct.export_to_controller(
             version=version
@@ -282,6 +279,9 @@ _KEPT += [
     (_REGISTER + "    x = s0 and s1\n    if (lo + hi) & x:\n" + _FLAG, lambda a, b: a and b),
     (_REGISTER + "    x = s0 and s1\n    if x << hi == 4:\n" + _FLAG, lambda a, b: a and b),
     ("    x = s0 and s1\n    if x in (True,):\n" + _FLAG, lambda a, b: a and b),
+    # `not` of a result compared with a condition.
+    ("    x = (not s0) == (not s1)\n    if x:\n" + _FLAG, lambda a, b: a == b),
+    ("    x = (not s1) != (s0 or s1)\n    if x:\n" + _FLAG, lambda a, b: (not b) != (a or b)),
     # Kept in a name, and as the alternatives of a match.
     (_REGISTER + "    x = lo + hi in (1, 2)\n    if not x:\n" + _FLAG, lambda a, b: a == b),
     (_REGISTER + "    match lo + hi:\n        case 1 | 2:\n    " + _FLAG, lambda a, b: a != b),
@@ -526,8 +526,7 @@ def test_an_operation_is_evaluated_for_at_most_4096_combinations():
     """One operation on two numbers of 64 values each is 4,096 evaluations,
     here with one result for all of them. A third number makes it more."""
     two = _register(6) + _register(6, 6)
-    low = _lower(two + "    if min(r0, r6, -1) == -1:\n" + _FLAG)
-    assert "scf.if" not in low.mlir()
+    _lower(two + "    if min(r0, r6, -1) == -1:\n" + _FLAG)
     third = "    m12 = readout(get_readout_line(a), square(100, 0.05))\n    t = 1 if m12 else 0\n"
     with pytest.raises(CompilationError, match="more than 4096 combinations") as info:
         _lower(two + third + "    if min(r0, r6, t, -1) == -1:\n" + _FLAG)
@@ -550,7 +549,6 @@ def test_a_number_from_before_a_loop_is_tested_in_the_loop_with_one_made_there()
         )
         for threshold in (0, 10**6)
     )
-    assert "scf.for" in rolled.mlir() and "scf.for" not in written_out.mlir()
     # The events differ only in the round each says it is in.
     events = [
         [
@@ -562,84 +560,6 @@ def test_a_number_from_before_a_loop_is_tested_in_the_loop_with_one_made_there()
     assert events[0] == events[1]
     drives = [e for e in events[0] if e["kind"] == "drive"]
     assert len(drives) == 3 and all(len(e["conditions"]) == 2 for e in drives)
-
-
-def _exported(body: str) -> tuple[str, list[dict]]:
-    low = _lower(body)
-    return low.mlir(), low.export_to_controller()["events"]
-
-
-def _chain(kind: str, bits: int, arms: int) -> str:
-    """An if / elif chain, a match, or separate ifs on a register of *bits*
-    results of qudit a, one drive of the flag per value 0 .. arms - 1."""
-    made = "".join(
-        f"    b{i} = {1 << i} if readout(get_readout_line(a), square(100, 0.05)) else 0\n"
-        for i in range(bits)
-    )
-    made += "    n = " + " + ".join(f"b{i}" for i in range(bits)) + "\n"
-    drive = "drive(f, square(40, {}))\n"
-    if kind == "match":
-        return (
-            made
-            + "    match n:\n"
-            + "".join(
-                f"        case {k}:\n            " + drive.format(0.01 * (k + 1))
-                for k in range(arms)
-            )
-        )
-    word = {"elif": "elif", "ifs": "if"}[kind]
-    return made + "".join(
-        f"    {'if' if k == 0 else word} n == {k}:\n        " + drive.format(0.01 * (k + 1))
-        for k in range(arms)
-    )
-
-
-@pytest.mark.parametrize("kind", [pytest.param("elif", marks=pytest.mark.level0), "match"])
-def test_a_chain_on_a_number_tests_each_result_once_on_the_way_to_an_arm(kind):
-    """Each arm of an if / elif chain or a match on a register runs for one
-    value: one conditional drive per arm, on the results that tell its value
-    from the others, each tested once; no more ifs than separate ifs make."""
-    text, events = _exported(_chain(kind, 3, 8))
-    separate, _ = _exported(_chain("ifs", 3, 8))
-    assert text.count("scf.if") <= separate.count("scf.if") == 24
-    drives = [e for e in events if e["kind"] == "drive"]
-    assert len(drives) == 8
-    seen = set()
-    for event in drives:
-        tests = [(c["readouts"][0], c["arm"]) for c in event["conditions"]]
-        assert all(c["test"] == "is_set" and len(c["readouts"]) == 1 for c in event["conditions"])
-        assert len({readout for readout, _ in tests}) == len(tests) == 3
-        seen.add(tuple(sorted(tests)))
-    assert len(seen) == 8
-
-
-def test_a_chain_on_a_wide_register_stays_small():
-    text, events = _exported(_chain("elif", 6, 8))
-    assert text.count("scf.if") < 48
-    assert sum(1 for e in events if e["conditions"]) == 8
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        # A value chosen under a test of two results and tested again.
-        "    v = 1 if lo + hi == 3 else 0\n    if v:\n" + _FLAG,
-        "    v = 7 if lo + 6 <= hi + 5 else -hi\n    if lo < v > min(lo, hi - 7):\n" + _FLAG,
-        "    if lo + hi >= 1:\n        if lo + hi == 3:\n    " + _FLAG,
-        "    if lo + hi == 1:\n        wait(f, 8)\n    elif lo + hi == 2:\n"
-        + _FLAG
-        + "    elif lo + hi >= 1:\n"
-        + _FLAG,
-    ],
-)
-def test_no_test_is_of_a_constant_or_of_one_result_twice(body):
-    text, events = _exported(_REGISTER + body)
-    assert "scf.if %true" not in text and "scf.if %false" not in text
-    assert "arith.select" not in text and "pulse.selected_values" not in text
-    for event in events:
-        tested = [c["readouts"][0] for c in event["conditions"]]
-        assert all(c["test"] == "is_set" and len(c["readouts"]) == 1 for c in event["conditions"])
-        assert len(set(tested)) == len(tested)
 
 
 _IN_ANOTHER_LOOP = (

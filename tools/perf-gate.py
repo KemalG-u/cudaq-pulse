@@ -1948,6 +1948,152 @@ def measure_native_base(
         _git("worktree", "remove", "--force", str(source))
 
 
+# The record of a base measured beside the gate (--base-only), in its
+# directory beside the dumps of its runs.
+BASE_RECORD = "base.json"
+
+
+def host_key(environment: dict[str, Any]) -> dict[str, Any]:
+    """What a base measured on another runner must share with this one to
+    stand for a base measured here: the environment the baseline pins
+    (_environment), the kernel, and the CPU's vendor, model and flags (what
+    Valgrind's emulated CPU, and so glibc's choice of its string functions,
+    follows)."""
+    cpu: dict[str, str] = {}
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            key, _, value = line.partition(":")
+            key = key.strip()
+            if key in ("vendor_id", "model name", "flags") and key not in cpu:
+                cpu[key] = value.strip()
+    except OSError:
+        pass
+    return {**environment, "kernel": platform.release(), "cpu": cpu}
+
+
+def measure_base_only(
+    commit: str,
+    python: str,
+    pythonpath: str,
+    processes: int,
+    environment: dict[str, Any],
+    out: Path,
+) -> str:
+    """Measures the base *commit* as this tree's gate would if a row failed
+    (base_scope: on the tree's build, or built beside it), on a runner of
+    its own while the gate measures the tree, and writes the record
+    (BASE_RECORD) and the dumps (DIR/dumps/base or native-base) into
+    *out*; or writes why it measured nothing. Returns that reason, "" when
+    the base was measured."""
+    sha = (_git("rev-parse", "--verify", f"{commit}^{{commit}}") or "").strip()
+    record: dict[str, Any] = {
+        "commit": sha,
+        "host": host_key(environment),
+        "processes": processes,
+        # Whether its Callgrind runs had address randomization off, as the
+        # gate's own must for a base to stand in for one measured there.
+        "no_aslr": bool(_no_aslr()),
+        "kind": None,
+        "scope": "",
+        "why": "",
+        "counts": {},
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    dumps = out / "dumps"
+    scope = base_scope(commit)
+    record["scope"] = scope
+    why = ""
+    tree = Path(pythonpath)
+    if not scope:
+        record["kind"] = "base"
+        # The tree's build, which the base's Python sources run on.
+        if not (tree / "cudaq_pulse").is_dir():
+            build_tree(ROOT, tree.parent, python)
+        env = _run_env(pythonpath, str(run_dir() / "home"))
+        base, why = measure_base(
+            commit, python, env, pythonpath, processes, run_dir(), dumps / "base"
+        )
+        if base is not None:
+            record["counts"] = {n: [c, w] for n, (c, w) in base.items()}
+    elif scope.startswith("the change touches measured code"):
+        record["kind"] = "native-base"
+        why = native_base_scope(commit)
+        if not why:
+            # The tree's package makes way for the base's (measure_native_base):
+            # this job does not build the tree.
+            tree.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="perf-gate-") as tmp:
+                native, why = measure_native_base(
+                    commit, python, pythonpath, processes, Path(tmp), dumps / "native-base"
+                )
+            if native is not None:
+                record["counts"] = {n: [c, w] for n, (c, w, _) in native.items()}
+    else:
+        why = scope
+    record["why"] = why
+    (out / BASE_RECORD).write_text(json.dumps(record, indent=2) + "\n")
+    return why
+
+
+def measured_beside(
+    directory: Path | None,
+    fetch: str | None,
+    kind: str,
+    commit: str,
+    scope: str,
+    environment: dict[str, Any],
+    processes: int,
+    dumps: Path,
+    *,
+    no_aslr: bool,
+) -> tuple[dict[str, tuple[float, dict[str, float] | None]] | None, str]:
+    """The base the perf-gate-base job measured (--base-only) while this job
+    measured the tree, its runs' dumps copied to *dumps* / *kind*: each
+    case's count and Python work; or None and why it does not stand for a
+    base measured here, which is then measured here. It stands for one
+    only when it is the same base commit, judged the same way (*kind*,
+    *scope*), from as many starting states, with address randomization off
+    as in this job's runs (*no_aslr*) or on as in them, on a host with the
+    same environment, kernel and CPU (host_key)."""
+    if directory is None:
+        return None, "no base measured beside this job"
+    if fetch:
+        got = subprocess.run(fetch, shell=True, check=False)
+        if got.returncode:
+            return None, f"the base measured beside this job was not fetched ({got.returncode})"
+    path = directory / BASE_RECORD
+    if not path.is_file():
+        return None, "no base was measured beside this job"
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        return None, f"the base measured beside this job cannot be read: {e}"
+    sha = (_git("rev-parse", "--verify", f"{commit}^{{commit}}") or "").strip()
+    host = host_key(environment)
+    theirs = record.get("host") or {}
+    differ = sorted(k for k in set(host) | set(theirs) if host.get(k) != theirs.get(k))
+    runs = directory / "dumps" / kind
+    problem = (
+        "it measured another commit"
+        if not sha or record.get("commit") != sha
+        else f"it measured nothing: {record.get('why')}"
+        if record.get("why")
+        else "it judged the change another way"
+        if record.get("kind") != kind or record.get("scope") != scope
+        else f"its host differs ({', '.join(differ)})"
+        if differ
+        else "its address randomization differs from this job's"
+        if record.get("no_aslr") is not no_aslr
+        else "it ran from other starting states"
+        if record.get("processes") != processes or len(run_dirs(runs)) != processes
+        else ""
+    )
+    if problem:
+        return None, f"the base measured beside this job is not used: {problem}"
+    shutil.copytree(runs, dumps / kind)
+    return {n: (float(c), w) for n, (c, w) in record["counts"].items()}, ""
+
+
 def failure_counts(rows: list[Row]) -> str:
     """The failures on instructions by kind, as "1 regression, 2 gains"."""
     counted = collections.Counter(failure_kind(r) for r in rows if r.verdict in FAILING)
@@ -2345,6 +2491,16 @@ base comparison:
   a row fails on instructions, in about half a minute; its dumps are in
   the base directory of the dumps.
 
+  In CI the base is measured beside the gate: the perf-gate-base job
+  measures it (--base-only DIR), on a runner of its own, while the gate
+  measures the tree, as the gate would measure it here; the gate takes it
+  (--base-measured DIR, --fetch-base COMMAND) only when a row needs its
+  base, and only when it is the same commit, judged the same way, from
+  as many starting states, with address randomization as off (or on) as
+  in its own runs, on a host with the same environment, kernel and CPU
+  model and flags (measured_beside); otherwise it measures the base
+  here. Either way the base's dumps are where they would be.
+
 native base comparison:
   A change to native code moves the build's layout too, and its base's
   Python sources cannot run on its build. When such a change has a
@@ -2466,9 +2622,44 @@ def main() -> int:
         help="only build the package into DIR as the perf-gate job does (GATE_CMAKE_ARGS), "
         "as it builds a base it compares by calls",
     )
+    parser.add_argument(
+        "--base-only",
+        type=Path,
+        metavar="DIR",
+        help="only measure the base (--base-commit) as a failing row would have it measured, "
+        "into DIR, for the gate's --base-measured: CI's perf-gate-base job",
+    )
+    parser.add_argument(
+        "--base-measured",
+        type=Path,
+        metavar="DIR",
+        help="a base measured by --base-only: used, when a row needs its base, in place of "
+        "measuring it here if it stands for one measured here (measured_beside)",
+    )
+    parser.add_argument(
+        "--fetch-base",
+        metavar="COMMAND",
+        help="a shell command that fills --base-measured's DIR, run only when a row needs its base",
+    )
     args = parser.parse_args()
     if args.build:
         build_tree(ROOT, (ROOT / args.build).resolve(), args.python)
+        return 0
+    if args.base_only:
+        if not args.base_commit:
+            parser.error("--base-only measures the --base-commit")
+        if run_dir().exists():
+            shutil.rmtree(run_dir())
+        (run_dir() / "home").mkdir(parents=True)
+        why = measure_base_only(
+            args.base_commit,
+            args.python,
+            str((ROOT / args.pythonpath).resolve()),
+            args.processes,
+            _environment(args.python),
+            args.base_only.resolve(),
+        )
+        print(f"base not measured: {why}" if why else "base measured")
         return 0
     if args.dumps and args.dumps.exists() and any(args.dumps.iterdir()):
         parser.error(f"--dumps {args.dumps} is not empty")
@@ -2572,6 +2763,23 @@ def main() -> int:
                 ):
                     scope = base_scope(args.base_commit)
                     if not scope:
+                        base, beside = measured_beside(
+                            args.base_measured,
+                            args.fetch_base,
+                            "base",
+                            args.base_commit,
+                            scope,
+                            environment,
+                            args.processes,
+                            dumps,
+                            no_aslr=no_aslr,
+                        )
+                        if beside:
+                            print(beside)
+                    if not scope and base is not None:
+                        base_calls = calls_by_run(dumps / "base")
+                        tree_calls = calls_by_run(dumps)
+                    elif not scope:
                         base, scope = measure_base(
                             args.base_commit,
                             args.python,
@@ -2591,14 +2799,33 @@ def main() -> int:
                         if not why and not has_symbols(Path(pythonpath)):
                             why = "this tree's extension has no symbols (build it with --build)"
                         if not why:
-                            native, why = measure_native_base(
+                            counts, beside = measured_beside(
+                                args.base_measured,
+                                args.fetch_base,
+                                "native-base",
                                 args.base_commit,
-                                args.python,
-                                pythonpath,
+                                scope,
+                                environment,
                                 args.processes,
-                                workdir,
-                                dumps / "native-base",
+                                dumps,
+                                no_aslr=no_aslr,
                             )
+                            if counts is not None:
+                                calls = calls_by_run(dumps / "native-base")
+                                native = {
+                                    n: (c, w, [run.get(n, {}) for run in calls])
+                                    for n, (c, w) in counts.items()
+                                }
+                            else:
+                                print(beside)
+                                native, why = measure_native_base(
+                                    args.base_commit,
+                                    args.python,
+                                    pythonpath,
+                                    args.processes,
+                                    workdir,
+                                    dumps / "native-base",
+                                )
                             tree_calls = calls_by_run(dumps)
                         if why:
                             scope += f"; and not against its base built here: {why}"

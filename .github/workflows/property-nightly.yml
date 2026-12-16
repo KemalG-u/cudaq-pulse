@@ -16,7 +16,8 @@
 #
 # The test jobs run check-pulse at every test level (CONTRIBUTING.md, Test
 # levels) on the legs of ci.yml, where a pull request runs level 0
-# and a push to main levels 0 to 2, and on macOS with Python 3.15. Two more
+# and a push to main levels 0 to 2, and on macOS with Python 3.13 to 3.15,
+# which ci.yml leaves to this run. Two more
 # jobs run the suite under a hash seed each, drawn for the run and logged.
 # The coverage job reports the coverage of the Python package.
 #
@@ -125,7 +126,7 @@ jobs:
           include-hidden-files: true
 
   # check-pulse at every test level, on the legs of ci.yml's test job and on
-  # macOS with the newest Python, which ci.yml leaves to this run.
+  # macOS with Python 3.13 to 3.15, which ci.yml leaves to this run.
   test:
     name: test (${{ matrix.platform }}, py${{ matrix.python }})
     runs-on: ${{ matrix.runner }}

@@ -401,8 +401,6 @@ def test_zeros_of_two_signs_chosen_in_a_kept_loop_are_refused_by_name_when_retur
         match="returns a value chosen by a measurement made inside a loop or branch",
     ):
         pulse.kernel(_kernel(body))(Q0)
-    played = body.replace("\n    return v", "")
-    assert "scf.if" not in pulse.compile(pulse.kernel(_kernel(played))).lower(Q0).mlir()
 
 
 def test_what_stays_refused_is_refused_by_name():
@@ -589,7 +587,6 @@ def test_a_program_with_a_loop_that_is_left_holds_no_more_than_its_return():
     for kernel, returns in ((silent, False), (until_zero, True)):
         compiled = pulse.compile(pulse.kernel(kernel, loop_exit="run_out"), control_system=CS)
         program = compiled.lower(Q0, 3)
-        assert "pulse.run_out" in program.mlir()
         result = pulse.simulate(program, levels=2, shots_count=20, seed=3)
         for qudits in (program.qudits, result.qudits):
             if returns:

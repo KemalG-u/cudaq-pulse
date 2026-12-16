@@ -9,8 +9,12 @@ import sys
 from types import CodeType
 from typing import Any
 
+from .._errors import _hide
 from ._emitter import PulseIREmitter
 from .packed_ir_builder import _VARIABLE_WAIT, _header
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # The header of the record of a wait whose length is computed while the
 # program runs.

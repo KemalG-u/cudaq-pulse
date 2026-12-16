@@ -257,7 +257,6 @@ def test_calls_the_schedule_places_are_held_to_the_longest_program_as_their_driv
     lowered = pulse.compile(kernel, control_system=_one(), schedule=policy)
     text, indices = module_of(lowered.lower(*Q[:2]), None)
     order = [Q[i] for i in indices]
-    assert ("scf.for" in text) is not unrolled
     bare = unscheduled(text)
     forms = tuple(
         form.replace("func.func @main(", "func.func @gates(", 1)

@@ -49,6 +49,7 @@ PUBLIC_MODULES = [
     "cudaq_pulse.ops",
     "cudaq_pulse.compiler",
     "cudaq_pulse.quantum_systems",
+    "cudaq_pulse.systems",
     "cudaq_pulse.quantum_systems.transmon_model",
     "cudaq_pulse.runtime",
     "cudaq_pulse.runtime.simulate",

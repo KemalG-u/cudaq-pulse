@@ -22,7 +22,10 @@ from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError
+from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ..runtime.simulate import SimulationResult

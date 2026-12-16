@@ -24,6 +24,7 @@ import operator
 import sys
 from typing import Any
 
+from .._errors import _hide
 from .ir_builder import (
     ARITHMETIC,
     CompilationError,
@@ -35,6 +36,9 @@ from .ir_builder import (
     is_symbolic,
 )
 from .packed_ir_builder import _WF_SCALE, _header
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # OpCodes
 # pulse.scale by a complex factor: [result, waveform, real part, imaginary

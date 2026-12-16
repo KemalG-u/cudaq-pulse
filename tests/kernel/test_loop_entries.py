@@ -25,21 +25,18 @@ right, or is left as it was:
 - ``test_a_kept_loop_runs_as_the_loop_written_out`` for "tested after the
   rebinding" and "rebound only in code that does not run";
 - ``test_an_unused_second_holder_changes_nothing``;
-- ``test_two_names_rebound_alike_are_one_carried_value``, its ``..._among_loops``
-  and ``..._in_a_nest_...``, and
-  ``test_two_names_rebound_alike_leave_the_loop_its_link``;
-- ``test_nothing_stands_for_a_value_in_the_program``, but for "two names
-  rebound apart";
-- ``test_the_body_is_traced_once`` and
-  ``test_a_property_the_body_reads_is_read_once``;
+- ``test_the_body_is_traced_once``;
 - ``test_a_loop_that_is_written_out_after_all_is_the_written_out_loop``;
-- ``test_a_list_the_body_makes_around_the_name_compiles_as_it_did`` and
-  ``test_a_tuple_an_inner_body_makes_around_the_name_compiles_as_it_did``;
-- ``test_a_name_the_body_left_alone_holds_its_result_after_the_loop``;
 - ``test_a_trace_function_that_reads_the_locals_of_frames_changes_no_program`` with
   no trace function, or with one set while a kernel is compiled;
 - what ``test_a_body_that_assigns_to_a_slot_is_left_as_it_was`` asserts of
   the program (its count of names set apart reads the module).
+
+The checks of the program's text (names rebound alike or in one arm, names
+a loop left on one value, the link, nothing standing for a value, a list or
+tuple the body makes, a name the body left alone) are in
+``test/Python/loop_entries.py``; that a kept loop stays a loop, and a
+property the body reads is read once, in ``test/Python/loop_entries_kept.py``.
 """
 
 from __future__ import annotations
@@ -633,7 +630,6 @@ def test_a_kept_loop_runs_as_the_loop_written_out(name):
     body = _CASES[name]
     kept = _lower(body)
     written = _lower(body, unroll_threshold=10**6)
-    assert "scf.for" in kept.mlir() and "scf.for" not in written.mlir()
     expected = _branches(written)
     found = _branches(kept)
     assert found.keys() == expected.keys()
@@ -703,8 +699,6 @@ def _lower_block(source: str, **options) -> pulse.ScheduledKernel:
 def test_a_kept_loop_in_a_schedule_block_runs_as_the_loop_written_out(name):
     kept = _lower_block(_IN_BLOCK[name])
     written = _lower_block(_IN_BLOCK[name], unroll_threshold=10**6)
-    text = kept.mlir()
-    assert "scf.for" in text and "unrealized_conversion_cast" not in text
     expected = _branches(written)
     found = _branches(kept)
     assert found.keys() == expected.keys()
@@ -715,48 +709,6 @@ def test_a_kept_loop_in_a_schedule_block_runs_as_the_loop_written_out(name):
 def test_a_kept_loop_exports_what_python_drives(name):
     body = _CASES[name]
     assert _exported_drives(_lower(body)) == _python_drives(body)
-
-
-# A result chosen by an if can be neither simulated nor exported, kept or
-# written out: these are read from the program. No test in the loop is of a
-# value the loop carries; each is of a result from before the loop.
-_ONE_ARM = {
-    "the name rebound in one arm": _body(
-        "a = m0",
-        "for i in range(3):",
-        *_IF_A,
-        "    if m1:",
-        "        sync(d, r)",
-        f"        m0 = {_READ}",
-        "        sync(d, r)",
-        "if m0:",
-        "    " + _drive(0.2),
-    ),
-    "the second name rebound in one arm": _body(
-        "a = m0",
-        "for i in range(3):",
-        *_IF_M0,
-        "    if m1:",
-        "        sync(d, r)",
-        f"        a = {_READ}",
-        "        sync(d, r)",
-        "if a:",
-        "    " + _drive(0.2),
-    ),
-}
-
-
-@pytest.mark.parametrize("name", list(_ONE_ARM))
-def test_a_name_rebound_in_one_arm_leaves_the_other_name_its_value(name):
-    text = _mlir(_lower(_M01 + _ONE_ARM[name]))
-    loop = text[text.index("scf.for") :]
-    loop = loop[: loop.index("\n    }")]
-    tests = re.findall(r"pulse\.is_set (%\S+)", loop)
-    assert len(tests) == 2 and not any(value.startswith("%arg") for value in tests)
-    # The rebound name is carried: the arm that leaves it alone yields the
-    # iteration's value, and the loop begins on the result before it.
-    assert re.search(r"scf\.yield [^\n]*%arg\d+[^\n]*!pulse\.measurement", loop)
-    assert re.search(r"iter_args\([^)]*= %result[,)]", loop)
 
 
 # The names that need no value of their own compile as they did.
@@ -776,165 +728,6 @@ def test_an_unused_second_holder_changes_nothing(lines):
     held = _lower(_M0 + lines + _rounds(*_IF_M0))
     assert _mlir(held) == _mlir(plain)
     assert held.metrics.op_count == plain.metrics.op_count
-
-
-def test_two_names_rebound_alike_are_one_carried_value():
-    body = _M0 + "    a = m0\n"
-    body += _body(
-        "for i in range(3):",
-        *_IF_A,
-        *_IF_M0,
-        "    sync(d, r)",
-        f"    m0 = a = {_READ}",
-        "    sync(d, r)",
-    )
-    kept = _lower(body)
-    loop = re.search(r"scf\.for [^\n]*", _mlir(kept))
-    assert loop is not None and loop.group().count("!pulse.measurement") == 1
-    assert _branches(kept) == pytest.approx(_branches(_lower(body, unroll_threshold=10**6)))
-
-
-# A loop that reads a result of its own in each round, which is kept.
-_OTHER = ("for j in range(3):", "    sync(d, r)", f"    x = {_READ_8}", "    sync(d, r)")
-
-
-@pytest.mark.parametrize("before", [True, False], ids=["after a loop", "around a loop"])
-def test_two_names_rebound_alike_are_one_carried_value_among_loops(before):
-    # The loop that carries the two names is not the first of the kernel,
-    # and the first loop to end is the one in its body.
-    body = _M0 + "    a = m0\n" + (_body(*_OTHER) if before else "")
-    body += _body(
-        "for i in range(3):",
-        *_IF_A,
-        *_IF_M0,
-        *("    " + line for line in _OTHER),
-        f"    m0 = a = {_READ}",
-        "    sync(d, r)",
-    )
-    loops = re.findall(r"scf\.for [^\n]*", _mlir(_lower(body, passes=())))
-    assert len(loops) == 2 + before
-    # Each loop carries the result its rounds read into x, the outer one
-    # that and one value for the two names.
-    assert sum(loop.count("!pulse.measurement") for loop in loops) == 3 + before
-    kept = _lower(body)
-    assert _branches(kept) == pytest.approx(_branches(_lower(body, unroll_threshold=10**6)))
-
-
-def test_two_names_rebound_alike_in_a_nest_are_one_carried_value_in_each_loop():
-    # The inner loop has one result for the two names, so the outer loop
-    # sees them leave its body on one value as well.
-    body = _M0 + _body(
-        "a = m0",
-        "for i in range(2):",
-        "    m0 = a",
-        "    for j in range(2):",
-        "        a = m0",
-        "        if a:",
-        "            " + _drive(0.11),
-        "        sync(d, r)",
-        f"        a = {_READ}",
-        "        sync(d, r)",
-        "        m0 = a",
-        "if m0:",
-        "    " + _drive(0.15),
-        "if a:",
-        "    " + _drive(0.16),
-    )
-    loops = re.findall(r"scf\.for [^\n]*", _mlir(_lower(body, passes=())))
-    assert [loop.count("!pulse.measurement") for loop in loops] == [1, 1]
-    kept = _lower(body)
-    assert _branches(kept) == pytest.approx(_branches(_lower(body, unroll_threshold=10**6)))
-
-
-# A loop leaves two (or three) names of one result on one value; the loop
-# after it rebinds one of them and reads another, or rebinds two apart.
-def _alike_then(names: str, *second: str) -> str:
-    first = [f"{n} = m0" for n in names.split(" = ")]
-    ends = [line for n in names.split(" = ") for line in (f"if {n}:", "    " + _drive(0.3))]
-    return _M0 + _body(
-        *first,
-        "for i in range(2):",
-        *_IF_M0,
-        "    sync(d, r)",
-        f"    {names} = readout(r, square(200, 0.0507))",
-        "    sync(d, r)",
-        "for j in range(3):",
-        *second,
-        *ends,
-    )
-
-
-_ALIKE_THEN = {
-    "the later name rebound, the earlier read": _alike_then(
-        "a = b", *_IF_A, "    sync(d, r)", f"    b = {_READ}", "    sync(d, r)"
-    ),
-    "the earlier name rebound, the later read": _alike_then(
-        "a = b",
-        "    if b:",
-        "        " + _drive(0.12),
-        "    sync(d, r)",
-        f"    a = {_READ}",
-        "    sync(d, r)",
-    ),
-    "three names, one rebound": _alike_then(
-        "a = b = c",
-        *_IF_A,
-        "    if c:",
-        "        " + _drive(0.12),
-        "    sync(d, r)",
-        f"    b = {_READ}",
-        "    sync(d, r)",
-    ),
-    "both rebound apart": _alike_then(
-        "a = b",
-        *_IF_A,
-        "    if b:",
-        "        " + _drive(0.12),
-        "    sync(d, r)",
-        f"    a = {_READ_8}",
-        "    sync(d, r)",
-        f"    b = {_READ}",
-        "    sync(d, r)",
-    ),
-}
-
-
-@pytest.mark.parametrize("name", list(_ALIKE_THEN))
-def test_names_a_loop_left_on_one_value_are_two_holders_to_the_next_loop(name):
-    body = _ALIKE_THEN[name]
-    kept = _lower(body)
-    written = _lower(body, unroll_threshold=10**6)
-    assert kept.mlir().count("scf.for") == 2 and "scf.for" not in written.mlir()
-    expected = _branches(written)
-    found = _branches(kept)
-    assert found.keys() == expected.keys()
-    assert all(found[key] == pytest.approx(expected[key], abs=1e-9) for key in expected)
-
-
-def test_two_names_rebound_alike_leave_the_loop_its_link():
-    # The loop sends on a link, which it carries after the names; the call
-    # after the loop sends on the link the loop left.
-    body = _M0 + "    a = m0\n"
-    body += _body(
-        "for i in range(3):",
-        "    amp = pick.submit([a]).result()",
-        "    drive(d, square(40, amp))",
-        *_IF_M0,
-        "    sync(d, r)",
-        f"    m0 = a = {_READ}",
-        "    sync(d, r)",
-        "amp = pick.submit([m0]).result()",
-        "drive(d, square(40, amp))",
-    )
-    text = _mlir(_lower(body, passes=()))
-    loop = re.search(r"scf\.for [^\n]*", text)
-    assert loop is not None and loop.group().count("!pulse.measurement") == 1
-    assert text.count("scf.for") == 1 and "unrealized_conversion_cast" not in text
-    results = re.search(r"\n\s*(%\S+):(\d+) = scf\.for ", text)
-    assert results is not None
-    # Every result of the loop is one it has: the call after it names them.
-    used = {int(n) for n in re.findall(re.escape(results.group(1)) + r"#(\d+)", text)}
-    assert used and max(used) < int(results.group(2))
 
 
 def test_the_trace_gives_the_rebound_name_a_value_of_its_own():
@@ -1037,21 +830,6 @@ def test_the_names_that_enter_on_a_value_of_their_own(body, count, monkeypatch):
     assert _own_values(body, monkeypatch) == count
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "tested",
-        "two names rebound apart",
-        "rebound only in code that does not run",
-        "rebound in the outer loop, not in the inner one's run",
-    ],
-)
-def test_nothing_stands_for_a_value_in_the_program(name):
-    # Without the passes, one of which removes an op nothing uses.
-    text = _lower(_CASES[name], passes=()).mlir()
-    assert "ub.poison" not in text and "unrealized_conversion_cast" not in text
-
-
 # A body that assigns to a slot of a list or a dict is left as it was: the
 # loop stays kept, whatever its length, and no name gets a value of its own.
 @pytest.mark.parametrize(
@@ -1073,7 +851,6 @@ def test_a_body_that_assigns_to_a_slot_is_left_as_it_was(holder, slot, monkeypat
 
     assert _own_values(body(3), monkeypatch) == 0
     short, long = _lower(body(3)), _lower(body(400))
-    assert short.mlir().count("scf.for") == 1 and long.mlir().count("scf.for") == 1
     assert long.metrics.op_count == short.metrics.op_count
     assert _exported_drives(_lower(body(3), unroll_threshold=10**6)) == _python_drives(body(3))
 
@@ -1081,30 +858,8 @@ def test_a_body_that_assigns_to_a_slot_is_left_as_it_was(holder, slot, monkeypat
 # The body is traced once: code of the host it runs, runs once.
 def test_the_body_is_traced_once(capsys):
     body = _M0 + "    a = m0\n" + _rounds("    print('traced')", *_IF_A)
-    assert _lower(body).mlir().count("scf.for") == 1
+    _lower(body)
     assert capsys.readouterr().out.count("traced") == 1
-
-
-def test_a_property_the_body_reads_is_read_once():
-    # The property flips a flag of its class, which decides a pulse after
-    # the loop: read once, the flag is up.
-    body = _M0 + _body(
-        "a = m0",
-        "for i in range(3):",
-        "    amp = 0.1 + 0.01 * FLAG.one",
-        "    if m0:",
-        "        drive(d, square(40, amp))",
-        "    sync(d, r)",
-        f"    m0 = {_READ}",
-        "    sync(d, r)",
-        "if Flag.on:",
-        "    " + _drive(0.3),
-        "if a:",
-        "    " + _drive(0.35),
-    )
-    _Flag.on = False
-    kept = _lower(body)
-    assert kept.mlir().count("scf.for") == 1 and kept.mlir().count("3.000000e-01") == 1
 
 
 def test_a_loop_that_is_written_out_after_all_is_the_written_out_loop():
@@ -1126,21 +881,6 @@ def test_a_loop_that_is_written_out_after_all_is_the_written_out_loop():
     kept = _lower(body)
     assert _mlir(kept) == _mlir(_lower(body, unroll_threshold=10**6))
     assert _exported_drives(kept) == _python_drives(body)
-
-
-def test_a_list_the_body_makes_around_the_name_compiles_as_it_did():
-    # Not covered: read after the loop, the list holds the value of the
-    # iteration that was traced. It names a value of the program all the same.
-    body = (
-        _M0
-        + "    a = m0\n"
-        + _rounds("    h = [m0]", *_IF_A)
-        + "    if h[0]:\n        drive(d, square(40, 0.2))\n"
-    )
-    kept = _lower(body)
-    text = kept.mlir()
-    assert text.count("scf.for") == 1
-    assert "ub.poison" not in text and "unrealized_conversion_cast" not in text
 
 
 def test_the_loop_s_own_variable_is_not_looked_at(monkeypatch):
@@ -1175,42 +915,6 @@ def test_a_body_s_code_is_read_once(monkeypatch):
     _lower(text)
     _lower(text)
     assert len(read) == 2 and read[0] != read[1]
-
-
-def test_a_tuple_an_inner_body_makes_around_the_name_compiles_as_it_did():
-    # Not covered either; the value is read after both loops have ended.
-    body = _M01 + _body(
-        "a = m1",
-        "for i in range(2):",
-        "    for j in range(2):",
-        "        h = (a, 1)",
-        "        sync(d, r)",
-        f"        a = {_READ}",
-        "        sync(d, r)",
-        "        if m0 and m1:",
-        "            " + _drive(0.11),
-        "if h[0]:",
-        "    " + _drive(0.2),
-    )
-    kept = _lower(body, passes=())
-    text = kept.mlir()
-    assert text.count("scf.for") == 2
-    assert "ub.poison" not in text and "unrealized_conversion_cast" not in text
-
-
-def test_a_name_the_body_left_alone_holds_its_result_after_the_loop():
-    # A kernel may return a result read at its top level: the name holds
-    # that result again, and no value that stood for it.
-    body = _M0 + _body(
-        "a = m0",
-        "for i in range(3):",
-        *_IF_M0,
-        *_IF_A,
-        "    if NEVER:",
-        f"        m0 = {_READ}",
-        "return m0",
-    )
-    assert _lower(body).mlir().count("scf.for") == 1
 
 
 # A trace or profile function (a debugger's, a profiler's) that reads or

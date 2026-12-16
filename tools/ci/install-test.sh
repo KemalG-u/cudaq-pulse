@@ -81,7 +81,7 @@ if [[ ${#tools_wheels[@]} -eq 0 ]]; then
     "${version} requires it" >&2
   exit 1
 fi
-test_requirements=("pytest>=8" "hypothesis>=6")
+test_requirements=("pytest>=8" "pytest-xdist>=3.6" "hypothesis>=6")
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -115,7 +115,13 @@ drop_venv() {
 }
 
 run_pytest() {
-  local markers="$1" dir
+  local markers="$1" dir parallel=()
+  # The CPU suite runs in one worker process per CPU, an idle worker taking
+  # tests from a busy one (pytest-xdist); in one process it outlasts the
+  # job. The GPU tests share one device and stay in one process.
+  if [[ "$markers" == "not gpu" ]]; then
+    parallel=(-n auto --dist worksteal)
+  fi
   dir="${work}/tests-$(basename "$venv")"
   mkdir -p "$dir"
   # The files cibuildwheel gives a wheel's tests: test-sources of
@@ -127,7 +133,7 @@ run_pytest() {
   # have no C compiler. Without these, their tests skip here instead of failing.
   (cd "$dir" && PATH="${venv}/bin:${PATH}" VIRTUAL_ENV="$venv" \
     CUDAQ_PULSE_OPTIONAL_TOOLS="pyright,mypy,matplotlib,cc" \
-    python -m pytest -p no:cacheprovider -m "$markers")
+    python tests/_run.py ${parallel[@]+"${parallel[@]}"} -m "$markers")
 }
 
 cat >"${work}/smoke_compile.py" <<'EOF'

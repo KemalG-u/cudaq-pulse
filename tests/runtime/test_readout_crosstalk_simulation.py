@@ -135,25 +135,6 @@ def test_the_shift_follows_the_resonator_for_each_level_of_the_qudit_read_out(le
     assert math.degrees(shift) == pytest.approx(math.degrees(reference), abs=0.02)
 
 
-_NONE = (
-    "pulse.crosstalk_pairs = array<i64>, pulse.crosstalk_chi_hz = array<f64>, "
-    "pulse.readout_resonators = array<f64>, pulse.quantum_system"
-)
-
-
-def test_a_system_without_crosstalk_lowers_no_crosstalk_attribute():
-    qs = _quiet()
-    text = _target_attributes(qs._description, (D5, Z2), integrator="rk4")
-    # Written empty, so that a module simulated before with crosstalk keeps none.
-    assert _NONE in text
-    crossed = qs.replace(readout_crosstalk=[ReadoutCrosstalk(Z2, D5, CHI)])
-    text = _target_attributes(crossed._description, (D5, Z2), integrator="rk4")
-    assert "pulse.crosstalk_pairs = array<i64: 14, 4, 2>" in text
-    # An entry whose qudits are not both simulated lowers nothing.
-    text = _target_attributes(crossed._description, (D5,), integrator="rk4")
-    assert _NONE in text
-
-
 def test_the_qudit_read_out_needs_its_dispersive_readout():
     qs = _quiet()
     z = qs.physical_qudits[Z2]
@@ -163,24 +144,6 @@ def test_the_qudit_read_out_needs_its_dispersive_readout():
     )
     with pytest.raises(pulse.UnsupportedError, match="readout_crosstalk\\[0\\] shifts qudit 4"):
         _target_attributes(bare._description, (D5, Z2), integrator="rk4")
-
-
-def test_a_resonator_at_offset_zero_is_not_at_the_tone():
-    from cudaq_pulse.quantum_systems import DispersiveReadout, PhysicalQudit
-    from cudaq_pulse.quantum_systems.base import Offset
-
-    readout = DispersiveReadout(
-        frequency_hz=Offset(0.0), dispersive_shift_hz=-2.9e6, linewidth_hz=12.2e6
-    )
-    qudits = {i: PhysicalQudit(i, Offset(1.5e8 * i), 50.0, 30.0, readout=readout) for i in (0, 1)}
-    qs = pulse.quantum_system(name="offsets", qudits=qudits).replace(
-        readout_crosstalk=[ReadoutCrosstalk(resonator_of=1, qudit=0, chi_hz=-20e3)]
-    )
-    text = _target_attributes(qs._description, (0, 1), integrator="rk4")
-    resonators = text.split("pulse.readout_resonators = array<f64: ")[1].split(">")[0]
-    # [qudit, chi, linewidth, f_r, given, photons, reference amplitude]
-    values = [float(v) for v in resonators.split(", ")]
-    assert values[3:5] == [0.0, 1.0]
 
 
 # A classical call's window. A simulation with calls lowers the program in

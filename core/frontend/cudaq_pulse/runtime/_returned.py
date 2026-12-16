@@ -23,10 +23,13 @@ from typing import Any
 
 import numpy as np
 
-from .._errors import CompilationError, ExecutionError, UnsupportedError
+from .._errors import CompilationError, ExecutionError, UnsupportedError, _hide
 from ..kernel._kernel import _Measured, _Sequence
 from ..kernel._returned import _Keyed, chosen
 from .simulate import SimulationResult
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__: list[str] = []
 

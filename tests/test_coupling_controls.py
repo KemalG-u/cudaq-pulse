@@ -19,16 +19,11 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 from cudaq_pulse.ops import drive, get_coupling_line, get_drive_line, square
-from cudaq_pulse.quantum_systems import (
-    Coupling,
-    FluxCZ,
-    Offset,
-    PhysicalQudit,
-    transmon_surface17,
-)
+from cudaq_pulse.quantum_systems import Coupling, FluxCZ, Offset, PhysicalQudit
 from cudaq_pulse.quantum_systems.calibration import shipped_calibration
 from cudaq_pulse.quantum_systems.transmon_model import TransmonCircuit
 from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning, Table
+from cudaq_pulse.systems import transmon_surface17
 
 D4, X2 = 3, 10
 FLUX = FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.5)

@@ -284,7 +284,7 @@ def test_emulation_draws_iq_points_at_the_reported_levels():
 
 def test_the_17_qudit_twin_separates_its_readout_states():
     from cudaq_pulse.classical import emulation
-    from cudaq_pulse.quantum_systems import transmon_surface17
+    from cudaq_pulse.systems import transmon_surface17
 
     dev = transmon_surface17()
     q = dev.qudits[0]

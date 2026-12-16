@@ -23,7 +23,10 @@ from copy import copy as _copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ._errors import CompilationError, InternalError, UnsupportedError
+from ._errors import CompilationError, InternalError, UnsupportedError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from collections.abc import Iterable

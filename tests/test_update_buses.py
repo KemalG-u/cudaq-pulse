@@ -15,6 +15,7 @@ import pytest
 from cudaq_pulse import Controller, ControlSystem
 from cudaq_pulse.controller import ControllerLimitError, DriveLine, UpdateBus, check
 
+from tests import _seeds
 from tests._handles import Q, ladder_target
 
 BUS = Controller(update_buses=[UpdateBus(drive_lines=[0, 1], cycles_per_update=8)])
@@ -459,7 +460,6 @@ def test_a_rolled_loop_is_spaced_in_every_iteration():
 def test_updates_in_the_two_arms_of_a_branch_need_no_spacing():
     spaced, plain = _spaced(in_arms), _lowered(in_arms)
     assert _starts(spaced) == _starts(plain)
-    assert "pulse.op_id" not in spaced.mlir()
 
 
 def test_the_spaced_export_and_the_simulator_agree():
@@ -520,8 +520,6 @@ def test_three_updates_at_one_cycle_are_spaced_under_every_schedule(policy):
     # and the export hold the kernel's three waits, each right after its
     # line's first pulse.
     assert _starts(lowered, "wait") == [(line, start + 40) for line, start in first]
-    text = lowered.mlir()
-    assert text.count("pulse.wait ") == 3 and "spacing_wait" not in text
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -632,8 +630,11 @@ def test_generated_kernels_settle_spaced_from_the_end(seed, policy, monkeypatch)
         _under(kernel, policy)
 
 
+_SPACED_SEEDS = list(range(20))
+
+
 @pytest.mark.level2
-@pytest.mark.parametrize("seed", range(120))
+@pytest.mark.parametrize("seed", _SPACED_SEEDS)
 def test_generated_kernels_are_spaced_or_refused_under_every_schedule(seed, monkeypatch):
     import cudaq_pulse._bus_spacing as spacing
 
@@ -650,6 +651,16 @@ def test_generated_kernels_are_spaced_or_refused_under_every_schedule(seed, monk
         if before is not None or not policy.startswith("alap"):
             assert (before is None) == (spaced[policy] is None)
             assert before is None or _starts(before) == _starts(spaced[policy])
+
+
+@pytest.mark.level3
+def test_generated_kernels_are_spaced_or_refused_under_every_schedule_at_every_seed():
+    _seeds.every_seed(
+        test_generated_kernels_are_spaced_or_refused_under_every_schedule,
+        range(120),
+        keep="_SPACED_SEEDS",
+        monkeypatch=True,
+    )
 
 
 @pulse.kernel
@@ -1014,11 +1025,11 @@ def test_a_spaced_program_pickles_without_its_module_before_spacing(policy):
     )
 
 
+_AGAIN_SEEDS = list(range(6))
+
+
 @pytest.mark.parametrize("policy", POLICIES)
-@pytest.mark.parametrize(
-    "seed",
-    [seed if seed < 6 else pytest.param(seed, marks=pytest.mark.level2) for seed in range(60)],
-)
+@pytest.mark.parametrize("seed", _AGAIN_SEEDS)
 def test_generated_programs_compiled_again_give_the_bytes_of_a_fresh_compile(seed, policy):
     kernel, two, traces = _bus_program(seed)
     kept = False
@@ -1034,6 +1045,16 @@ def test_generated_programs_compiled_again_give_the_bytes_of_a_fresh_compile(see
         assert lowered is None or "spacing_wait" not in lowered.mlir()
         fresh, _ = _compiled_for(_bus_program(seed)[0], policy, machine)
         assert again == fresh
+
+
+@pytest.mark.level3
+def test_generated_programs_compiled_again_give_the_bytes_of_a_fresh_compile_at_every_seed():
+    _seeds.every_seed(
+        test_generated_programs_compiled_again_give_the_bytes_of_a_fresh_compile,
+        range(60),
+        over={"policy": POLICIES},
+        keep="_AGAIN_SEEDS",
+    )
 
 
 # A kernel with float values compiled again with only other line delays
@@ -1138,12 +1159,12 @@ def test_new_delays_alone_give_a_float_amplitude_the_pulses_of_a_fresh_compile()
     assert _pulses(again, machine) == _pulses(fresh, machine)
 
 
+_FLOAT_VALUE_SEEDS = list(range(2))
+
+
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("value", ["amplitude", "phase"])
-@pytest.mark.parametrize(
-    "seed",
-    [seed if seed < 2 else pytest.param(seed, marks=pytest.mark.level2) for seed in range(30)],
-)
+@pytest.mark.parametrize("seed", _FLOAT_VALUE_SEEDS)
 def test_generated_programs_with_a_float_value_compiled_again_give_the_pulses_of_a_fresh_compile(
     seed, value, policy
 ):
@@ -1162,6 +1183,16 @@ def test_generated_programs_with_a_float_value_compiled_again_give_the_pulses_of
         ]
         if policy in ("asap", "alap") or value == "phase":
             assert _pulses(again, machine) == _pulses(fresh, machine)
+
+
+@pytest.mark.level3
+def test_generated_programs_with_a_float_value_at_every_seed():
+    _seeds.every_seed(
+        test_generated_programs_with_a_float_value_compiled_again_give_the_pulses_of_a_fresh_compile,
+        range(30),
+        over={"value": ["amplitude", "phase"], "policy": POLICIES},
+        keep="_FLOAT_VALUE_SEEDS",
+    )
 
 
 # ── The fast check of rolled loops ──────────────────────────────────────────

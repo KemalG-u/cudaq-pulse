@@ -34,8 +34,12 @@ from ._errors import (
     InvalidValueError,
     NotFoundError,
     UnsupportedError,
+    _hide,
     _ranges,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._errors import Problem

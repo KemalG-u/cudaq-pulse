@@ -30,7 +30,10 @@ from collections.abc import Mapping, Sequence
 from heapq import heappop, heappush
 from typing import TYPE_CHECKING, Any
 
-from ._errors import UnsupportedError
+from ._errors import UnsupportedError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .compiler import ScheduledKernel

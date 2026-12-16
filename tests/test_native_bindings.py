@@ -46,18 +46,13 @@ def test_pulse_module_methods():
     module = compiled._module
     assert module.param_names() == ["amplitude"]
     assert module.run_passes(["pulse-verify"]) is None
-    assert "pulse.drive" in module.print()
     concrete = module.specialize([0.1], [], "alap")
-    assert "%arg0" not in concrete.print()
     assert concrete.schedule("asap") is None
-    assert "start_cycles = 0" in concrete.print()
-    assert "llvm.func" in concrete.run_full_lowering()
 
 
 def test_pipeline_methods_return_results():
     text = _x.lower(Q[0], 0.1).mlir()
     pipeline = native.MLIRPipeline()
-    assert "pulse.drive" in pipeline.parse_to_module(text).print()
     qop = pipeline.run_pulse_to_qop(text)
     assert "qop." in qop
     assert "cudm." in pipeline.run_qop_to_cudm(qop)
@@ -111,10 +106,6 @@ def test_a_pass_by_name_takes_its_options():
 def test_compiled_module_is_named_after_the_kernel():
     compiled = _x.lower(Q[0], 0.1)
     assert compiled.mlir().startswith("module @_x")
-    assert (
-        "pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz = [5.000000e+09]>"
-        in compiled.mlir()
-    )
 
 
 @pulse.kernel
@@ -173,7 +164,6 @@ def test_the_event_count_refuses_the_readout_the_listed_events_refuse():
             readout(r, square(400, 0.05))
 
     text = pulse.compile(rounds, unroll_threshold=0).lower(Q[0]).mlir()
-    assert text.count(", iq <{") == 1 and "scf.for" in text
     module = native.MLIRPipeline().parse_to_module(text.replace(", iq <{", ", trace <{"))
     message = "readout mode trace is not supported by the exports yet; only iq is"
     # event_tree(limit) is events() up to limit events, and refuses with it.
@@ -274,28 +264,4 @@ def test_a_waveforms_literals_become_constants_in_the_order_of_its_operands():
     value = dict(constants)
     ends = " -> !pulse.waveform"
     waveforms = [line.split(" : ")[0].split(" ", 3)[2:] for line in lines if line.endswith(ends)]
-    assert [op for op, _ in waveforms] == [
-        "pulse.gaussian",
-        "pulse.square",
-        "pulse.drag",
-        "pulse.cosine",
-        "pulse.tanh_ramp",
-        "pulse.gaussian_square",
-    ]
     assert [tuple(value[name] for name in names.split(", ")) for _, names in waveforms] == expected
-
-
-def test_a_loops_bounds_become_constants_in_the_order_of_its_operands():
-    @pulse.kernel(unroll_threshold=0)
-    def train(q):
-        d = get_drive_line(q)
-        for _ in range(3):
-            drive(d, square(8, 0.1))
-
-    lines = _decoded(train)
-    assert [line for line in lines if line.endswith(" : index")] == [
-        "%c0 = arith.constant 0 : index",
-        "%c3 = arith.constant 3 : index",
-        "%c1 = arith.constant 1 : index",
-    ]
-    assert sum("scf.for %arg0 = %c0 to %c3 step %c1 " in line for line in lines) == 1

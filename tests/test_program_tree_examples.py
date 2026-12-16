@@ -122,7 +122,12 @@ def test_every_shipped_example_has_agreeing_program_trees(tmp_path):
     run = subprocess.run(
         [sys.executable, "-c", code, str(out), *options],
         cwd=_ROOT,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        # The options are the ones written here: the CI run's PYTEST_ADDOPTS would
+        # start worker processes (-n), which load no Recorder.
+        env={
+            **{k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
         capture_output=True,
         text=True,
         timeout=3000,

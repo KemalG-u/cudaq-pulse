@@ -210,20 +210,6 @@ def test_a_measured_branch_holds_its_coupling_pulse():
     assert sorted(written_out(nodes)) == sorted(events(lowered))
 
 
-@pytest.mark.parametrize("kernel, args", [(detune, (A, D, 0.31)), (train, (A, D))])
-def test_no_pulse_on_a_coupling_line_is_left_out(kernel, args):
-    lowered = pulse.compile(kernel, quantum_system=QS, unroll_threshold=0).lower(*args)
-    text = lowered.mlir()
-    _, nodes, _ = tree_of(lowered)
-    baseband = [n for n in nodes_of(nodes, ("drive",)) if n[3] == -1]
-    assert len(baseband) == text.count("pulse.drive_baseband ")
-    assert len(nodes_of(nodes, ("drive", "readout", "wait"))) == sum(
-        f"pulse.{op} " in line
-        for line in text.splitlines()
-        for op in ("drive", "drive_baseband", "readout", "wait")
-    )
-
-
 def test_a_pickled_program_reads_the_same():
     lowered = detune.lower(A, D, 0.31)
     back = pickle.loads(pickle.dumps(lowered))

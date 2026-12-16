@@ -492,7 +492,7 @@ system without the function and give it again after reading.
 
 A calibration gives its qudits their tunings. A quantum system built with a
 calibration (``pulse.quantum_system(..., calibration=...)``,
-``transmon_surface17(calibration=...)``) gives each qudit whose circuit the
+``pulse.systems.transmon_surface17(calibration=...)``) gives each qudit whose circuit the
 calibration holds the ``FluxTuning`` of that circuit, and each coupling of
 two such qudits that it calibrates the calibration's g_c as
 ``charge_coupling_hz``, each naming in ``source`` the calibration entries
@@ -566,11 +566,37 @@ passes to its kernels; a kernel call with no qudit handles always raises
 
 Registered names are ``transmon_surface17``, ``transmon_lattice:N``
 (``transmon_lattice:N:ring`` and ``transmon_lattice:N:grid`` for the other
-topologies) and ``atom_array:N`` (``atom_array:N:grid``), an array of
-neutral atoms (:doc:`../targets/neutral_atoms/atom_array`), and a system's
-``name`` is the name it is registered under:
-``transmon_lattice(4).name`` is ``"transmon_lattice:4"``.
-``cudaq_pulse.quantum_systems.register_quantum_system`` adds more.
+topologies), ``cat_chain:N``, a line of cat qubits
+(:doc:`../targets/cat_qubits/cat_chain`), and ``atom_array:N``
+(``atom_array:N:grid``), an array of neutral atoms
+(:doc:`../targets/neutral_atoms/atom_array`);
+``pulse.systems.available_quantum_systems()`` lists them. Each is also a
+function in ``pulse.systems`` that builds the same system, with the
+argument after the colon as its argument:
+
+.. code-block:: python
+
+   import cudaq_pulse as pulse
+
+   print(dir(pulse.systems))
+   assert pulse.systems.cat_chain(3) == pulse.quantum_system("cat_chain:3")
+   assert pulse.systems.transmon_lattice(4, topology="ring") == pulse.quantum_system(
+       "transmon_lattice:4:ring"
+   )
+   assert pulse.systems.atom_array(16, grid=True) == pulse.quantum_system("atom_array:16:grid")
+   print(pulse.systems.transmon_lattice(4).name)
+
+.. code-block:: text
+   :class: output
+
+   ['UnknownQuantumSystemError', 'atom_array', 'available_quantum_systems', 'cat_chain', 'register_quantum_system', 'transmon_lattice', 'transmon_surface17']
+   transmon_lattice:4
+
+A system's ``name`` is the name it is registered under, whichever way it was
+built. ``pulse.systems.register_quantum_system`` adds more names;
+``pulse.quantum_system`` raises ``pulse.systems.UnknownQuantumSystemError``
+for a name that is not registered. ``cudaq_pulse.quantum_systems`` holds
+only the parts systems are built from.
 
 ``transmon_surface17`` is the distance-three surface-code quantum system of
 Krinner et al., Nature 605, 669 (2022), built from the values the paper
@@ -688,5 +714,5 @@ relaxation alone already exceeds the published error (0.51, 0.64 and 0.86 %
 against 0.5, 0.5 and 0.8 %), and their assignment is ideal (no
 ``confusion``). Use
 ``readout="model"`` here: ``"model_with_decay"`` adds relaxation over the
-readout again. ``transmon_surface17(calibration=None)``, the published
+readout again. ``pulse.systems.transmon_surface17(calibration=None)``, the published
 values alone, keeps beta 0, no 1-2 pulse and ideal assignment.

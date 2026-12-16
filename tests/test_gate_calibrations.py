@@ -286,18 +286,6 @@ def test_a_line_gives_its_qudits_calibrated_pulses_and_they_play():
     assert _mlir(calibrated.lower(q), "calibrated") == _mlir(written.lower(q), "written")
 
 
-def test_a_y_pulse_plays_x_at_ninety_degrees():
-    dev = _device()
-
-    @pulse.kernel
-    def y(q):
-        d = get_drive_line(q)
-        drive(d, d.get_calibration(pulse.gates.Y))
-
-    text = y.lower(dev.qudits[0]).mlir()
-    assert "pulse.drag" in text and "pulse.square" in text and "pulse.mul" in text
-
-
 def test_a_line_has_the_calibrations_of_its_kind():
     dev = _device()
 

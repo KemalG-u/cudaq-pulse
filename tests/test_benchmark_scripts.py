@@ -12,7 +12,16 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.level1
+pytestmark = [
+    pytest.mark.level1,
+    # A wheel's copy of the tests has only the benchmarks other tests read.
+    pytest.mark.skipif(
+        not (
+            Path(__file__).resolve().parent.parent / "benchmarks" / "compiler" / "wait_sweep.py"
+        ).is_file(),
+        reason="needs the source tree's benchmarks/",
+    ),
+]
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 

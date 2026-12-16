@@ -23,6 +23,11 @@ feed-line membership (Fig. 1b, drawing only) and the crosstalk matrices
 
 from __future__ import annotations
 
+from .._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 CITATION = (
     "S. Krinner, N. Lacroix et al., 'Realizing repeated quantum error correction "
     "in a distance-three surface code', Nature 605, 669 (2022). arXiv:2112.03708"

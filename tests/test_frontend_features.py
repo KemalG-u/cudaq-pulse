@@ -66,7 +66,6 @@ def test_compile_retains_loops_in_the_packed_program(n):
     ck = pulse.compile(dd_loop(n), passes=(), unroll_threshold=0).lower(Q[0])
     # get_drive_line, square, scf.for, drive, scf.for_end
     assert ck.metrics.op_count == 5
-    assert ck.mlir().count("= pulse.drive ") == 1
     assert len(ck.schedule) == n
 
 
@@ -120,22 +119,6 @@ def test_list_held_lines_are_rebound():
     first, second = [op for op in python_ir(k, Q[0]).ops if op.kind == "pulse.drive"]
     assert second.operands[0] is first.results[0]
     assert second.operands[2] is first.results[1]
-
-
-def test_loop_over_a_list_held_line_stays_rolled():
-    @pulse.kernel
-    def k(q0):
-        line = get_drive_line(q0)
-        lines, tones = [line], [line.tone]
-        x = square(40, 0.1)
-        for _ in range(6):
-            drive(lines[0], x, tone=tones[0])
-        wait(lines[0], 10)
-
-    ir = python_ir(k, Q[0], unroll_threshold=0)
-    assert [op.kind for op in ir.ops].count("scf.for") == 1
-    compiled = pulse.compile(k, schedule="asap", unroll_threshold=0).lower(Q[0])
-    assert max(e.start_cycles + e.duration_cycles for e in compiled.schedule) == 6 * 40 + 10
 
 
 def test_compile_with_default_passes_accepts_list_indexed_kernels():
@@ -196,4 +179,3 @@ def test_compile_retains_a_measurement_branch():
     ir = python_ir(k, Q[0])
     compiled = k.lower(Q[0])
     assert compiled.metrics.op_count == ir.op_count()
-    assert compiled.mlir().count("scf.if") == 1

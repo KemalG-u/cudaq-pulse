@@ -87,7 +87,12 @@ def test_ci_refuses_to_rewrite_the_goldens():
             f"{__file__}::test_the_goldens_were_not_rewritten",
         ],
         cwd=Path(__file__).resolve().parents[2],
-        env=dict(os.environ, CI="true", **{UPDATE_VAR: "1"}),
+        # Not CI's PYTEST_ADDOPTS: its -n would start workers for one test.
+        env={
+            **{k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
+            "CI": "true",
+            UPDATE_VAR: "1",
+        },
         capture_output=True,
         text=True,
         timeout=300,

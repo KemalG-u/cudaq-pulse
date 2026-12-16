@@ -19,8 +19,11 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any
 
-from ._errors import UnsupportedError
+from ._errors import UnsupportedError, _hide
 from ._idle_windows import read
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = ["Exposure", "QuditExposure"]
 

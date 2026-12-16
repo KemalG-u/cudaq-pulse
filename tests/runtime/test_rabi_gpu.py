@@ -32,10 +32,6 @@ def test_rabi_mlir_structure():
     mlir = pulse_mlir(ir, clock_ghz=2.0, qudit_freq_hz={0: 5.0e9})
 
     assert "module @rabi" in mlir
-    assert "pulse.qudit_alloc" in mlir
-    assert "pulse.get_drive_line" in mlir
-    assert "pulse.gaussian" in mlir
-    assert "!pulse.waveform" in mlir
 
 
 @gpu

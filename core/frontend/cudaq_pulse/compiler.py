@@ -25,7 +25,14 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import cudaq_pulse.classical as classical
 
-from ._errors import InvalidTypeError, InvalidValueError, _closest
+from ._errors import (
+    InvalidTypeError,
+    InvalidValueError,
+    PulseError,
+    _closest,
+    _hide,
+    _short_traceback,
+)
 from ._native import PackedValueError, PulseModuleBuilder
 from ._units import Time, _time
 from .kernel._bytecode_normalize import UnsupportedInterpreterError
@@ -36,6 +43,9 @@ from .kernel._unroll import (
     resolve_unroll_threshold,
 )
 from .kernel.ir_builder import CompilationError, SymbolicValueError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1611,16 +1621,21 @@ class ScheduledKernel:
         ``cudaq_pulse.classical.emulation``). On a control system of several
         controllers, that of the one *controller* indexes, in its cycles.
         A program that moves qudits has none: no event of it is a move."""
-        if self._module.moves:
-            from ._errors import UnsupportedError
+        # An error leaves with the caller's own lines.
+        try:
+            if self._module.moves:
+                from ._errors import UnsupportedError
 
-            raise UnsupportedError(
-                "export_to_emulator(): the program moves qudits (move() on a move line), "
-                "and the emulator's program has no event for a move"
-            )
-        from .classical.wire import _emulation_export as export
+                raise UnsupportedError(
+                    "export_to_emulator(): the program moves qudits (move() on a move line), "
+                    "and the emulator's program has no event for a move"
+                )
+            from .classical.wire import _emulation_export as export
 
-        return export(self, controller)
+            return export(self, controller)
+        except PulseError as error:
+            _short_traceback(error)
+            raise
 
     def export_to_controller(
         self,
@@ -1644,7 +1659,14 @@ class ScheduledKernel:
         and any other number ``InvalidValueError``."""
         from .controller import export
 
-        return export(self, sample_rate_ghz, controller, version)
+        # On one line, the try adds no instruction to an export that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return export(self, sample_rate_ghz, controller, version)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def detail(self, *, controller: int | None = None) -> _detail.Detail:
         """The program as typed records, for a controller backend: every
@@ -3302,27 +3324,32 @@ def compile[**P](
     """
     from .kernel._kernel import CompiledKernel, Kernel, _check_quantum_system
 
-    if not isinstance(kernel, Kernel):
-        raise InvalidTypeError(
-            f"compile() expects a @cudaq_pulse.kernel, got {type(kernel).__name__}"
+    # An error leaves with the caller's own lines.
+    try:
+        if not isinstance(kernel, Kernel):
+            raise InvalidTypeError(
+                f"compile() expects a @cudaq_pulse.kernel, got {type(kernel).__name__}"
+            )
+        _check_quantum_system(quantum_system)
+        if control_system is None and quantum_system is not None:
+            control_system = quantum_system.control_system
+        options = CompileOptions.make(
+            root_schedule(kernel.schedule, schedule),
+            passes,
+            control_system,
+            flatten_schedules,
+            kernel.unroll_threshold if unroll_threshold is None else unroll_threshold,
+            unit_warnings,
         )
-    _check_quantum_system(quantum_system)
-    if control_system is None and quantum_system is not None:
-        control_system = quantum_system.control_system
-    options = CompileOptions.make(
-        root_schedule(kernel.schedule, schedule),
-        passes,
-        control_system,
-        flatten_schedules,
-        kernel.unroll_threshold if unroll_threshold is None else unroll_threshold,
-        unit_warnings,
-    )
-    if max_traced_operations is not None:
-        from .kernel._trace_limit import limited
+        if max_traced_operations is not None:
+            from .kernel._trace_limit import limited
 
-        options = limited(options, max_traced_operations)
-    if loop_exit is not None:
-        from .kernel._loop_exit import compiling
+            options = limited(options, max_traced_operations)
+        if loop_exit is not None:
+            from .kernel._loop_exit import compiling
 
-        kernel, options = compiling(kernel, options, loop_exit, unroll_threshold)
-    return CompiledKernel(kernel, options, quantum_system)
+            kernel, options = compiling(kernel, options, loop_exit, unroll_threshold)
+        return CompiledKernel(kernel, options, quantum_system)
+    except PulseError as error:
+        _short_traceback(error)
+        raise

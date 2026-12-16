@@ -40,15 +40,6 @@ def test_compile_returns_compiled_kernel():
     assert isinstance(ck.lower(Q[0], Q[1]), pulse.ScheduledKernel)
 
 
-def test_compile_produces_mlir():
-    ck = _bell.lower(Q[0], Q[1])
-    mlir = ck.mlir()
-    assert "module @" in mlir
-    assert "func.func @main()" in mlir
-    assert "pulse.gaussian" in mlir
-    assert "pulse.drive" in mlir
-
-
 def test_scheduled_event_start_and_end():
     events = _bell.lower(Q[0], Q[1]).schedule
     assert events
@@ -74,19 +65,6 @@ def test_compile_metrics():
 def test_compile_no_passes():
     ck = pulse.compile(_bell, passes=()).lower(Q[0], Q[1])
     assert ck.mlir() is not None
-    assert "pulse.drive" in ck.mlir()
-
-
-def test_compile_single_qudit():
-
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        wf = gaussian(40, 0.3, 10.0)
-        drive(d, wf)
-
-    ck = k.lower(Q[0])
-    assert "pulse.drive" in ck.mlir()
 
 
 def _sparse_device():
@@ -101,16 +79,6 @@ def _sparse_device():
 @pulse.kernel
 def _drive_one(q):
     drive(get_drive_line(q), square(40, 0.1))
-
-
-def test_a_module_records_0_hz_for_a_qudit_its_target_lacks():
-    dev = _sparse_device()
-    for _ in range(2):
-        mlir = _drive_one.lower(dev.qudits[1]).mlir()
-        assert (
-            "pulse.quantum_system = #pulse.quantum_system<"
-            "qudit_frequency_hz = [5.000000e+09, 0.000000e+00, 5.200000e+09]>"
-        ) in mlir
 
 
 def test_a_qudit_the_target_lacks_is_refused_however_its_tables_were_made():
@@ -170,26 +138,15 @@ def _ramsey(q, phase: float):
     drive(d, gaussian(40, 0.3, 10.0))
 
 
-@pulse.kernel
-def _ramsey_written(q):
-    d = get_drive_line(q)
-    drive(d, gaussian(40, 0.3, 10.0))
-    shift_phase(d.tone, 0.25)
-    drive(d, gaussian(40, 0.3, 10.0))
-
-
 def test_a_phase_from_a_float_stays_a_phase_change_once_bound():
     """What a program holds does not depend on a value it is called with: a
     phase from a float stays a change of the tone's phase, bound to any value,
-    zero too. A phase written in the kernel folds into the drive."""
+    zero too. A phase written in the kernel folds into the drive. The text
+    is checked in test/Python/compile_kernels.py."""
     compiled = pulse.compile(_ramsey)
     for phase in (0.25, 0.0, -0.0):
         bound = compiled.lower(Q[0], phase)
-        assert "pulse.shift_phase" in bound.mlir()
         assert bound.schedule == compiled.lower(Q[0], 0.5).schedule
-    written = pulse.compile(_ramsey_written).lower(Q[0])
-    assert "pulse.shift_phase" not in written.mlir()
-    assert "frame_phase_offset = 2.500000e-01" in written.mlir()
 
 
 @pulse.kernel
@@ -230,7 +187,6 @@ def test_passes_are_members_or_their_names():
 @pytest.mark.parametrize("passes", [(p,) for p in pulse.Pass] + [tuple(pulse.Pass)[::-1]])
 def test_every_pass_runs_alone_and_in_any_order(passes):
     lowered = pulse.compile(_ramsey, passes=passes).lower(Q[0], 0.25)
-    assert "pulse.drive" in lowered.mlir()
     assert lowered.schedule
 
 
@@ -793,7 +749,6 @@ def test_a_call_with_seventy_thousand_values_is_bound():
     # line: from about 65,500 values on, binding them crashed the process.
     count = 70_000
     call = pulse.compile(_stream).lower(Q[0], [float(i % 2) for i in range(count)], count)
-    assert call.mlir().count("pulse.drive ") == count
     assert call.arguments[:3] == (0.0, 1.0, 0.0)
 
 

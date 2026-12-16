@@ -26,7 +26,10 @@ from collections.abc import Mapping
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidTypeError, InvalidValueError, NotFoundError
+from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .transmon_model import ChargeCoupledPair, TransmonCircuit

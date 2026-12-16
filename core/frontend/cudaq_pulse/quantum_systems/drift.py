@@ -59,7 +59,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .._device import QuantumSystem, Qudit, _Handles
-from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _count
+from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _count, _hide
 from .._units import Time
 from ..compiler import _COPIED_SLOTS, _copied_slots
 from .base import (
@@ -70,6 +70,9 @@ from .base import (
     _HeldQudit,
     _qudit_value_problems,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ..compiler import ScheduledKernel

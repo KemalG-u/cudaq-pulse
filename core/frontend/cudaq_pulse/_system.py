@@ -47,10 +47,14 @@ from ._errors import (
     UpgradeNotice,
     _closest,
     _count,
+    _hide,
     _ranges,
 )
 from ._units import Time, as_nanoseconds
 from .classical import Link
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from dataclasses import dataclass as _dataclass_when_used

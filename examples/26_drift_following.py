@@ -44,8 +44,8 @@ import time
 import cudaq_pulse as pulse
 import numpy as np
 from cudaq_pulse.classical import calibration as cal
-from cudaq_pulse.quantum_systems import transmon_surface17
 from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck
+from cudaq_pulse.systems import transmon_surface17
 
 qs = transmon_surface17()
 qudit_index = 0

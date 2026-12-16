@@ -24,9 +24,12 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, overload
 
-from ._errors import InvalidTypeError, UnsupportedError
+from ._errors import InvalidTypeError, UnsupportedError, _hide
 from .compiler import ScheduledKernel
 from .kernel._kernel import CompiledKernel
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .controller import ControllerLimitError

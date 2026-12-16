@@ -17,7 +17,11 @@ import sys
 import types
 from typing import Any
 
+from .._errors import _hide
 from ._emitter import _CONTAINERS, _MUTABLE, PulseIREmitter, _NotRollableError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # A host call into these packages changes no Python state but an iterator
 # passed to it, unless it is to one of the functions in _WRITES.

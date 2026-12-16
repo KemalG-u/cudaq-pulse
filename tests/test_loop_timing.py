@@ -142,7 +142,6 @@ def test_a_loop_of_no_rounds_holds_no_line(system):
     # A loop of no rounds is no loop, also where every loop is kept: nothing
     # of it is in the program, so no loop holds the line.
     assert not program.timing.loops
-    assert "scf.for" not in program.mlir()
 
 
 _HELD_SYSTEM = (

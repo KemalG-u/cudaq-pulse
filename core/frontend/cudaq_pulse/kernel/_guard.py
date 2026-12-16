@@ -35,7 +35,11 @@ from itertools import compress
 from operator import itemgetter
 from typing import TYPE_CHECKING
 
+from .._errors import _hide
 from . import _bytecode_normalize as bc
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     import threading

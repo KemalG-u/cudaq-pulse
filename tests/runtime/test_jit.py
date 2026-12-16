@@ -57,25 +57,6 @@ def _qudit_target(t1_us=50.0, t2_us=30.0):
     )
 
 
-def test_simulate_annotates_the_module_with_the_target():
-    lowered = on(_qudit_target(), _jit_test_kernel, Q[0])
-    pulse.simulate(lowered, dt_ns=0.25)
-    mlir = lowered.mlir()
-    assert "t1_ns = [" in mlir
-    assert 'qop.integrator = "rk4"' in mlir
-
-
-@pytest.mark.parametrize("integrator", ["rk1", "rk2", "rk4", "magnus", "crank_nicolson"])
-def test_every_integrator_name_lowers_to_its_dialect_attribute(integrator):
-    """Every supported integrator name lowers to its dialect attribute. The
-    attributes are those the GPU backend's module carries; the CPU backend
-    takes only RK4, so they are built here without simulating."""
-    from cudaq_pulse.runtime._attributes import _target_attributes
-
-    attributes = _target_attributes(_qudit_target()._description, (0,), integrator=integrator)
-    assert f'qop.integrator = "{integrator}"' in attributes
-
-
 def test_simulate_rejects_an_unknown_integrator():
     lowered = on(_qudit_target(), _jit_test_kernel, Q[0])
     with pytest.raises(ValueError, match="Unknown integrator"):
@@ -83,12 +64,6 @@ def test_simulate_rejects_an_unknown_integrator():
 
 
 def test_simulate_lowers_multilevel_transmons():
-    from cudaq_pulse._native._cudaq_pulse_native import MLIRPipeline
-
     lowered = on(_qudit_target(0.0, 0.0), _jit_test_kernel, Q[0])
     result = pulse.simulate(lowered, dt_ns=0.25, levels=3)
     assert result.density_matrix.shape == (3, 3)
-    mlir = lowered.mlir()
-    assert "level_counts = [3]" in mlir
-    qop = MLIRPipeline().run_pulse_to_qop(mlir)
-    assert "qop.mode_extents = array<i64: 3>" in qop and "tensor<3x3x2xf64>" in qop

@@ -17,6 +17,7 @@ import operator
 import sys
 from typing import TYPE_CHECKING, Any
 
+from .._errors import _hide
 from .._native._cudaq_pulse_native import identity_keys
 from ._emitter import (
     PulseIREmitter,
@@ -30,6 +31,9 @@ from ._emitter import (
     _slot_holds,
 )
 from .ir_builder import LINEAR_TYPES, IRValue
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 
 class _LoggedSlots(dict):  # type: ignore[type-arg]

@@ -112,7 +112,7 @@ say "simulates".
 | [`transmon/transmon_surface17_rabi.py`](transmon/transmon_surface17_rabi.py) | Rabi drive on the 17-qubit transmon quantum system | CPU |
 | [`transmon/transmon_surface17_evolve_gpu.py`](transmon/transmon_surface17_evolve_gpu.py) | `pulse.simulate(..., backend="gpu")` | GPU: Linux, an NVIDIA GPU and the `[cu12]` or `[cu13]` extra |
 | [`transmon/transmon_surface17_full_pipeline.py`](transmon/transmon_surface17_full_pipeline.py) | Each stage of the lowering: Pulse, QOp and LLVM IR | CPU |
-| [`33_driven_oscillator_with_loss.py`](33_driven_oscillator_with_loss.py) | A driven linear mode that loses photons, its photon number against the closed form, and how many levels it needs | CPU, simulates |
+| [`34_driven_oscillator_with_loss.py`](34_driven_oscillator_with_loss.py) | A driven linear mode that loses photons, its photon number against the closed form, and how many levels it needs | CPU, simulates |
 | [`cat/storage_mode_displacement.py`](cat/storage_mode_displacement.py) | A storage mode of 30 levels driven into a coherent state, and its photon number read out | CPU, simulates |
 | [`cat/storage_mode_loss.py`](cat/storage_mode_loss.py) | Single-photon loss keeps a coherent state pure and coherent | CPU, simulates |
 | [`cat/dispersive_shift.py`](cat/dispersive_shift.py) | The dispersive shift of a mode by a transmon, against an exact diagonalization | CPU, simulates |

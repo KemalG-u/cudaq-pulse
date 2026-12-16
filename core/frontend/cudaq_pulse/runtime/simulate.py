@@ -36,9 +36,12 @@ from .._errors import (
     InvalidTypeError,
     InvalidValueError,
     NotFoundError,
+    PulseError,
     UnsupportedError,
     _count,
+    _hide,
     _positive_int,
+    _short_traceback,
 )
 from .._native._cudaq_pulse_native import evaluate_callback
 from .._units import Time, as_nanoseconds
@@ -51,6 +54,9 @@ from ._attributes import (
     _level_attributes,
 )
 from ._calls import CallRecord
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 try:
     # hashlib's own blake2b, without hashlib's import of OpenSSL (a millisecond).
@@ -67,6 +73,7 @@ if TYPE_CHECKING:
     from ..compiler import ScheduledKernel
     from ..kernel._kernel import CompiledKernel, Kernel
     from ..quantum_systems.models import SimulationModel
+    from ._expectations import CodeState
 
 __all__ = ["Branch", "BranchCoverage", "CallRecord", "Measurement", "SimulationResult", "simulate"]
 
@@ -319,7 +326,7 @@ class SimulationResult:
         def errors(self) -> Any: ...
         @property
         def counts(self) -> Any: ...
-        def code_state(self, qudit: int | Qudit | None = None) -> Any: ...
+        def code_state(self, qudit: int | Qudit | None = None) -> CodeState: ...
 
     def level_populations(self, qudit: int | Qudit | None = None) -> list[float]:
         """The probability of each level of *qudit*, from level 0 up: the
@@ -728,51 +735,56 @@ def simulate(
     """
     from ..compiler import ScheduledKernel
 
-    shots_count = _checked_options(
-        shots_count, seed, backend, integrator, dephasing, handlers, latency_branching, branches
-    )
+    # An error leaves with the caller's own lines.
+    try:
+        shots_count = _checked_options(
+            shots_count, seed, backend, integrator, dephasing, handlers, latency_branching, branches
+        )
 
-    if isinstance(program, ScheduledKernel):
-        if not args:
-            lowered = program
-        elif program.parameters:
-            lowered = program.bind(args)
+        if isinstance(program, ScheduledKernel):
+            if not args:
+                lowered = program
+            elif program.parameters:
+                lowered = program.bind(args)
+            else:
+                raise InvalidTypeError(
+                    "simulate() got arguments with the module of a call, which has its "
+                    "arguments already; pass the kernel and its arguments, as in "
+                    "simulate(kernel, q), or the module alone"
+                )
         else:
-            raise InvalidTypeError(
-                "simulate() got arguments with the module of a call, which has its "
-                "arguments already; pass the kernel and its arguments, as in "
-                "simulate(kernel, q), or the module alone"
-            )
-    else:
-        # Named here, where a kernel is compiled: a program compiled already
-        # does not ask for them.
-        from ..kernel._kernel import CompiledKernel, Kernel
+            # Named here, where a kernel is compiled: a program compiled already
+            # does not ask for them.
+            from ..kernel._kernel import CompiledKernel, Kernel
 
-        if not isinstance(program, (Kernel, CompiledKernel)):
-            raise InvalidTypeError(
-                "simulate() expects a kernel and its arguments, as in simulate(kernel, q), "
-                "a module and the values of its run-time parameters, as in "
-                "simulate(lowered.generic, 0.5), or the module of one call; "
-                f"got {type(program).__name__}"
-            )
-        lowered = program.lower(*args)
-    return _simulate_lowered(
-        lowered,
-        levels=levels,
-        initial_state=initial_state,
-        shots_count=shots_count,
-        seed=seed,
-        backend=backend,
-        t_end=t_end,
-        dt_ns=dt_ns,
-        integrator=integrator,
-        dephasing=dephasing,
-        handlers=handlers,
-        readout=readout,
-        latency_branching=latency_branching,
-        quantum_system=quantum_system,
-        branches=branches,
-    )
+            if not isinstance(program, (Kernel, CompiledKernel)):
+                raise InvalidTypeError(
+                    "simulate() expects a kernel and its arguments, as in simulate(kernel, q), "
+                    "a module and the values of its run-time parameters, as in "
+                    "simulate(lowered.generic, 0.5), or the module of one call; "
+                    f"got {type(program).__name__}"
+                )
+            lowered = program.lower(*args)
+        return _simulate_lowered(
+            lowered,
+            levels=levels,
+            initial_state=initial_state,
+            shots_count=shots_count,
+            seed=seed,
+            backend=backend,
+            t_end=t_end,
+            dt_ns=dt_ns,
+            integrator=integrator,
+            dephasing=dephasing,
+            handlers=handlers,
+            readout=readout,
+            latency_branching=latency_branching,
+            quantum_system=quantum_system,
+            branches=branches,
+        )
+    except PulseError as error:
+        _short_traceback(error)
+        raise
 
 
 def _simulate_lowered(
@@ -2160,6 +2172,9 @@ _APART_RANGES = 3
 # Hamiltonians of its steps (three per step) in parts; a part and the one
 # built after it take at most about this many bytes.
 _STRETCH_BYTES = 1 << 25
+# The steps of RK4 on the state whose Lindbladian sides (_Stepper._rk4) are
+# formed at once.
+_RK4_BLOCK = 256
 
 # The states of one batched GPU run take at most this many bytes.
 _BATCH_BYTES = 1 << 28
@@ -2369,28 +2384,48 @@ class _Stepper:
         """RK4 steps on *rho*, each under three Hamiltonians (its start,
         middle and end), from *parts* in order."""
         h = self.h
-        jumps, decay = self.jumps, self.decay
-        adjoints = [c.conj().T for c in jumps]
+        # The Lindbladian of a Hamiltonian H on r is a r + r b + sum c r c^+,
+        # a = -iH - decay/2 and b = iH - decay/2 (no decay without jumps):
+        # a and b of a block of steps' Hamiltonians at once, and the jumps as
+        # one stack, so that a step costs a few array operations, not a few
+        # per jump (a step of a small register is mostly their overhead).
+        jumps = np.stack(self.jumps) if self.jumps else None
+        adjoints = jumps.conj().transpose(0, 2, 1) if jumps is not None else None
+        half_decay = 0.5 * self.decay if jumps is not None else None
 
-        def lindblad(r: Any, hm: Any) -> Any:
-            out = -1j * (hm @ r - r @ hm)
-            for c, ca in zip(jumps, adjoints, strict=False):
-                out += c @ r @ ca
-            if jumps:
-                out -= 0.5 * (decay @ r + r @ decay)
+        def lindblad(r: Any, a: Any, b: Any) -> Any:
+            out = a @ r
+            out += r @ b
+            if jumps is not None:
+                out += (jumps @ r @ adjoints).sum(axis=0)
             return out
+
+        def sides(hs: Any) -> tuple[Any, Any]:
+            if hs.ndim == 3 and hs.strides[0] == 0:
+                # One Hamiltonian for every step (constant): its a and b once.
+                a, b = sides(hs[0])
+                return np.broadcast_to(a, hs.shape), np.broadcast_to(b, hs.shape)
+            a, b = -1j * hs, 1j * hs
+            if half_decay is not None:
+                a -= half_decay
+                b -= half_decay
+            return a, b
 
         start = rho
         # A state that diverges raises _DivergedError below, not numpy's warnings.
         with np.errstate(over="ignore", invalid="ignore"):
             for hs in parts:
-                for step in range(len(hs) // 3):
-                    h0, hm, h1 = hs[3 * step], hs[3 * step + 1], hs[3 * step + 2]
-                    k1 = lindblad(rho, h0)
-                    k2 = lindblad(rho + 0.5 * h * k1, hm)
-                    k3 = lindblad(rho + 0.5 * h * k2, hm)
-                    k4 = lindblad(rho + h * k3, h1)
-                    rho = rho + (h / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
+                count = len(hs) // 3
+                # a and b a block of steps at a time: a part's Hamiltonians
+                # may already take _STRETCH_BYTES.
+                for lo in range(0, count, _RK4_BLOCK):
+                    a, b = sides(hs[3 * lo : 3 * min(count, lo + _RK4_BLOCK)])
+                    for i in range(0, len(a), 3):
+                        k1 = lindblad(rho, a[i], b[i])
+                        k2 = lindblad(rho + 0.5 * h * k1, a[i + 1], b[i + 1])
+                        k3 = lindblad(rho + 0.5 * h * k2, a[i + 1], b[i + 1])
+                        k4 = lindblad(rho + h * k3, a[i + 2], b[i + 2])
+                        rho = rho + (h / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
         if not _bounded(rho, start):
             raise _DivergedError(h)
         return rho

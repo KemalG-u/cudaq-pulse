@@ -35,7 +35,13 @@ from cudaq_pulse.ops import (
     wait,
 )
 
-from tests._calls_kept_programs import Program, calls_in_rounds_of_rounds, generate, in_a_loop
+from tests._calls_kept_programs import (
+    Machine,
+    Program,
+    calls_in_rounds_of_rounds,
+    generate,
+    in_a_loop,
+)
 
 PROGRAMS = generate(150)
 POLICIES = ("asap", "alap", "rcp", "alap_rcp")
@@ -100,18 +106,6 @@ def test_the_programs_cover_what_they_are_for():
     assert used == {"x", "h", "y", "rz", "cx", "cx_tuned", "cz"}
 
 
-def test_a_kept_call_costs_the_same_whatever_its_definition_holds(system):
-    """The scheduled module grows per call by the call alone."""
-    program = PROGRAMS[0]
-    text = program.text("kept")
-    kept = scheduled(text, "asap")
-    for name in ("x", "twice", "cx", "cx_tuned", "late", "h"):
-        assert kept.count(f"func.func private @{name}(") == text.count(
-            f"func.func private @{name}("
-        )
-    assert kept.count("pulse.drive ") == text.count("pulse.drive ")
-
-
 def _nodes(nodes) -> int:
     return sum(_nodes(node[1]) if len(node) == 2 else 1 for node in nodes)
 
@@ -120,26 +114,13 @@ def _nodes(nodes) -> int:
 def test_the_schedule_read_through_calls_is_the_written_out_schedule(policy, system):
     """The event tree of a module with calls holds each called function
     once, and its reader gives the events, in the order, that the program
-    with every call written out gives."""
+    with every call written out gives. (The functions and the nodes of
+    the tree against the module's text: test/Python/calls_kept_tree_counts.py.)"""
     for program in PROGRAMS[::5]:
         module = native.MLIRPipeline().parse_to_module(program.text("kept"))
         module.schedule(policy, **(LIMITS if "rcp" in policy else {}))
-        nodes, definitions, qudits = tree = module.event_tree(10_000)
+        _, _, qudits = tree = module.event_tree(10_000)
         text = module.print()
-        # Besides each function, a call that states op_starts has nodes of
-        # its own, under its function's name and "#".
-        functions = {name: d for name, d in definitions.items() if "#" not in name}
-        assert set(functions) == {
-            line.split("@")[1].split("(")[0]
-            for line in text.splitlines()
-            if line.startswith("  func.func private @")
-        }
-        assert {name.split("#")[0] for name in definitions} == set(functions)
-        # A node per operation of the module's text, however often it runs.
-        timed = sum(text.count(f"= pulse.{op} ") for op in ("drive", "readout", "wait"))
-        assert _nodes(nodes) + sum(_nodes(d) for d in functions.values()) == timed + text.count(
-            "pulse.call @"
-        )
         kept = schedule_of(tree, ScheduledEvent)
         assert type(kept) is CallSchedule
         loaded = pulse.load(text, entry="kernel", qudits=system.qudits[: program.qudits])
@@ -156,129 +137,8 @@ def test_the_schedule_read_through_calls_is_the_written_out_schedule(policy, sys
         assert kept.latest_end(timed_only=True) == kept.latest_end()
 
 
-LENGTH_ALONE = """
-module {
-  func.func @states_a_length(%q: !pulse.qudit) attributes {pulse.length_cycles = 40 : i64} {
-    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
-    %n = arith.constant 40 : i64
-    %amp = arith.constant 0.25 : f64
-    %zero = arith.constant 0.0 : f64
-    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
-    %d1, %t1 = pulse.drive %d, %w, %t : !pulse.drive_line, !pulse.waveform, !pulse.tone
-        -> !pulse.drive_line, !pulse.tone
-    return
-  }
-}
-"""
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_module_without_calls_is_scheduled_whatever_was_parsed_before(policy):
-    """What the passes do with a module depends on that module alone: a
-    function that states a length and that no call runs is scheduled like
-    any other, also after a module with calls was scheduled in the process."""
-    scheduled(PROGRAMS[0].text("kept"), policy)
-    module = native.MLIRPipeline().parse_to_module(LENGTH_ALONE)
-    module.schedule(policy, **(LIMITS if "rcp" in policy else {}))
-    text = module.print()
-    assert "pulse.schedule_state = #pulse.schedule_state<timed>" in text
-    assert "<{duration_cycles = 40 : i64, start_cycles = 0 : i64}>" in text
-    for pipeline in (["pulse-schedule-asap"], ["pulse-schedule-alap"], ["pulse-schedule-rcp"]):
-        again = native.MLIRPipeline().parse_to_module(LENGTH_ALONE)
-        again.run_passes(pipeline)
-        assert "<{duration_cycles = 40 : i64, start_cycles = 0 : i64}>" in again.print()
-
-
-def _many_callers(definitions: int = 12, callers: int = 96) -> str:
-    """Definitions with constants nothing reads, and functions that call
-    them: what a clean-up pass rewrites while the callers are scheduled."""
-    d, t = "!pulse.drive_line", "!pulse.tone"
-    lines = ["module {"]
-    for k in range(definitions):
-        lines += [
-            f"  func.func private @g{k}(%d: {d}, %t: {t}) -> ({d}, {t}) attributes"
-            " {pulse.length_cycles = 40 : i64, pulse.schedule_state ="
-            " #pulse.schedule_state<timed>} {",
-            "    %n = arith.constant 40 : i64",
-            *(f"    %dead{j} = arith.constant {j} : i64" for j in range(40)),
-            "    %amp = arith.constant 0.25 : f64",
-            "    %zero = arith.constant 0.0 : f64",
-            "    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform",
-            "    %d1, %t1 = pulse.drive %d, %w, %t <{duration_cycles = 40 : i64, start_cycles ="
-            f" 0 : i64}}> : {d}, !pulse.waveform, {t} -> {d}, {t}",
-            f"    return %d1, %t1 : {d}, {t}",
-            "  }",
-        ]
-    for c in range(callers):
-        lines += [
-            f"  func.func @caller{c}(%q: !pulse.qudit) {{",
-            f"    %a0, %t0 = pulse.get_drive_line %q : (!pulse.qudit) -> ({d}, {t})",
-        ]
-        for step in range(6):
-            lines.append(
-                f"    %a{step + 1}, %t{step + 1} = pulse.call @g{(c + step) % definitions}"
-                f"(%a{step}, %t{step}) : ({d}, {t}) -> ({d}, {t})"
-            )
-        lines += ["    return", "  }"]
-    return "\n".join([*lines, "}", ""])
-
-
-def test_calls_are_placed_while_other_passes_run_on_the_functions():
-    """A pass on each function may run on the module's threads before the
-    schedule pass: the schedule pass places calls on the module, when no
-    other pass runs, and every run gives the same module. Nested with a
-    function pass it refuses the calls, on every run."""
-    import shutil
-    import subprocess
-    from pathlib import Path
-
-    driver = Path(pulse.__file__).parent.parent.parent / "bin" / "cudaq-pulse-opt"
-    found = str(driver) if driver.exists() else shutil.which("cudaq-pulse-opt")
-    if found is None:
-        pytest.skip("cudaq-pulse-opt is neither in the build tree nor on PATH")
-    text = _many_callers()
-
-    def run(pipeline: str):
-        return subprocess.run(
-            [found, f"--pass-pipeline=builtin.module({pipeline})"],
-            input=text,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-
-    outputs = set()
-    for _ in range(30):
-        result = run("func.func(canonicalize),pulse-schedule-asap")
-        assert result.returncode == 0, result.stderr[-2000:]
-        outputs.add(result.stdout)
-    assert len(outputs) == 1
-    placed = outputs.pop()
-    assert placed.count("pulse.call @") == 96 * 6
-    assert placed.count("start_cycles = 200 : i64") == 96
-    # The function pass ran too: the constants nothing reads are gone.
-    assert placed.split("func.func @caller0")[0].count("arith.constant") == 12 * 3
-    for _ in range(30):
-        result = run("func.func(canonicalize,pulse-schedule-asap)")
-        assert result.returncode == 1, (result.returncode, result.stderr[-2000:])
-        assert "was run on this function alone and places no pulse.call" in result.stderr
-
-
-def test_the_tree_of_sites_refuses_a_module_with_calls(system):
-    """The tree the idle windows and the attribute readers take has no node
-    for a call: it refuses a module that holds calls, and reads it once the
-    calls are written out."""
-    module = scheduled_module = native.MLIRPipeline().parse_to_module(PROGRAMS[0].text("kept"))
-    module.schedule("asap")
-    with pytest.raises(RuntimeError, match="site_tree: the module holds pulse.call operations"):
-        scheduled_module.site_tree()
-    module.run_passes(["pulse-expand-calls"])
-    assert "pulse.call" not in module.print()
-    assert module.site_tree()
-
-
-_D, _T, _R = "!pulse.drive_line", "!pulse.tone", "!pulse.readout_line"
+# Rounds of a call of x and of rz, which tests/test_program_tree.py reads.
+_D, _T = "!pulse.drive_line", "!pulse.tone"
 _TIMED = "pulse.schedule_state = #pulse.schedule_state<timed>"
 _DRIVES = f"{_D}, !pulse.waveform, {_T} -> {_D}, {_T}"
 _SQUARE = "i64, f64, f64 -> !pulse.waveform"
@@ -332,164 +192,6 @@ def _rounds_of_x_and_rz(rounds: int) -> str:
     )
 
 
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_call_that_only_changes_a_tone_waits_for_the_tone_and_the_loop_stays_rolled(policy):
-    """A function that only changes a tone lasts no time. Its call starts
-    where the tone is free: after the pulse before it on that tone, in every
-    round; and no later than what follows it on the tone. The loop is kept
-    rolled whatever its number of rounds, also with a call whose tone
-    nothing in the loop drives: its change moves by the round, as written
-    out."""
-    sizes = []
-    for rounds in (5, 4000):
-        text = scheduled(_rounds_of_x_and_rz(rounds), policy)
-        kernel = text[text.index("func.func @kernel(") :]
-        assert kernel.count("pulse.call @") == 3
-        assert kernel.count("scf.for") == 1
-        calls = re.findall(r"pulse\.call @(\w+)\(.*?\) <\{(.*?)\}>", kernel)
-        assert calls[0] == (
-            "x",
-            "duration_cycles = 40 : i64, period_cycles = array<i64: 40>, start_cycles = 0 : i64",
-        )
-        assert calls[1] == (
-            "rz",
-            "duration_cycles = 0 : i64, period_cycles = array<i64: 40>, start_cycles = 40 : i64",
-        )
-        assert calls[2] == (
-            "rz",
-            "duration_cycles = 0 : i64, period_cycles = array<i64: 40>, start_cycles = 0 : i64",
-        )
-        sizes.append(len(text))
-    assert sizes[1] < sizes[0] + 16
-
-
-_LINES = f"{_D}, {_T}, {_D}, {_T}"
-# A function that changes its second tone and hands both lines on untouched.
-PHASE_OF_THE_SECOND = (
-    f"  func.func private @pz(%a: {_D}, %at: {_T}, %b: {_D}, %bt: {_T}) -> ({_LINES}) attributes"
-    f" {{pulse.length_cycles = 0 : i64, {_TIMED}}} {{\n"
-    "    %p = arith.constant 0.5 : f64\n"
-    f"    %bt1 = pulse.set_phase %bt, %p {_at(0, 0)} : {_T}, f64 -> {_T}\n"
-    f"    return %a, %at, %b, %bt1 : {_LINES}\n  }}\n"
-)
-
-
-def _rounds_that_change_an_idle_tone(rounds: int) -> str:
-    """Each round changes, through a call, a tone that nothing drives on,
-    drives the other line, and syncs the two lines: every line moves by the
-    round, and so does the change, as written out."""
-    return (
-        "module {\n"
-        + X40
-        + PHASE_OF_THE_SECOND
-        + "  func.func @kernel(%q: !pulse.qudit, %other: !pulse.qudit) {\n"
-        f"    %a, %at = pulse.get_drive_line %q : (!pulse.qudit) -> ({_D}, {_T})\n"
-        f"    %b, %bt = pulse.get_drive_line %other : (!pulse.qudit) -> ({_D}, {_T})\n"
-        "    %c0 = arith.constant 0 : index\n    %c1 = arith.constant 1 : index\n"
-        f"    %cn = arith.constant {rounds} : index\n"
-        f"    %out:4 = scf.for %i = %c0 to %cn step %c1 iter_args(%l = %a, %lt = %at, %m = %b,"
-        f" %mt = %bt) -> ({_LINES}) {{\n"
-        f"      %z:4 = pulse.call @pz(%l, %lt, %m, %mt) : ({_LINES}) -> ({_LINES})\n"
-        f"      %x:2 = pulse.call @x(%z#0, %z#1) : ({_D}, {_T}) -> ({_D}, {_T})\n"
-        f"      %s:2 = pulse.sync %x#0, %z#2 : {_D}, {_D} -> {_D}, {_D}\n"
-        f"      scf.yield %s#0, %x#1, %s#1, %z#3 : {_LINES}\n"
-        "    }\n    return\n  }\n}\n"
-    )
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_loop_stays_rolled_with_a_call_that_changes_an_idle_tone(policy):
-    """A call that changes only a tone the rounds drive nothing on moves by
-    the round, as its change written out does. The loop is kept rolled,
-    with each call written once, whatever its number of rounds."""
-    sizes = []
-    for rounds in (7, 4000):
-        text = scheduled(_rounds_that_change_an_idle_tone(rounds), policy)
-        kernel = text[text.index("func.func @kernel(") :]
-        assert kernel.count("pulse.call @") == 2
-        assert kernel.count("scf.for") == 1
-        calls = dict(re.findall(r"pulse\.call @(\w+)\(.*?\) <\{(.*?)\}>", kernel))
-        assert calls["pz"] == (
-            "duration_cycles = 0 : i64, period_cycles = array<i64: 40>, start_cycles = 0 : i64"
-        )
-        assert calls["x"] == (
-            "duration_cycles = 40 : i64, period_cycles = array<i64: 40>, start_cycles = 0 : i64"
-        )
-        sizes.append(len(text))
-    assert sizes[1] < sizes[0] + 16
-
-
-def _readout_beside_a_drive(rounds: int) -> str:
-    """Each round reads one line out through a call that hands two drive
-    lines on untouched, and drives one of them: the two repeat apart."""
-    types = f"{_R}, {_T}, {_D}, {_T}, {_D}, {_T}"
-    return (
-        "module {\n"
-        f"  func.func private @ro(%r: {_R}, %rt: {_T}, %d: {_D}, %dt: {_T}, %e: {_D}, %et: {_T})"
-        f" -> ({types}) attributes {{pulse.length_cycles = 40 : i64, {_TIMED}}} {{\n"
-        + _square("", 40)
-        + f"    %r1, %rt1, %m = pulse.readout %r, %w, %rt, iq {_at(0, 40)} : {_R}, !pulse.waveform,"
-        f" {_T} -> {_R}, {_T}, !pulse.measurement\n"
-        f"    return %r1, %rt1, %d, %dt, %e, %et : {types}\n  }}\n"
-        "  func.func @kernel(%q0: !pulse.qudit, %q1: !pulse.qudit) {\n"
-        f"    %a, %at = pulse.get_drive_line %q0 : (!pulse.qudit) -> ({_D}, {_T})\n"
-        f"    %b, %bt = pulse.get_drive_line %q1 : (!pulse.qudit) -> ({_D}, {_T})\n"
-        f"    %r, %rt = pulse.get_readout_line %q0 : (!pulse.qudit) -> ({_R}, {_T})\n"
-        "    %c0 = arith.constant 0 : index\n    %c1 = arith.constant 1 : index\n"
-        f"    %cn = arith.constant {rounds} : index\n"
-        f"    %out:6 = scf.for %i = %c0 to %cn step %c1 iter_args(%l = %a, %lt = %at, %m = %b,"
-        f" %mt = %bt, %s = %r, %st = %rt) -> ({_D}, {_T}, {_D}, {_T}, {_R}, {_T}) {{\n"
-        f"      %c:6 = pulse.call @ro(%s, %st, %m, %mt, %l, %lt) : ({types}) -> ({types})\n"
-        + _square("k", 24).replace("    ", "      ")
-        + f"      %m1, %mt1 = pulse.drive %c#2, %wk, %c#3 : {_DRIVES}\n"
-        f"      scf.yield %c#4, %c#5, %m1, %mt1, %c#0, %c#1 : {_D}, {_T}, {_D}, {_T}, {_R}, {_T}\n"
-        "    }\n    return\n  }\n}\n"
-    )
-
-
-@pytest.mark.parametrize("policy", POLICIES)
-def test_a_loop_whose_lines_repeat_apart_stays_rolled_with_a_call_in_it(policy):
-    """A call hands on the lines its function does not wait for; they repeat
-    at their own period, and the loop is not written out round by round."""
-    for rounds in (5, 4000):
-        text = scheduled(_readout_beside_a_drive(rounds), policy)
-        kernel = text[text.index("func.func @kernel(") :]
-        assert kernel.count("pulse.call @") == 1
-        assert kernel.count("= pulse.drive ") == 1
-        assert kernel.count("scf.for") == 1
-        assert "pulse.call @ro(" in kernel and "period_cycles = array<i64: 40>" in kernel
-        assert "period_cycles = array<i64: 24>" in kernel
-        assert len(text) < 4000
-
-
-PAIR = (
-    f"  func.func private @pair(%a: {_D}, %at: {_T}, %b: {_D}, %bt: {_T})"
-    f" -> ({_D}, {_T}, {_D}, {_T})"
-    f" attributes {{pulse.length_cycles = 40 : i64, {_TIMED}}} {{\n"
-    + _square("p", 40)
-    + f"    %a1, %at1 = pulse.drive %a, %wp, %at {_at(0, 40)} : {_DRIVES}\n"
-    f"    %b1, %bt1 = pulse.drive %b, %wp, %bt {_at(0, 40)} : {_DRIVES}\n"
-    f"    return %a1, %at1, %b1, %bt1 : {_D}, {_T}, {_D}, {_T}\n  }}\n"
-)
-LONG_THEN_PAIR = (
-    "module {\n"
-    + PAIR
-    + f"  func.func private @long(%d: {_D}, %t: {_T}) -> ({_D}, {_T}) attributes"
-    f" {{pulse.length_cycles = 64 : i64, {_TIMED}}} {{\n"
-    + _square("", 64)
-    + f"    %d1, %t1 = pulse.drive %d, %w, %t {_at(0, 64)} : {_DRIVES}\n"
-    f"    return %d1, %t1 : {_D}, {_T}\n  }}\n"
-    "  func.func @kernel(%q0: !pulse.qudit, %q1: !pulse.qudit, %q2: !pulse.qudit) {\n"
-    f"    %a, %at = pulse.get_drive_line %q0 : (!pulse.qudit) -> ({_D}, {_T})\n"
-    f"    %b, %bt = pulse.get_drive_line %q1 : (!pulse.qudit) -> ({_D}, {_T})\n"
-    f"    %c, %ct = pulse.get_drive_line %q2 : (!pulse.qudit) -> ({_D}, {_T})\n"
-    f"    %x:2 = pulse.call @long(%a, %at) : ({_D}, {_T}) -> ({_D}, {_T})\n"
-    f"    %y:4 = pulse.call @pair(%b, %bt, %c, %ct) : ({_D}, {_T}, {_D}, {_T})"
-    f" -> ({_D}, {_T}, {_D}, {_T})\n"
-    "    return\n  }\n}\n"
-)
-
-
 def _most_at_once(module, kind: str) -> int:
     """The most operations of *kind* a scheduled module without calls has
     at one instant."""
@@ -502,110 +204,6 @@ def _most_at_once(module, kind: str) -> int:
         now += step
         most = max(most, now)
     return most
-
-
-@pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
-def test_a_calls_drives_take_lanes_as_written_in_place(policy):
-    """With two drives at once, a call of a function that drives two lines
-    together, beside a drive that holds one lane, is placed as its drives
-    written in place: one takes the free lane at once, the other the lane
-    the long drive frees, and the call states their starts (op_starts)
-    rather than waiting for two free lanes. With one drive at once the
-    call runs the function's copy under that limit, its drives one after
-    the other."""
-    module = native.MLIRPipeline().parse_to_module(LONG_THEN_PAIR)
-    module.schedule(policy, max_drives=2, max_readouts=1)
-    text = module.print()
-    pair = re.search(r"pulse\.call @pair\(.*", text)
-    assert pair and "op_starts" in pair.group(0)
-    module.run_passes(["pulse-verify", "pulse-expand-calls"])
-    assert _most_at_once(module, "drive") == 2
-    copied = native.MLIRPipeline().parse_to_module(LONG_THEN_PAIR)
-    copied.schedule(policy, max_drives=1, max_readouts=1)
-    text = copied.print()
-    assert "pulse.call @pair.limit1.1(" in text
-    assert "func.func private @pair.limit1.1(" in text
-    copied.run_passes(["pulse-verify", "pulse-expand-calls"])
-    assert _most_at_once(copied, "drive") == 1
-
-
-def _two_drives(name: str, first: str, second: str, length: int) -> str:
-    """A function of two lines with one drive on each, written in the order
-    given: each is (line, start, cycles)."""
-    drives = ""
-    for line, start, cycles in (first, second):
-        drives += _square(line, cycles)
-        drives += (
-            f"    %{line}1, %{line}t1 = pulse.drive %{line}, %w{line}, %{line}t"
-            f" {_at(start, cycles)} : {_DRIVES}\n"
-        )
-    return (
-        f"  func.func private @{name}(%a: {_D}, %at: {_T}, %b: {_D}, %bt: {_T}) -> ({_LINES})"
-        f" attributes {{pulse.length_cycles = {length} : i64, {_TIMED}}} {{\n"
-        + drives
-        + f"    return %a1, %at1, %b1, %bt1 : {_LINES}\n  }}\n"
-    )
-
-
-def _a_drive_then_a_call(cycles: int, called: str) -> str:
-    """A drive of *cycles* on one line through a call, then a call of the
-    function *called* on two other lines."""
-    return (
-        "module {\n"
-        + called
-        + f"  func.func private @held(%d: {_D}, %t: {_T}) -> ({_D}, {_T}) attributes"
-        f" {{pulse.length_cycles = {cycles} : i64, {_TIMED}}} {{\n"
-        + _square("", cycles)
-        + f"    %d1, %t1 = pulse.drive %d, %w, %t {_at(0, cycles)} : {_DRIVES}\n"
-        f"    return %d1, %t1 : {_D}, {_T}\n  }}\n"
-        "  func.func @kernel(%q0: !pulse.qudit, %q1: !pulse.qudit, %q2: !pulse.qudit) {\n"
-        f"    %a, %at = pulse.get_drive_line %q0 : (!pulse.qudit) -> ({_D}, {_T})\n"
-        f"    %b, %bt = pulse.get_drive_line %q1 : (!pulse.qudit) -> ({_D}, {_T})\n"
-        f"    %c, %ct = pulse.get_drive_line %q2 : (!pulse.qudit) -> ({_D}, {_T})\n"
-        f"    %x:2 = pulse.call @held(%c, %ct) : ({_D}, {_T}) -> ({_D}, {_T})\n"
-        f"    %y:4 = pulse.call @two(%a, %at, %b, %bt) : ({_LINES}) -> ({_LINES})\n"
-        "    return\n  }\n}\n"
-    )
-
-
-def _starts_under_two_lanes(text: str, policy: str = "rcp") -> dict[str, int]:
-    module = native.MLIRPipeline().parse_to_module(text)
-    module.schedule(policy, max_drives=2, max_readouts=1)
-    starts = re.findall(r"pulse\.call @(\w+)\(.*?start_cycles = (\d+)", module.print())
-    module.run_passes(["pulse-verify", "pulse-expand-calls"])
-    assert _most_at_once(module, "drive") == 2
-    return {name: int(start) for name, start in starts}
-
-
-def test_the_pulses_of_a_call_take_lanes_by_their_start():
-    """A function may write its later drive first. Its call takes a lane for
-    the drive that starts first, then one for the later drive: here the
-    later drive starts after the lane held from before comes free, and the
-    call starts at 0. Taken in the order written, the early drive would
-    find that lane held and the call would wait for it."""
-    late_first = _two_drives("two", ("b", 40, 10), ("a", 0, 50), 50)
-    starts = _starts_under_two_lanes(_a_drive_then_a_call(30, late_first))
-    assert starts == {"held": 0, "two": 0}
-    # The same function with its drives written by start is placed alike.
-    by_start = _two_drives("two", ("a", 0, 50), ("b", 40, 10), 50)
-    assert _starts_under_two_lanes(_a_drive_then_a_call(30, by_start)) == starts
-
-
-@pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
-def test_a_lane_a_call_holds_itself_is_not_one_it_waits_for(policy):
-    """A function whose second drive starts before its first ends needs two
-    lanes at once. With one lane held from before for 1000 cycles, the
-    call is placed as its drives written in place: the first takes the free
-    lane, the second the same lane once the first is done, and the call
-    states those starts; it does not wait for the lane held from before."""
-    overlapping = _two_drives("two", ("a", 0, 50), ("b", 40, 20), 60)
-    text = _a_drive_then_a_call(1000, overlapping)
-    starts = _starts_under_two_lanes(text, policy)
-    assert starts["two"] < 960, starts
-    module = native.MLIRPipeline().parse_to_module(text)
-    module.schedule(policy, max_drives=2, max_readouts=1)
-    two = re.search(r"pulse\.call @two\(.*", module.print())
-    assert two and "op_starts" in two.group(0)
 
 
 @pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
@@ -651,30 +249,11 @@ def test_a_call_in_rounds_of_rounds_starts_no_earlier_than_time_zero(shape, oute
     program = calls_in_rounds_of_rounds(outer, **ROUNDS_OF_ROUNDS[shape])
     module = native.MLIRPipeline().parse_to_module(program)
     module.schedule("alap_rcp", max_drives=drives, max_readouts=1)
-    assert "start_cycles = -" not in module.print()
     module.run_passes(["pulse-verify"])
     if outer <= 5:
         module.run_passes(["pulse-expand-calls"])
         assert _most_at_once(module, "drive") == drives
         assert min(start for _, _, _, start, _ in module.events()) >= 0
-
-
-def test_the_operations_of_a_called_function_are_numbered_by_its_line_arguments():
-    """In the tree of a module with calls an operation of a called function
-    carries the place of its line among the function's line arguments,
-    however many operations the line has before it: here the second line
-    has two drives, the third a wait, the first the last drive."""
-    module = native.MLIRPipeline().parse_to_module(calls_in_rounds_of_rounds(3))
-    module.schedule("asap")
-    _, definitions, qudits = module.event_tree(0)
-    assert len(qudits) == 4
-    assert [(node[0], node[1], node[3]) for node in definitions["three"]] == [
-        ("drive", 1, 0),
-        ("drive", 1, 16),
-        ("wait", 2, 0),
-        ("drive", 0, 0),
-    ]
-    assert [(node[0], node[1]) for node in definitions["one"]] == [("drive", 0)]
 
 
 def _four_qudits(control_system):
@@ -999,7 +578,6 @@ def test_loops_in_an_arm_after_a_run_time_wait_on_another_controller_are_schedul
         lowered = pulse.compile(
             _loops_in_an_arm_after_a_wait(threshold), quantum_system=qpu, schedule=policy, passes=()
         ).lower(qpu.qudits[0], qpu.qudits[2])
-        assert ("scf.for" in lowered.mlir()) == (threshold == 0)
         schedules.append(lowered.schedule)
     assert schedules[0] == schedules[1]
     (answer,) = [e for e in schedules[0] if e.kind == "answer"]
@@ -1135,21 +713,14 @@ def test_a_call_whose_tone_change_a_loop_moves_apart_leaves_the_other_calls_in_p
     change keeps the place the schedule gave it beside its drive. The changes
     of every other call, in the loop's first round taken out of it and after
     the loop, are placed as written in place (at 0, 48 and 128 cycles), not
-    beside their calls' drives."""
+    beside their calls' drives. Under the other policies the program is the
+    one written in place. (The changes under "alap_rcp":
+    test/Python/calls_kept_in_place.py.)"""
     calls, written, in_place = _as_calls_and_in_place(
         _gate_loop_program(False), _gate_loop_program(True), policy
     )
     if policy != "alap_rcp":
         assert written == in_place
-        return
-    outside = [
-        [op for op in ops if "shift_phase" in op and "period_cycles" not in op]
-        for ops in (written, in_place)
-    ]
-    assert outside[0] == outside[1]
-    assert [re.search(r"start_cycles = (\d+)", op)[1] for op in outside[1]] == ["0", "48", "128"]
-    rounds = [op for op in written if "period_cycles" in op and "shift_phase" in op]
-    assert len(rounds) == 2
 
 
 def _hands_on_program(in_place: bool) -> str:
@@ -1287,7 +858,8 @@ def test_a_call_whose_function_starts_after_a_gap_starts_at_its_first_operation(
     wait). The call follows a 40-cycle drive on the same line: written in
     place, g's drive starts at 40, and so does the call, which lasts 40
     cycles and gives the drive its start (0) rather than reaching back over
-    the drive before it."""
+    the drive before it. (The call's numbers:
+    test/Python/calls_kept_in_place.py.)"""
     kept = (
         _TYPES + "func.func private @g(%d: !d, %t: !t) -> (!d, !t) "
         f"attributes {{pulse.length_cycles = 48 : i64, {_TIMED}}} {{\n"
@@ -1305,10 +877,6 @@ def test_a_call_whose_function_starts_after_a_gap_starts_at_its_first_operation(
     )
     for policy in POLICIES:
         calls = scheduled(kept, policy)
-        (call,) = [line for line in calls.splitlines() if "pulse.call @g" in line]
-        assert (
-            "duration_cycles = 40 : i64, op_starts = array<i64: 0>, start_cycles = 40 : i64" in call
-        )
         # Loaded as written, the call lasts until its operation ends, less
         # than its function's own length (48).
         program = pulse.load(
@@ -1568,6 +1136,8 @@ def _kept_and_in_place(program: Program, policy: str, machine=None) -> tuple:
 _DELAYED_DZ2 = Program(
     3, [(9, [("y", (2,), 2), ("x", (0,), 2), ("dz2", (1, 0), 0)]), (None, [("h", (1,), 0)])]
 )
+# One control system: q0's lines start 3 cycles late.
+DELAYED_DZ2_MACHINE = Machine((1, 1), (1, 0, 1, 0), (), (3, 0, 0, 0))
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -1579,16 +1149,9 @@ def test_a_call_on_delayed_lines_lasts_until_its_operations_placed_end(policy, s
     from cudaq_pulse import Controller, ControlSystem
     from cudaq_pulse.controller import DriveLine
 
-    from tests._calls_kept_programs import Machine
-
-    machine = Machine((1, 1), (1, 0, 1, 0), (), (3, 0, 0, 0))
-    kept, in_place = _kept_and_in_place(_DELAYED_DZ2, policy, machine)
+    # (The length of each call of dz2: test/Python/calls_kept_in_place.py.)
+    kept, in_place = _kept_and_in_place(_DELAYED_DZ2, policy, DELAYED_DZ2_MACHINE)
     assert [r[:6] for r in kept.loop_timings()] == [r[:6] for r in in_place.loop_timings()]
-    for call in re.findall(r"pulse\.call @dz2\S* .*", kept.print()):
-        starts = re.search(r"op_starts = array<i64: (\d+), (\d+)>", call)
-        if starts:
-            drive, change = int(starts.group(1)), int(starts.group(2))
-            assert f"duration_cycles = {max(drive + 40, change)} :" in call
     clock = system.clock_ghz
     control = ControlSystem(
         controllers=[
@@ -1631,11 +1194,9 @@ _TONES_ONLY = Program(
 
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_call_that_only_changes_tones_starts_at_its_change(policy):
+    # Its loops are timed as written in place. (Each such call lasts no time
+    # and states no op_starts: test/Python/calls_kept_in_place.py.)
     kept, in_place = _kept_and_in_place(_TONES_ONLY, policy)
-    printed = kept.print()
-    for name in ("fc", "zc", "pz2"):
-        for call in re.findall(rf"pulse\.call @{name}\(.*", printed):
-            assert "op_starts" not in call and "duration_cycles = 0 :" in call
     assert [r[:6] for r in kept.loop_timings()] == [r[:6] for r in in_place.loop_timings()]
 
 

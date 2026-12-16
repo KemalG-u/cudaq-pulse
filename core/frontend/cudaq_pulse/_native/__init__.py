@@ -4,6 +4,11 @@
 
 from __future__ import annotations
 
+from .._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 try:
     from ._cudaq_pulse_native import *  # noqa: F403
 except ImportError as _error:

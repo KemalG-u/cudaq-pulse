@@ -10,7 +10,8 @@ Quantum system components API
 qudits=..., couplings=..., model=...)`` builds a quantum system
 (:doc:`quantum_systems`) from: its qudits, couplings and decoherence, the
 components of their drive and readout, their gate calibrations and the
-simulation models, and the shipped quantum systems.
+simulation models. The shipped quantum systems are functions in
+``pulse.systems`` (:ref:`shipped-quantum-systems`).
 
 .. autoclass:: cudaq_pulse.quantum_systems.PhysicalQudit(index, frequency_hz, t1_us, t2_star_us, tuning=None, *, anharmonicity_hz=None, label='', drive=None, readout=None, t2_echo_us=None, thermal_population=0.0, calibrations={}, metadata={}, site=None)
    :members:
@@ -262,10 +263,10 @@ What the simulator reads of each qudit and coupling of an
      - \-
      - A readout measures the photon number: one outcome per level.
 
-The example :example:`33_driven_oscillator_with_loss.py` drives a linear
+The example :example:`34_driven_oscillator_with_loss.py` drives a linear
 mode of 16 levels on resonance while it loses photons:
 
-.. literalinclude:: ../../examples/33_driven_oscillator_with_loss.py
+.. literalinclude:: ../../examples/34_driven_oscillator_with_loss.py
    :language: python
    :start-after: # [start oscillator]
    :end-before: # [end oscillator]
@@ -280,7 +281,7 @@ Drive and loss keep the vacuum a coherent state whose mean photon number is
 populations are a Poisson distribution of that mean. The simulated final
 state's populations, from ``level_populations()``, are compared with both:
 
-.. literalinclude:: ../../examples/33_driven_oscillator_with_loss.py
+.. literalinclude:: ../../examples/34_driven_oscillator_with_loss.py
    :language: python
    :start-after: # [start drive with loss]
    :end-before: # [end drive with loss]
@@ -302,7 +303,7 @@ the density matrix, which has (levels)^2 entries for one qudit, and the
 product of every simulated qudit's levels, squared, for several. The same
 drive, cut off at more and more levels:
 
-.. literalinclude:: ../../examples/33_driven_oscillator_with_loss.py
+.. literalinclude:: ../../examples/34_driven_oscillator_with_loss.py
    :language: python
    :start-after: # [start levels]
    :end-before: # [end levels]
@@ -319,21 +320,13 @@ drive, cut off at more and more levels:
 "Physical Model" in :doc:`../simulation/index` says which closed forms the
 library's physics tests compare such a qudit with.
 
-Shipped quantum systems
------------------------
+The transmon_surface17 CZs
+--------------------------
 
-.. autofunction:: cudaq_pulse.quantum_systems.transmon_surface17
+The shipped quantum systems themselves are functions in ``pulse.systems``
+(:ref:`shipped-quantum-systems`). What goes with ``transmon_surface17``:
 
 .. autodata:: cudaq_pulse.quantum_systems.transmon.CZ_LAYERS
    :no-value:
 
 .. autofunction:: cudaq_pulse.quantum_systems.transmon.transmon_surface17_flux_cz
-
-.. autofunction:: cudaq_pulse.quantum_systems.transmon_lattice
-
-Registering quantum systems
----------------------------
-
-.. autofunction:: cudaq_pulse.quantum_systems.register_quantum_system
-
-.. autofunction:: cudaq_pulse.quantum_systems.available_quantum_systems

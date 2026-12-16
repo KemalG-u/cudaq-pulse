@@ -14,6 +14,7 @@ import sys
 import threading
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from .._errors import _hide
 from ._bytecode_normalize import FOR_ITER, LOAD_CONST, POP_TOP
 from ._emitter import (
     _CHOICE_COMPARE,
@@ -48,6 +49,9 @@ from .ir_builder import (
     shared_text,
     written_together,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._bytecode_normalize import DecodedCode
@@ -531,6 +535,16 @@ def compared(other: Any) -> Any:
         held = truth_value(other, ())
         return other if held is None else held
     return other
+
+
+def not_compared(value: _NotMeasurement, symbol: str, other: Any) -> Any:
+    """``value == other`` or ``value != other`` (*symbol*) for *value*,
+    ``not`` of a measurement result or of a condition on answers: the
+    result's truth compares as a condition kept in a value does."""
+    held = compared(value)
+    if held is value:
+        return UndecidableComparison(negated(value), symbol, other)
+    return held == other if symbol == "==" else held != other
 
 
 def _truth_logic(symbol: str, lhs: Any, rhs: Any) -> Any:

@@ -16,7 +16,10 @@ from collections.abc import Callable, Iterator
 from typing import Any, NoReturn
 
 from .._errors import CompilationError as CompilationError
-from .._errors import InternalError
+from .._errors import InternalError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 Op = namedtuple("Op", ["kind", "operands", "results", "attrs"])
 

@@ -291,7 +291,7 @@ def test_a_calibration_file_that_is_not_json(tmp_path: Path):
     ],
 )
 def test_a_lattice_is_named_as_it_is_registered(spec, topology, coupled):
-    from cudaq_pulse.quantum_systems import transmon_lattice
+    from cudaq_pulse.systems import transmon_lattice
 
     built = transmon_lattice(4, topology=topology)
     registered = pulse.quantum_system(spec)
@@ -324,16 +324,17 @@ _EXAMPLES = "e.g. transmon_lattice:4 or transmon_lattice:4:ring"
 )
 def test_a_lattice_name_without_a_valid_qudit_count_says_what_it_got(spec, message):
     whole = f"quantum system 'transmon_lattice' {message}"
-    with pytest.raises(pulse.InvalidValueError, match=f"^{re.escape(whole)}$"):
+    with pytest.raises(pulse.InvalidValueError) as caught:
         pulse.quantum_system(spec)
+    assert str(caught.value) == whole
 
 
 def test_a_lattice_spans_its_frequency_range():
-    from cudaq_pulse.quantum_systems import transmon_lattice
+    from cudaq_pulse.systems import transmon_lattice
 
-    qs = transmon_lattice(5, base_frequency_hz=5.0e9, frequency_range_hz=200e6)
+    qs = transmon_lattice(5)
     assert [qs.physical_qudits[i].frequency_hz for i in range(5)] == pytest.approx(
-        [5.0e9, 5.05e9, 5.1e9, 5.15e9, 5.2e9]
+        [5.0e9, 5.025e9, 5.05e9, 5.075e9, 5.1e9]
     )
 
 
@@ -524,7 +525,8 @@ def test_an_error_built_from_problems_alone_has_a_header():
 def test_register_quantum_system_refuses_a_name_that_is_not_a_str_or_a_factory_that_is_not_callable(
     monkeypatch, name, factory, message
 ):
-    from cudaq_pulse.quantum_systems import _registry, available_quantum_systems
+    from cudaq_pulse.quantum_systems import _registry
+    from cudaq_pulse.systems import available_quantum_systems
 
     monkeypatch.setattr(_registry, "_factories", dict(_registry._registry()))
     monkeypatch.setattr(_registry, "_resolved", {})
@@ -536,7 +538,8 @@ def test_register_quantum_system_refuses_a_name_that_is_not_a_str_or_a_factory_t
 
 
 def test_register_quantum_system_still_takes_a_valid_name_and_refuses_an_invalid_one(monkeypatch):
-    from cudaq_pulse.quantum_systems import _registry, available_quantum_systems
+    from cudaq_pulse.quantum_systems import _registry
+    from cudaq_pulse.systems import available_quantum_systems
 
     monkeypatch.setattr(_registry, "_factories", dict(_registry._registry()))
     monkeypatch.setattr(_registry, "_resolved", {})
@@ -572,7 +575,8 @@ def _keyword_only(*, arg):
 def test_register_quantum_system_refuses_a_factory_that_cannot_take_the_argument(
     monkeypatch, factory, got
 ):
-    from cudaq_pulse.quantum_systems import _registry, available_quantum_systems
+    from cudaq_pulse.quantum_systems import _registry
+    from cudaq_pulse.systems import available_quantum_systems
 
     monkeypatch.setattr(_registry, "_factories", dict(_registry._registry()))
     monkeypatch.setattr(_registry, "_resolved", {})
@@ -612,7 +616,8 @@ class _UnreadableSignature:
     ids=["one-argument", "defaulted", "varargs", "partial", "class", "unreadable-signature"],
 )
 def test_register_quantum_system_takes_a_factory_that_can_take_the_argument(monkeypatch, factory):
-    from cudaq_pulse.quantum_systems import _registry, available_quantum_systems
+    from cudaq_pulse.quantum_systems import _registry
+    from cudaq_pulse.systems import available_quantum_systems
 
     monkeypatch.setattr(_registry, "_factories", dict(_registry._registry()))
     monkeypatch.setattr(_registry, "_resolved", {})

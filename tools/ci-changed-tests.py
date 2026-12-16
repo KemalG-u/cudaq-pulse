@@ -69,6 +69,7 @@ WATCHES = {
         "tests/conftest.py",
     ),
     "tests/test_levels.py": ("tests/_levels.py", "tests/levels.toml", "tests/conftest.py"),
+    "tests/test_shard.py": (".github/", "tests/durations.json", "tools/ci/test-durations.py"),
     "tests/test_packed_schema.py": ("tools/check-packed-schema.py",),
     "tests/test_pass_lit_tests.py": ("tools/check-pass-lit-tests.py",),
     "tests/test_perf_gate.py": (".github/", "tools/perf-gate.py", "benchmarks/perf_gate/"),

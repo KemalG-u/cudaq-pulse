@@ -42,7 +42,8 @@ def test_the_page_runs_and_prints_what_it_shows(tmp_path, monkeypatch):
 @pytest.mark.level0
 @pytest.mark.parametrize("count", [1, 3])
 def test_the_name_and_the_function_build_one_system(count):
-    from cudaq_pulse.quantum_systems.cat import CatModel, cat_chain, two_photon_exchange
+    from cudaq_pulse.quantum_systems.cat import CatModel, two_photon_exchange
+    from cudaq_pulse.systems import cat_chain
 
     named = pulse.quantum_system(f"cat_chain:{count}")
     built = cat_chain(count)
@@ -73,7 +74,7 @@ def test_the_name_loads_the_cat_module_only_when_it_is_looked_up():
     code = (
         "import sys, cudaq_pulse as pulse\n"
         "pulse.quantum_system('transmon_lattice:2')\n"
-        "assert 'cat_chain' in pulse.quantum_systems.available_quantum_systems()\n"
+        "assert 'cat_chain' in pulse.systems.available_quantum_systems()\n"
         "assert 'cudaq_pulse.quantum_systems.cat' not in sys.modules\n"
         "pulse.quantum_system('cat_chain:1')\n"
         "assert 'cudaq_pulse.quantum_systems.cat' in sys.modules\n"

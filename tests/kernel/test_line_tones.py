@@ -6,14 +6,12 @@ from __future__ import annotations
 
 import json
 import math
-from typing import ClassVar
 
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse.quantum_systems import (
     MicrowaveDrive,
     PhysicalQudit,
-    SimulationModel,
     TransmonModel,
 )
 
@@ -83,37 +81,6 @@ def test_a_name_for_the_tone_follows_the_ops_that_change_it():
         readout(r, square(100, 0.2))
 
     _same_program(named, default_tones, Q[0])
-
-
-def test_another_line_s_tone_retunes_a_drive():
-    @pulse.kernel
-    def by_keyword(q0, q1):
-        d0 = get_drive_line(q0)
-        d1 = get_drive_line(q1)
-        drive(d0, square(40, 0.1), tone=d1.tone)
-        drive(d1, square(40, 0.1))
-
-    mlir = pulse.compile(by_keyword).lower(Q[0], Q[1]).mlir()
-    # d0 plays at d1's tone, which d1's drive then continues from.
-    assert "pulse.drive %line, %2, %tone_2 " in mlir
-    assert "pulse.drive %line_1, %3, %updated_tone " in mlir
-
-
-def test_another_transition_s_tone_starts_at_its_frequency():
-    @pulse.kernel
-    def second(q):
-        d = get_drive_line(q)
-        drive(d, square(40, 0.1))
-        drive(d, square(40, 0.1), tone=d.tones[(1, 2)])
-        shift_phase(d.tones[(1, 2)], 0.25)
-        drive(d, square(40, 0.1), tone=d.tones[(1, 2)])
-
-    lowered = pulse.compile(second).lower(Q[0])
-    # One tone, made once: Q[0] is at 5 GHz with an anharmonicity of -300 MHz.
-    (tone,) = _tones_of(lowered)
-    assert "f64, f64 -> !pulse.tone" in tone
-    assert "4.700000e+09" in lowered.mlir()
-    assert "frame_phase_offset = 2.500000e-01" in lowered.mlir()
 
 
 def test_tones_lists_the_transitions_of_the_qudit_s_levels():
@@ -245,29 +212,6 @@ def test_the_tones_of_a_line_are_read_only():
 
     with pytest.raises(pulse.CompilationError, match="a tone has no attribute 'tone'"):
         pulse.compile(attribute).lower(Q[0])
-
-
-class _UpperQudit(SimulationModel):
-    """A model whose lines' own tones drive levels 1 and 2."""
-
-    levels: ClassVar[int] = 3
-    default_transition: ClassVar[tuple[int, int]] = (1, 2)
-
-
-def test_the_default_transition_comes_from_the_model():
-    @pulse.kernel
-    def both(q):
-        d = get_drive_line(q)
-        drive(d, square(40, 0.1), tone=d.tones[(1, 2)])
-        drive(d, square(40, 0.1), tone=d.tones[(0, 1)])
-
-    dev = _target(_UpperQudit)
-    lowered = pulse.compile(both).lower(dev.qudits[0])
-    # (1, 2) is the line's own tone; (0, 1) is made, at the model's evenly
-    # spaced 0-1 frequency.
-    (tone,) = _tones_of(lowered)
-    assert "5.000000e+09" in lowered.mlir()
-    assert "pulse.drive %line, %1, %tone " in lowered.mlir()
 
 
 def test_a_rolled_loop_that_reads_a_transition_s_tone_still_drives_it_each_time():

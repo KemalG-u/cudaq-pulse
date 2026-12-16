@@ -366,11 +366,11 @@ For people who run programs without control electronics. Run first:
 
       Source: :example:`transmon/transmon_surface17_full_pipeline.py <transmon/transmon_surface17_full_pipeline.py>`
 
-   .. grid-item-card:: ``33_driven_oscillator_with_loss.py``
+   .. grid-item-card:: ``34_driven_oscillator_with_loss.py``
 
       A linear mode of many levels (``OscillatorModel``) driven on resonance while it loses photons: its photon number and level populations against the closed form, and how many levels it needs
 
-      Source: :example:`33_driven_oscillator_with_loss.py <33_driven_oscillator_with_loss.py>`
+      Source: :example:`34_driven_oscillator_with_loss.py <34_driven_oscillator_with_loss.py>`
 
    .. grid-item-card:: ``cat/storage_mode_displacement.py``
 

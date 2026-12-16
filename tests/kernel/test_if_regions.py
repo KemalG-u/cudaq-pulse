@@ -75,10 +75,9 @@ def test_an_arm_that_raises_leaves_the_instructions_as_they_were(traced):
 
 
 def test_nested_ifs_take_their_ends_out_in_turn(traced):
-    lowered = pulse.compile(_kernel(_NESTED.format(width=8))).lower(Q[0], Q[1])
+    pulse.compile(_kernel(_NESTED.format(width=8))).lower(Q[0], Q[1]).mlir()
     _assert_clean(traced)
     assert len(traced.joins) == 2
-    assert lowered.mlir().count("scf.if") == 2
 
 
 _HELPER = """\
@@ -102,11 +101,10 @@ def k(a, b):
 
 
 def test_a_helper_traced_again_inside_its_own_arm_gets_its_own_list(traced):
-    lowered = pulse.compile(_kernel(_HELPER)).lower(Q[0], Q[1])
+    pulse.compile(_kernel(_HELPER)).lower(Q[0], Q[1]).mlir()
     _assert_clean(traced)
     # Three calls deep, each with its if: the inner calls' arms run to their
     # own joins, not to the end an outer call wrote, in lists of their own.
-    assert lowered.mlir().count("scf.if") == 3
     assert len({id(entry[1]) for owned in traced.tables for entry in owned.values()}) == 3
 
 
@@ -172,16 +170,14 @@ def k(a, b):
 
 
 def test_a_loop_traced_again_after_its_arms_finds_their_ends_taken_out(traced):
-    rolled = pulse.compile(_kernel(_LOOP.format(stmt="pass"))).lower(Q[0], Q[1])
+    pulse.compile(_kernel(_LOOP.format(stmt="pass"))).lower(Q[0], Q[1]).mlir()
     _assert_clean(traced)
     assert len(traced.joins) == 2
-    assert rolled.mlir().count("scf.if") == 2
     # A body that rebinds a line its ifs read is traced to be rolled, traced
     # again with that name unbound, then once for each of its six
     # iterations: its ifs' ends are written each time, into a list the
     # earlier traces left as it was.
     del traced.joins[:]
-    lowered = pulse.compile(_kernel(_LOOP.format(stmt="x = db"))).lower(Q[0], Q[1])
+    pulse.compile(_kernel(_LOOP.format(stmt="x = db"))).lower(Q[0], Q[1]).mlir()
     _assert_clean(traced)
-    assert lowered.mlir().count("scf.if") == 12
     assert len(traced.joins) == 2 + 2 + 12

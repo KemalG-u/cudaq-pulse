@@ -37,6 +37,11 @@ from __future__ import annotations
 import enum
 from typing import Final
 
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 __all__ = ["CZ", "READOUT", "S", "T", "X", "X90", "Y", "Y90", "Z", "Gate"]
 
 

@@ -47,8 +47,11 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from . import _build_config
-from ._errors import UNSET, Problem, QuantumSystemDefinitionError, _count
+from ._errors import UNSET, Problem, QuantumSystemDefinitionError, _count, _hide
 from .runtime import gpu
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = ["main"]
 

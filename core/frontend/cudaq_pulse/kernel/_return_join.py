@@ -17,8 +17,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from .._errors import _hide
 from . import _bytecode_normalize as bc
 from .ir_builder import CompilationError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 
 class ReturnJoin(int):

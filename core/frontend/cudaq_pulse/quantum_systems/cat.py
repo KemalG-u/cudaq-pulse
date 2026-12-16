@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The cat-qubit target: cats stabilized by a two-photon exchange.
 
-Loaded on first use (``from cudaq_pulse.quantum_systems.cat import ...``, or
-the name ``"cat_chain:N"``), so a program that uses no cats pays nothing for
-it.
+Loaded on first use (``from cudaq_pulse.quantum_systems.cat import ...``,
+``pulse.systems.cat_chain(N)`` or the name ``"cat_chain:N"``), so a program
+that uses no cats pays nothing for it.
 """
 
 from __future__ import annotations
@@ -15,16 +15,19 @@ from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidTypeError, InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError, _hide
 from ..runtime._trajectories import _TrajectoryOscillatorModel
 from .base import Coupling
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .._device import QuantumSystem
     from ..kernel._kernel import Kernel
     from .base import _Description
 
-__all__ = ["CatModel", "cat_chain", "pump_fill", "two_photon_exchange"]
+__all__ = ["CatModel", "pump_fill", "two_photon_exchange"]
 
 # How a model with a buffer kept and one with the buffer left out say so.
 _BUFFERS = ("modeled", "eliminated")
@@ -514,35 +517,8 @@ _CHAIN_ATTRIBUTION = (
 )
 
 
-def cat_chain(cat_count: int) -> QuantumSystem:
-    """A line of *cat_count* cat qubits, named ``"cat_chain:N"`` as the
-    registry names it.
-
-    Cat k is a storage (``C{k}``, qudit 2 k) and its buffer (``B{k}``, qudit
-    2 k + 1), joined by the two-photon exchange: a coupling whose control is
-    the pump, g2 / 2 pi of 1 MHz at amplitude 1. Between cats k and k + 1 is
-    a transmon ancilla (``A{k}{k+1}``, after the cats) that each of the two
-    storages shifts by 1 MHz per photon, so that it reads their joint
-    parity, the repetition code's ``X_k X_(k+1)``. The system has
-    ``CatModel`` with cats of 4 photons. The values are illustrative, of
-    the order the public literature reports, not those of a device
-    (``attribution`` says so). It has no control system: each qudit gets
-    the lines of its own, and each cat a coupling line, unless a program
-    gives a control system.
-
-    Parameters
-    ----------
-    cat_count : int
-        Number of cats, 1 or more.
-    """
-    from .._device import _calibrated
-
-    built = _described_cat_chain(cat_count)
-    return _calibrated(built, None, f"cat_chain({cat_count})", None, None)
-
-
 def _described_cat_chain(cat_count: int) -> _Description:
-    """The description ``cat_chain(...)`` and the name ``"cat_chain:N"``
+    """The description ``pulse.systems.cat_chain(...)`` and the name ``"cat_chain:N"``
     are built from."""
     from .base import DispersiveReadout, MicrowaveDrive, PhysicalQudit, ResidualZZ, _Description
     from .tuning import Table
@@ -614,3 +590,16 @@ def _described_cat_chain(cat_count: int) -> _Description:
         attribution=_CHAIN_ATTRIBUTION,
         clock_ghz=1.0,
     )
+
+
+# cat_chain moved to pulse.systems; a name looked up here says where it went.
+# Called only for a name the module does not have; type checkers do not see it.
+if not TYPE_CHECKING:
+
+    def __getattr__(name: str) -> object:
+        if name == "cat_chain":
+            raise AttributeError(
+                f"module {__name__!r} has no attribute {name!r}: use "
+                'pulse.systems.cat_chain(N) or pulse.quantum_system("cat_chain:N")'
+            )
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

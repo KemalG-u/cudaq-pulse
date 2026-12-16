@@ -18,7 +18,7 @@ import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, overload
 
-from ._errors import UnsupportedError
+from ._errors import UnsupportedError, _hide
 from .controller import (
     _PLAYED,
     WaveformMemoryScope,
@@ -31,6 +31,9 @@ from .controller import (
     _samples_per_own_cycle,
     shape_key,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from fractions import Fraction

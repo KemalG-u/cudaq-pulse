@@ -15,8 +15,11 @@ import enum
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from .._errors import CompilationError, InvalidTypeError
+from .._errors import CompilationError, InvalidTypeError, _hide
 from ..kernel.ir_builder import Parameter
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .._units import Time

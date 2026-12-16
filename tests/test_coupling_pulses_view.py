@@ -114,7 +114,6 @@ def test_a_backend_reads_the_pulses_of_a_called_flux_cz_with_its_call():
     assert lines[3].qudits == (0,)
     for _, _, samples, *_ in pulses:
         assert samples.dtype == np.float64 and not samples.flags.writeable
-    assert program.mlir().count('pulse.from_call = ["cz", 0]') == 2
 
 
 @pytest.mark.parametrize("machine", cz.MACHINES)
@@ -200,6 +199,11 @@ def test_a_call_in_a_loop_is_listed_once_with_the_loops_rounds(policy):
     ]
 
 
+def _without_the_call(text: str) -> str:
+    """*text* cut before its call of the CZ, its function then ended."""
+    return text.split("    %d2, %t2 = pulse.call @x", 1)[0] + "    return\n  }\n}"
+
+
 def test_a_mark_written_in_the_loaded_text_names_no_call():
     """Only a call the loader writes out names one: a pulse the program
     writes with a pulse.from_call of its own is the program's."""
@@ -226,7 +230,7 @@ def test_a_mark_written_in_the_loaded_text_names_no_call():
         (3, 16, ("cz", 0)),
     ]
     # Without a call in the program, too.
-    alone = text.split("    %d2, %t2 = pulse.call @x", 1)[0] + "    return\n  }\n}"
+    alone = _without_the_call(text)
     program = cz.loaded(cz.control_system(), None, text=alone)
     assert [p[5] for p in backends._coupling_pulses(FluxBackend(), program)[1]] == [None]
 

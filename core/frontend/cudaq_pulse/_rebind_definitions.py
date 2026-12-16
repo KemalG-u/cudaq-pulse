@@ -22,6 +22,11 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 if TYPE_CHECKING:
     from ._errors import CompilationError
     from ._load import _Again

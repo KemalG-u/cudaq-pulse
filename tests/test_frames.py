@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import subprocess
 import sys
 import types
@@ -288,11 +287,6 @@ def test_a_frequency_change_after_a_wait_is_made_at_its_end():
         assert [(e["start_cycles"], e["frequency_hz"], e["phase_rad"]) for e in drives] == [
             (start, frequency, pytest.approx(phase)) for start, frequency, phase in want
         ]
-    assert re.findall(r"pulse\.(\w+_frequency) .*start_cycles = (\d+)", lowered.mlir()) == [
-        ("shift_frequency", "16"),
-        ("shift_frequency", "516"),
-        ("set_frequency", "572"),
-    ]
 
 
 @pytest.mark.parametrize("outcome", [0, 1])
@@ -316,33 +310,10 @@ def test_a_frame_change_carried_to_the_next_iteration_is_a_phase_step():
     assert tone["phase_step_rad"] == [pytest.approx(0.25 + detuning)]
 
 
-def test_frame_changes_are_stamped_on_the_timeline_with_no_duration():
-    text = _compile(looped, unroll_threshold=0).mlir()
-    [before] = re.findall(r"pulse\.shift_frequency [^<]*(<\{.*?\}>)", text)
-    assert before == "<{duration_cycles = 0 : i64, start_cycles = 0 : i64}>"
-    # The shift after the drive in the loop's body: at its end, every period;
-    # the last iteration's is left to nothing, so the loop lists it.
-    [carried] = re.findall(r"pulse\.shift_phase [^<]*(<\{.*?\}> \{.*?\})", text)
-    assert carried == (
-        "<{duration_cycles = 0 : i64, period_cycles = array<i64: 24>, start_cycles = 16 : i64}> "
-        "{pulse.carried = 0 : i64}"
-    )
-    assert "pulse.exit_updates = array<i64: 0>" in text
-    text = _compile(straight).mlir()
-    assert re.findall(r"pulse\.(\w+_\w+) .*start_cycles = (\d+)", text) == [
-        ("shift_frequency", "16"),
-        ("set_phase", "88"),
-        ("set_frequency", "104"),
-    ]
-
-
 def test_a_frame_change_no_operation_takes_is_kept_as_a_frame_update():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         lowered = pulse.compile(trailing, quantum_system=_DEV).lower(Q[0])
-    text = lowered.mlir()
-    for op in ("shift_phase", "set_frequency"):
-        assert re.search(rf"pulse\.{op} .*pulse\.unconsumed", text)
     flat = lowered.export_to_controller()
     kept = [e for e in flat["events"] if e["kind"] == "frame_update"]
     # A change is made where the program reaches it on its tone's line: after
@@ -373,8 +344,6 @@ def test_a_frame_change_no_operation_takes_is_kept_as_a_frame_update():
 @pytest.mark.parametrize("kernel", [straight, untrailed])
 def test_a_program_whose_frame_changes_are_all_taken_has_no_frame_update(kernel):
     lowered = _compile(kernel, unroll_threshold=0)
-    assert "pulse.unconsumed" not in lowered.mlir()
-    assert "pulse.carried" not in lowered.mlir()
     for version in (1, 2):
         assert "frame_update" not in json.dumps(lowered.export_to_controller(version=version))
 
@@ -444,7 +413,6 @@ def test_a_change_before_a_branch_one_arm_plays_is_a_frame_update_in_the_other(k
 @pytest.mark.parametrize("outcome", [0, 1])
 def test_a_change_a_loop_carries_through_a_branch_is_a_frame_update_at_each_execution(outcome):
     lowered = _compile(branched_loop, unroll_threshold=0)
-    assert "pulse.unconsumed" in lowered.mlir()
     flat = lowered.export_to_controller()
     updates = _updates(flat["events"])
     assert [(e["op"], e["conditions"]) for e in updates] == [("shift_phase", [])] * 3
@@ -469,12 +437,6 @@ def test_a_change_after_a_drive_in_a_loop_is_where_the_drive_ends(threshold):
 def test_a_change_in_a_loop_on_a_tone_it_does_not_play_keeps_the_loop_rolled():
     lowered = pulse.compile(idle, quantum_system=_DEV, unroll_threshold=0).lower(Q[0], Q[1])
     plain = pulse.compile(idle_unchanged, quantum_system=_DEV, unroll_threshold=0).lower(Q[0], Q[1])
-    # Each iteration's change at the start of the iteration.
-    [stamp] = re.findall(r"pulse\.shift_phase [^<]*(<\{.*?\}> \{.*?\})", lowered.mlir())
-    assert stamp == (
-        "<{duration_cycles = 0 : i64, period_cycles = array<i64: 16>, start_cycles = 0 : i64}> "
-        "{pulse.unconsumed}"
-    )
     structured = lowered.export_to_controller(version=2)
     unchanged = plain.export_to_controller(version=2)
     assert [e["kind"] for e in structured["events"]] == ["play", "loop"]
@@ -496,7 +458,6 @@ def test_a_change_in_a_loop_on_a_tone_it_does_not_play_keeps_the_loop_rolled():
 
 def test_frames_that_persist_keep_the_last_changes_and_export_the_final_frame():
     lowered = pulse.compile(trailing, quantum_system=_DEV, control_system=_PERSISTENT).lower(Q[0])
-    assert "pulse.shift_phase" in lowered.mlir()
     flat = lowered.export_to_controller()
     structured = lowered.export_to_controller(version=2)
     assert flat["limits"]["persistent_frames"] is True

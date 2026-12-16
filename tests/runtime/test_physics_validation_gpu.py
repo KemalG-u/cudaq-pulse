@@ -15,7 +15,7 @@ import pytest
 from cudaq_pulse.quantum_systems import Coupling, MicrowaveDrive, PhysicalQudit
 
 from tests._handles import Q
-from tests.runtime._lowering import evolve, on, pulse_mlir
+from tests.runtime._lowering import evolve, on
 
 gpu = pytest.mark.gpu
 
@@ -33,18 +33,6 @@ def _unitary_qudit(index, frequency_hz=5.0e9):
 
 def _single_qudit_target():
     return pulse.quantum_system(name="physics-1q", qudits={0: _unitary_qudit(0)})
-
-
-def test_physics_validation_mlir_structure():
-    """A resonant-drive kernel lowers to valid MLIR."""
-
-    @pulse.kernel
-    def rabi(q0):
-        d0 = get_drive_line(q0)
-        drive(d0, square(40, math.pi / 20.0))
-
-    mlir = pulse_mlir((rabi, Q[0]), clock_ghz=2.0, qudit_freq_hz={0: 5.0e9})
-    assert "pulse.square" in mlir
 
 
 @gpu

@@ -18,8 +18,12 @@ import math
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+from ._errors import _hide
 from .controller import _AMPLITUDES, _PARAMETERS, _bus_clashes
 from .kernel.ir_builder import CompilationError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._device import QuantumSystem

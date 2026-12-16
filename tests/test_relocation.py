@@ -330,18 +330,6 @@ def test_detector_limits_are_checked_per_call():
     assert check(apart, limits) == []
 
 
-def test_bound_views_print_carriers():
-    @pulse.kernel
-    def k(q: Qudit):
-        line = get_drive_line(q)
-        drive(line, square(20, 0.1))
-
-    carrier = DEV.layout[4]
-    text = pulse.compile(k, passes=()).lower(H[4]).mlir()
-    assert f"pulse.qudit_alloc {{qudit = {carrier} : i64}}" in text
-    assert "pulse.slot" in text and "!pulse.qudit" not in text.split("func.func")[1].split(")")[0]
-
-
 @pytest.mark.parametrize(
     "annotation, read, name, rewrite",
     [

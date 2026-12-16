@@ -10,8 +10,12 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
+from .._errors import _hide
 from ..compiler import CompileOptions
 from ._unroll import MAX_TRACED_OPERATIONS, resolve_max_traced_operations
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 
 @dataclasses.dataclass(frozen=True)

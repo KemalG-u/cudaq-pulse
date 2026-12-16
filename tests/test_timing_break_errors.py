@@ -92,21 +92,6 @@ def fixed_and_bound_waits(a, b, tau: float):
     drive(db, square(40 * pulse.ns, 0.2))
 
 
-@pulse.kernel
-def bounded_answer(a, b):
-    db = get_drive_line(b)
-    rb = get_readout_line(b)
-    m = readout(rb, square(400 * pulse.ns, 0.05))
-    amplitude = next_wait.submit([m]).result()
-    sync(db, rb)
-    drive(db, square(40 * pulse.ns, amplitude / 1000))
-
-
-def test_a_program_whose_timing_cannot_move_carries_no_number():
-    assert "pulse.break_site" not in _lowered(fixed_and_bound_waits, 100.0).mlir()
-    assert "pulse.break_site" not in _lowered(bounded_answer).mlir()
-
-
 # ── A point a pass refuses ──────────────────────────────────────────────────
 
 

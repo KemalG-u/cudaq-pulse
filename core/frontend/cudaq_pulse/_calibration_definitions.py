@@ -25,6 +25,10 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from ._device import QuantumSystem
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._errors import Problem

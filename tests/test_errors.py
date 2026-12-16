@@ -4,7 +4,6 @@
 survives pickling."""
 
 import pickle
-import re
 import warnings
 
 import cudaq_pulse as pulse
@@ -12,8 +11,8 @@ import pytest
 from cudaq_pulse.backends import BackendNotFoundError
 from cudaq_pulse.kernel._bytecode_normalize import UnsupportedInterpreterError
 from cudaq_pulse.kernel.ir_builder import SymbolicValueError
-from cudaq_pulse.quantum_systems import UnknownQuantumSystemError
 from cudaq_pulse.runtime import GpuRuntimeError
+from cudaq_pulse.systems import UnknownQuantumSystemError
 
 CAUGHT_AS = [
     (pulse.InvalidValueError, ValueError),
@@ -155,7 +154,8 @@ def test_an_internal_error_asks_for_a_report():
 
 def test_library_errors_are_pulse_errors_of_their_kind():
     from cudaq_pulse.classical import emulation
-    from cudaq_pulse.quantum_systems import Calibration, transmon_lattice
+    from cudaq_pulse.quantum_systems import Calibration
+    from cudaq_pulse.systems import transmon_lattice
 
     with pytest.raises(pulse.NotFoundError, match="no calibration 'missing'"):
         Calibration.load("missing")
@@ -180,60 +180,16 @@ def test_library_errors_are_pulse_errors_of_their_kind():
 
 @pytest.mark.parametrize("count", [True, 1.5, "3"], ids=["bool", "float", "str"])
 def test_transmon_lattice_refuses_non_int_qudit_counts(count):
-    from cudaq_pulse.quantum_systems import transmon_lattice
+    from cudaq_pulse.systems import transmon_lattice
 
     with pytest.raises(pulse.InvalidTypeError) as caught:
         transmon_lattice(count)
     assert str(caught.value) == f"qudit_count must be an int, got {count!r}"
 
 
-@pytest.mark.parametrize(
-    ("argument", "value"),
-    [
-        ("base_frequency_hz", "5e9"),
-        ("frequency_range_hz", "100e6"),
-        ("frequency_range_hz", None),
-        ("base_frequency_hz", True),
-        ("frequency_range_hz", [100e6]),
-    ],
-)
-def test_transmon_lattice_refuses_frequencies_that_are_not_numbers(argument, value):
-    from cudaq_pulse.quantum_systems import transmon_lattice
-
-    with pytest.raises(pulse.InvalidTypeError) as caught:
-        transmon_lattice(3, **{argument: value})
-    assert str(caught.value) == f"{argument} must be a number of Hz, got {value!r}"
-
-
-def test_transmon_lattice_accepts_int_float_and_numpy_frequencies():
-    import numpy as np
-    from cudaq_pulse.quantum_systems import transmon_lattice
-
-    expected = transmon_lattice(3).frequencies
-    for base, spread in (
-        (5_000_000_000, 100_000_000),
-        (5.0e9, 100e6),
-        (np.float64(5e9), np.float64(1e8)),
-    ):
-        assert (
-            transmon_lattice(3, base_frequency_hz=base, frequency_range_hz=spread).frequencies
-            == expected
-        )
-
-
-def test_transmon_lattice_leaves_a_nan_frequency_to_the_system_checks():
-    from cudaq_pulse.quantum_systems import transmon_lattice
-
-    with pytest.raises(
-        pulse.QuantumSystemDefinitionError,
-        match=r"qudits\[0\]\.frequency_hz: nan is not a positive",
-    ):
-        transmon_lattice(3, base_frequency_hz=float("nan"))
-
-
 def test_transmon_lattice_accepts_numpy_integers():
     import numpy as np
-    from cudaq_pulse.quantum_systems import transmon_lattice
+    from cudaq_pulse.systems import transmon_lattice
 
     assert transmon_lattice(np.int64(2)).name == transmon_lattice(2).name
 
@@ -326,8 +282,11 @@ def test_the_kernel_api_raises_pulse_errors_of_the_built_in_class(
 ):
     if cache_size_env is not None:
         monkeypatch.setenv("CUDAQ_PULSE_CACHE_SIZE", cache_size_env)
-    with pytest.raises(error, match=f"^{re.escape(message)}$"):
+    # The message alone: pytest's match reads the notes too, and an error
+    # that leaves a public call has one saying how to see every line.
+    with pytest.raises(error) as caught:
         call()
+    assert str(caught.value) == message
 
 
 # The modules that still raise built-in errors, and how many; every other

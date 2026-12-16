@@ -17,8 +17,11 @@ from contextvars import ContextVar
 from types import FrameType
 from typing import Any
 
-from .._errors import CompilationError
+from .._errors import CompilationError, _hide
 from ._bytecode_normalize import FOR_ITER
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__: list[str] = []
 

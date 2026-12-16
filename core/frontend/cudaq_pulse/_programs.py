@@ -13,6 +13,7 @@ import dataclasses
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
+from ._errors import _hide
 from .compiler import (
     _VALUES_TYPES,
     ScheduledKernel,
@@ -21,6 +22,9 @@ from .compiler import (
     _bind_count_error,
     _values_type,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from . import _clocks

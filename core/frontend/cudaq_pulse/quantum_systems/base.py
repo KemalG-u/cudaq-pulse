@@ -29,8 +29,12 @@ from .._errors import (
     QuantumSystemDefinitionError,
     UnsupportedError,
     _count,
+    _hide,
 )
 from .models import OscillatorModel, SimulationModel, TransmonModel
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable

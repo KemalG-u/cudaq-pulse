@@ -4,6 +4,11 @@
 ``transmon_surface17`` pair as one calibration definition, read only when
 that function is first called."""
 
+from .._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 # Written at plateaus of 51 cycles, transition sections of 2, ramps of 32 and
 # buffers of 8: a load times it for the lengths a call passes. A ramp is a
 # tanh of 8 sigmas over its length, and the ramp down is the ramp up less

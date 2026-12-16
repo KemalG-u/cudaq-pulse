@@ -458,6 +458,141 @@ class _DressedLayoutWarning(PulseWarning, RuntimeWarning):
     dressed frequencies they have on the whole system."""
 
 
+# The module each class that shows by its public name is written in, by
+# name: the docs' source links follow it (docs/conf.py).
+_DEFINED_IN: dict[str, str] = {}
+
+
+def _public_name(*classes: type) -> None:
+    """Show *classes* as ``cudaq_pulse.CompilationError`` in a traceback,
+    and pickle them by that name, which the package exports."""
+    for cls in classes:
+        _DEFINED_IN[cls.__qualname__] = cls.__module__
+        cls.__module__ = "cudaq_pulse"
+
+
+_public_name(
+    PulseError,
+    QuantumSystemDefinitionError,
+    InvalidValueError,
+    InvalidTypeError,
+    NotFoundError,
+    UnsupportedError,
+    CompilationError,
+    TimingError,
+    ExecutionError,
+    InternalError,
+    IndexOutOfRangeError,
+    PulseWarning,
+    UpgradeNotice,
+)
+
+# The variable that, set to ``full``, keeps cudaq-pulse's own lines in the
+# traceback of a PulseError.
+_TRACEBACK_VARIABLE: Final = "CUDAQ_PULSE_TRACEBACK"
+_HIDDEN_NOTE: Final = (
+    f"(most of cudaq-pulse's own lines are left out; {_TRACEBACK_VARIABLE}=full shows them)"
+)
+
+
+def _full() -> bool:
+    import os
+
+    return os.environ.get(_TRACEBACK_VARIABLE, "").strip().lower() == "full"
+
+
+def _hide(excinfo: Any) -> bool:
+    """Whether pytest leaves a line of cudaq-pulse's code out of the
+    traceback of *excinfo*'s error: each module of the package names this
+    its ``__tracebackhide__``, which pytest looks for in a line's locals,
+    then in its globals, and calls only when it shows a traceback. A PulseError hides them, unless
+    it is an InternalError (a bug, whose report needs them) or
+    ``CUDAQ_PULSE_TRACEBACK=full``; any other error shows them all."""
+    error = getattr(excinfo, "value", None)
+    return isinstance(error, PulseError) and not isinstance(error, InternalError) and not _full()
+
+
+__tracebackhide__ = _hide
+
+
+def _ours(tb: types.TracebackType) -> bool:
+    name = tb.tb_frame.f_globals.get("__name__")
+    return name.__class__ is str and (name == "cudaq_pulse" or name.startswith("cudaq_pulse."))
+
+
+def _without_ours(tb: types.TracebackType | None) -> tuple[types.TracebackType | None, bool]:
+    """*tb* without the entries of cudaq-pulse's own code, and whether it had any."""
+    kept: list[types.TracebackType] = []
+    while tb is not None:
+        kept.append(tb)
+        tb = tb.tb_next
+    others = [entry for entry in kept if not _ours(entry)]
+    if len(others) == len(kept):
+        return (kept[0] if kept else None), False
+    out: types.TracebackType | None = None
+    for entry in reversed(others):
+        out = types.TracebackType(out, entry.tb_frame, entry.tb_lasti, entry.tb_lineno)
+    return out, True
+
+
+def _raised_by_us(error: BaseException) -> bool:
+    tb = error.__traceback__
+    if tb is None:
+        return True
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return _ours(tb)
+
+
+def _short_traceback(error: PulseError) -> None:
+    """Shorten *error*'s traceback to the caller's own lines, on its way out
+    of a public call (in an ``except PulseError`` there, so never on the path
+    that raises nothing).
+
+    cudaq-pulse's own entries leave the traceback; the error that caused it
+    leaves the chain when it is a PulseError cudaq-pulse raised and this
+    message starts or ends with its message; and a note says how to see
+    everything. Any other cause stays as it was raised, with every line: a
+    Python error (a bug's, or one the caller's code raised in a classical
+    function or a callback). An InternalError, a bug, is left whole, and
+    ``CUDAQ_PULSE_TRACEBACK=full`` leaves every error as it was raised."""
+    if isinstance(error, InternalError) or _full():
+        return
+    seen: set[int] = set()
+    hidden = False
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if current is not error and (
+            not isinstance(current, PulseError) or isinstance(current, InternalError)
+        ):
+            # An error that is not one of ours, such as a bug's TypeError,
+            # or a bug of ours, keeps every line.
+            break
+        tb, dropped = _without_ours(current.__traceback__)
+        if dropped:
+            current.__traceback__ = tb
+            hidden = True
+        cause = current.__cause__
+        if cause is None and not current.__suppress_context__:
+            cause = current.__context__
+        if (
+            isinstance(cause, PulseError)
+            and not isinstance(cause, InternalError)
+            and _raised_by_us(cause)
+        ):
+            said = str(cause)
+            message = str(current)
+            if said and (message.startswith(said) or message.endswith(said)):
+                current.__cause__ = None
+                current.__suppress_context__ = True
+                hidden = True
+                break
+        current = cause
+    if hidden and _HIDDEN_NOTE not in getattr(error, "__notes__", ()):
+        error.add_note(_HIDDEN_NOTE)
+
+
 # *value*, a count such as ``shots_count``, as an int of at least 1; otherwise
 # the error saying what it got.
 def _positive_int(name: str, value: Any) -> int:

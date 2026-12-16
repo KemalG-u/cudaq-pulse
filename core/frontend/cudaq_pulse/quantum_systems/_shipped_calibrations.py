@@ -13,6 +13,11 @@ the entry to paste when the file changes.
 
 from __future__ import annotations
 
+from .._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 SHIPPED: dict[
     str,
     tuple[

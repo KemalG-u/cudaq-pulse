@@ -11,14 +11,10 @@ import statistics
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
-from cudaq_pulse.quantum_systems import (
-    Coupling,
-    PhysicalQudit,
-    transmon_lattice,
-    transmon_surface17,
-)
+from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
 from cudaq_pulse.quantum_systems import _transmon_surface17 as _k
 from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS, transmon_surface17_idle_zz_hz
+from cudaq_pulse.systems import transmon_lattice, transmon_surface17
 
 from tests._handles import Q
 from tests.runtime._lowering import on

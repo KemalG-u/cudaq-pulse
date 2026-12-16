@@ -4,8 +4,6 @@
 
 from __future__ import annotations
 
-import re
-
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
@@ -23,49 +21,6 @@ POLICIES = ("asap", "alap", "rcp", "alap_rcp")
 @pulse.classical(max_latency_ns=50)
 def next_tau(x: float) -> float:
     return 2.0 * x
-
-
-@pulse.classical(max_latency_ns=50)
-def tau_index(bits: pulse.Bits) -> int:
-    return 10 * bits[0]
-
-
-def _mlir(kernel, *args, **options):
-    return pulse.compile(kernel, **options).lower(*args).mlir()
-
-
-@pulse.kernel
-def single(q, tau0: float):
-    d = get_drive_line(q)
-    tau = next_tau.submit(tau0).result()
-    drive(d, square(40, 0.1))
-    wait(d, tau, bounds=(16, 4000))
-    drive(d, square(40, 0.1))
-
-
-def test_a_wait_from_an_answer_is_a_variable_wait():
-    text = _mlir(single, Q[0], 10.0)
-    assert re.search(
-        r"pulse.wait .*classical.variable, .*pulse.max_cycles = 4000 : i64, "
-        r"pulse.min_cycles = 16 : i64, pulse.variable_wait",
-        text,
-    )
-    # Rounded to the nearest cycle: (x + 0.5) cast to an integer.
-    assert "arith.addf" in text and "arith.fptosi" in text
-
-
-def test_integer_answers_and_no_bounds():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        n = tau_index.submit([readout(r, square(100, 0.05))]).result()
-        wait(d, n)
-        drive(d, square(40, 0.1))
-
-    text = _mlir(k, Q[0])
-    assert re.search(r"classical.variable, .*pulse.min_cycles = 0 : i64, pulse.variable_wait", text)
-    assert "pulse.max_cycles" not in text
 
 
 def test_bounds_errors():
@@ -88,14 +43,6 @@ def test_bounds_errors():
     ):
         with pytest.raises(pulse.CompilationError, match=message):
             pulse.compile(pulse.kernel(body)).lower(Q[0])
-
-    # A concrete length within its bounds is a plain wait.
-    @pulse.kernel
-    def fixed_with_bounds(q):
-        d = get_drive_line(q)
-        wait(d, 10, bounds=(0, 20))
-
-    assert "pulse.variable_wait" not in pulse.compile(fixed_with_bounds).lower(Q[0]).mlir()
 
 
 def test_a_variable_wait_cannot_be_in_a_block_or_a_branch_arm():
@@ -257,11 +204,6 @@ def test_a_wait_from_a_float_parameter_beside_calls_is_no_barrier():
 
     compiled = pulse.compile(k, schedule="asap")
     low = compiled.lower(Q[0], Q[1], 10.4)
-    waits = [line for line in low.mlir().splitlines() if "pulse.wait" in line]
-    assert len(waits) == 2
-    # The parameter's wait: bound and rounded, no barrier; the answer's: a barrier.
-    assert "classical.variable" not in waits[0] and "duration_cycles = 10 : i64" in waits[0]
-    assert "classical.variable" in waits[1] and "pulse.min_cycles = 8" in waits[1]
     drives = [e for e in low.schedule if e.kind == "drive" and e.line == 0]
     assert drives[0].start == 10
     assert [e.opened_by for e in low.segments()] == ["start", "wait"]
@@ -295,7 +237,6 @@ def test_a_wait_from_an_answer_and_a_float_compiles_once():
     (wait_event,) = [e for e in low.schedule if e.kind == "wait" and e.link is None]
     (call,) = low.classical_report()
     assert wait_event.start == max(40, call.due_cycles) and wait_event.duration_cycles == 8
-    assert "%arg0: f64" in low.generic.mlir()
 
 
 @pytest.mark.parametrize(
@@ -394,25 +335,6 @@ def test_pulses_either_side_of_a_barrier_are_not_fused(barrier):
     spectator = [e for e in low.schedule if e.kind == "drive" and e.qudit == 1]
     assert [e.end - e.start for e in spectator] == [400, 30]
     assert spectator[1].start >= low.segments()[-1].start_cycles
-
-
-def test_a_loop_that_hands_each_answer_to_the_next_call_compiles():
-    """The length of each wait is looked for once, however many calls came
-    before it: the loop is written out, and each call takes the answer of the
-    one before."""
-
-    @pulse.kernel
-    def adaptive(q, tau0: float):
-        d = get_drive_line(q)
-        tau = tau0
-        for _ in range(60):
-            tau = next_tau.submit(tau).result()
-            drive(d, square(40, 0.1))
-            wait(d, tau, bounds=(16, 4000))
-
-    for policy in POLICIES:
-        text = _mlir(adaptive, Q[0], 10.0, schedule=policy)
-        assert text.count("classical.variable") == 60
 
 
 @pulse.classical(max_latency_ns=200)

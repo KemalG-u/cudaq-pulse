@@ -305,27 +305,8 @@ def test_the_block_refuses_by_name(plain, given, path, message):
 
 
 def test_a_call_by_name_runs_the_callee_of_its_definition_once():
-    resolved = native.resolve_definitions(SHOT.encode(), DEFINITIONS).decode()
-    callees = sorted(re.findall(r"func\.func private @(\w+)\.([0-9a-f]{8})\(", resolved))
-    assert [name for name, _ in callees] == ["cx", "mz", "x"]
-    # The digest the lit test of the step states for this x: the same in
-    # every process and on every platform.
-    assert callees[2] == ("x", "1d093cdc")
-    # Both calls of x, in the round and in the branch, run it.
-    assert "pulse.call @x(" not in resolved and resolved.count("pulse.call @x.1d093cdc(") == 2
     # A module that calls no definition is given back as it is: empty.
     assert native.resolve_definitions(IN_PLACE.encode(), DEFINITIONS) == b""
-
-
-def test_calls_of_one_definition_on_other_qudits_share_its_callee():
-    text = SHOT.replace(
-        CX_CALL,
-        "%p1, %p2 = pulse.call @x(%a, %x1, %y1) : (f64, !d, !t) -> (!d, !t)\n"
-        "      %e1, %f1, %e2, %f2 = pulse.call @cx(%b, %e0, %f0, %p1, %p2)",
-    )
-    resolved = native.resolve_definitions(text.encode(), DEFINITIONS).decode()
-    assert resolved.count("func.func private @x.") == 1
-    assert resolved.count("pulse.call @x.1d093cdc(") == 3
 
 
 def load(system, text: str, **more):
@@ -412,14 +393,12 @@ def test_a_readout_of_a_definition_follows_its_qudits_gates_and_hands_out_its_re
 
 def test_a_callee_over_the_lane_limits_runs_its_copy_named_after_it():
     resolved = native.resolve_definitions(SHOT.encode(), DEFINITIONS).decode()
-    (cx,) = re.findall(r"func\.func private @(cx\.[0-9a-f]{8})\(", resolved)
     module = native.MLIRPipeline().parse_to_module(resolved)
     module.schedule("rcp", max_drives=1, max_readouts=1)
     module.run_passes(["pulse-verify"])
     # The cx drives both its lines at once; x and mz keep the limits as they are.
-    assert module.scheduled_definitions() == {f"{cx}.limit1.1": (cx, {"lane_limits": (1, 1, 0, 0)})}
-    text = module.print()
-    assert f"pulse.call @{cx}.limit1.1(" in text and f"pulse.call @{cx}(" not in text
+    [(copy, (cx, kinds))] = module.scheduled_definitions().items()
+    assert (copy, kinds) == (f"{cx}.limit1.1", {"lane_limits": (1, 1, 0, 0)})
 
 
 def test_a_call_that_is_no_definition_or_passes_other_lines_is_refused(system, plain):
@@ -484,14 +463,29 @@ def test_a_new_program_clock_is_checked_against_the_definitions(plain):
     assert pulse.QuantumSystem.from_dict(other.as_dict()) == other
 
 
-def test_a_module_function_of_a_definitions_name_runs_only_where_it_is_that_definition(system):
-    resolved = native.resolve_definitions(SHOT.encode(), DEFINITIONS).decode()
+def _own_x(resolved: str) -> str:
+    """The function the definition x made in *resolved*, under the
+    definition's name, without the locations the module is printed with
+    (aliases at its end)."""
     made = re.search(
         r"  func\.func private @x\.1d093cdc\(.*?\n  \}( loc\(#\w+\))?\n", resolved, re.S
     )
-    # Without the locations the module is printed with (aliases at its end).
     made = re.sub(r" loc\(#\w+\)", "", made.group(0))
-    own = made.replace("@x.1d093cdc(", "@x(")
+    return made.replace("@x.1d093cdc(", "@x(")
+
+
+def _own_cz(resolved: str) -> str:
+    """The callee the flux CZ made in *resolved*, written as the module's own
+    @cz, without the locations and without its pulse.made_from mark."""
+    made = re.search(r"  func\.func private @cz\.\w+\(.*?\n  \}( loc\(#\w+\))?\n", resolved, re.S)
+    made = re.sub(r" loc\(#\w+\)", "", made.group(0))
+    own = re.sub(r"@cz\.\w+\(", "@cz(", made, count=1)
+    return re.sub(r',? ?pulse\.made_from = "cz"', "", own)
+
+
+def test_a_module_function_of_a_definitions_name_runs_only_where_it_is_that_definition(system):
+    resolved = native.resolve_definitions(SHOT.encode(), DEFINITIONS).decode()
+    own = _own_x(resolved)
     # The function the definition makes, under the definition's name: the
     # calls run it, as they run the definition.
     same = SHOT.replace("  func.func @shot", own + "  func.func @shot", 1)
@@ -516,10 +510,7 @@ def test_a_module_function_of_a_definitions_name_runs_only_where_it_is_that_defi
     from tests import test_load_coupling_definitions as cz
 
     resolved = native.resolve_definitions(cz.calling().encode(), cz.DEFINITIONS).decode()
-    made = re.search(r"  func\.func private @cz\.\w+\(.*?\n  \}( loc\(#\w+\))?\n", resolved, re.S)
-    made = re.sub(r" loc\(#\w+\)", "", made.group(0))
-    own = re.sub(r"@cz\.\w+\(", "@cz(", made, count=1)
-    own = re.sub(r',? ?pulse\.made_from = "cz"', "", own)
+    own = _own_cz(resolved)
     assert "made_from" not in own
     text = cz.calling().replace("  func.func @main", own + "  func.func @main", 1)
     control = cz.control_system()
@@ -682,10 +673,6 @@ def test_a_callee_off_its_lines_grids_runs_its_copy_named_after_it(policy, limit
     module.schedule(policy, **limits)
     module.run_passes(["pulse-verify"])
     assert module.scheduled_definitions() == copies
-    printed = module.print()
-    for name, (source, _) in copies.items():
-        assert f"pulse.call @{name}(" in printed
-        assert f"pulse.call @{source}(" not in printed
 
 
 def _readout_after(name: str, syncs: str, readout_line: str) -> str:

@@ -19,9 +19,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any
 
-from .._errors import Problem, QuantumSystemDefinitionError, _count
+from .._errors import Problem, QuantumSystemDefinitionError, _count, _hide
 from .._pickling import rebuilt
 from .base import _Description
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 _LOCK = threading.Lock()
 

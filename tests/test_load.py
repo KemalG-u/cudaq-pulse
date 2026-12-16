@@ -63,10 +63,8 @@ def test_schedule_is_kept_and_qudits_are_bound_in_order(system):
 
 
 def test_foreign_attributes_and_results_are_dropped(system):
+    # Its text: test/Python/load_module_programs.py.
     program = pulse.load(MODULE, entry="round", qudits=system.qudits[:2])
-    text = program.mlir()
-    assert "made." not in text
-    assert "func.func @main()" in text
     assert program.metrics.op_count == 3
     assert "3 ops" in repr(program)
 
@@ -151,9 +149,9 @@ def _both_exports(program):
 )
 def test_a_phase_folded_into_a_drive_is_kept_as_in_the_compiled_kernel(system, kernel, options):
     lowered = pulse.compile(kernel, quantum_system=system, **options).lower(system.qudits[0])
+    # The compiler folded the shift into the drive after it (its text:
+    # test/Python/load_module_programs.py).
     text, qudits = _scheduled_text(lowered)
-    # The compiler folded the shift into the drive after it.
-    assert "frame_phase_offset = " in text and "pulse.shift_phase" not in text
     program = pulse.load(text, entry="main", qudits=[system.qudits[i] for i in qudits])
     assert _both_exports(program) == _both_exports(lowered)
     folded = re.findall(r"frame_phase_offset = [^ ]+ : f64", lowered.mlir())
@@ -889,8 +887,8 @@ def test_a_called_function_is_not_in_the_loaded_module(system):
     # Another compiler's attribute that names the function does not keep it.
     text = CALLS.replace(_long(8), _long(8)[:-1] + ", made.by = @x}")
     assert text != CALLS
+    # One function: test/Python/load_module_programs.py.
     program = pulse.load(text, entry="shot", qudits=system.qudits[:2])
-    assert program.mlir().count("func.func") == 1
     assert len(events(program)) == 5
 
 
@@ -1144,9 +1142,7 @@ def test_calls_in_a_loop_keep_the_loop_and_state_its_period(system):
         (44, 8),
         (52, 8),
     ]
-    text = program.mlir()
-    assert text.count("scf.for") == 1 and text.count("pulse.drive ") == 2
-    assert "call" not in text
+    # The loop kept, its calls written out: test/Python/load_module_programs.py.
 
 
 # ── What a review found ──────────────────────────────────────────────────────
@@ -1209,6 +1205,12 @@ def test_a_slower_link_is_refused(system):
         pulse.load(text, entry="main", qudits=qudits, control_system=slower)
 
 
+def _without_submit_cycles(text):
+    """*text* without the cycles the classical check writes a submission's
+    link takes."""
+    return re.sub(r"(, )?classical\.submit_cycles = \d+ : i64", "", text)
+
+
 def test_every_submission_is_seen_by_the_check(system):
     from cudaq_pulse._load import _check_submissions
     from cudaq_pulse._native import _cudaq_pulse_native as native
@@ -1217,12 +1219,13 @@ def test_every_submission_is_seen_by_the_check(system):
     _, text = _as_written(system, machine)
     # The loader sees each submission, with the cycles its schedule gives it
     # and the cycles the classical check wrote that its link takes.
+    # One submission in the text: test/Python/load_module_programs.py.
     rows = native.PulseModuleBuilder().load_submissions(text.encode())
-    assert len(rows) == text.count("classical.submit ") == 1
+    assert len(rows) == 1
     assert rows[0][0].startswith("decide") and rows[0][1] == rows[0][2] > 0
     _check_submissions(rows)
     # One the check wrote nothing on was not checked: it is refused.
-    bare = re.sub(r"(, )?classical\.submit_cycles = \d+ : i64", "", text)
+    bare = _without_submit_cycles(text)
     assert bare != text
     rows = native.PulseModuleBuilder().load_submissions(bare.encode())
     assert [row[2] for row in rows] == [-1]
@@ -1286,8 +1289,8 @@ def test_answers_a_module_states_for_a_call_are_not_the_programs(system):
     # The amplitude is the answer's: the controller computes it as it runs.
     assert drive["kind"] == "drive" and drive["amplitude"] is None
     stated = _after_an_answer(body, " {classical.answers = array<f64: 9.0e-01>}")
+    # Not in its text: test/Python/load_module_programs.py.
     program = pulse.load(stated, entry="main", qudits=qudits, control_system=machine)
-    assert "classical.answers" not in program.mlir()
     for version in (1, 2):
         assert program.export_to_controller(version=version) == plain.export_to_controller(
             version=version
@@ -1329,12 +1332,11 @@ def _waits_for_an_answer(a, c):
 
 def test_a_compiled_wait_whose_length_is_an_answer_loads_with_its_mark(system):
     machine = _links()
+    # Its mark, as written and loaded: test/Python/load_module_programs.py.
     lowered, text = _as_written(system, machine, _waits_for_an_answer)
-    assert "classical.variable" in text and "pulse.max_cycles" not in text
     program = pulse.load(
         text, entry="main", qudits=[system.qudits[0], system.qudits[2]], control_system=machine
     )
-    assert "classical.variable" in program.mlir()
     for version in (1, 2):
         assert (
             program.export_to_controller(version=version)["events"]
@@ -1370,15 +1372,15 @@ def test_a_wait_whose_length_is_an_answer_reserves_its_lowest_length(system):
     def load(text):
         return pulse.load(text, entry="main", qudits=qudits, control_system=machine)
 
+    # Its mark, and what a refusal says of the wait, are checked in
+    # test/Python/load_module_programs.py.
     program = load(_run_time_wait())
-    assert "classical.variable" in program.mlir()
     assert events(program)[-2:] == [("wait", 0, 500, 16), ("drive", 0, 516, 16)]
     # Less than its lowest length would start the drive inside the wait;
     # more is not how the scheduler places it.
     for reserved in (1, 400):
         with pytest.raises(pulse.CompilationError, match="reserves its lowest length") as refused:
             load(_run_time_wait(reserved=reserved))
-        assert f"duration_cycles = {reserved} and pulse.min_cycles = 16" in str(refused.value)
         assert refused.value.code == "wrong_argument"
     # The mark alone states no lowest length to reserve.
     with pytest.raises(pulse.CompilationError, match="without a lowest length"):
@@ -1401,18 +1403,16 @@ def test_the_mark_of_a_run_time_wait_is_kept_on_such_a_wait_only(system):
     %d1, %t1 = pulse.drive %d, %w, %t {_at(500, first)}{mark} : {_PLAYED}
     %d2, %t2 = pulse.drive %d1, %w, %t1 {_at(500 + first, 16)} : {_PLAYED}""")
 
-    assert "classical.variable" in load(_run_time_wait()).mlir()
+    # Where the mark is kept: test/Python/load_module_programs.py.
     # On a drive the mark is another compiler's attribute: the drive is held
     # to the 16 cycles its waveform takes.
     program = load(drives(16, " {classical.variable}"))
-    assert "classical.variable" not in program.mlir()
     assert events(program)[-2:] == [("drive", 0, 500, 16), ("drive", 0, 516, 16)]
     for mark in ("", " {classical.variable}"):
         with pytest.raises(pulse.CompilationError, match="duration_cycles is 1, but the operation"):
             load(drives(1, mark))
     # So it is on a wait whose length no answer gives: a wait of 100 cycles.
     program = load(_run_time_wait(length="%long", reserved=100))
-    assert "classical.variable" not in program.mlir()
     assert events(program)[-2:] == [("wait", 0, 500, 100), ("drive", 0, 600, 16)]
     with pytest.raises(pulse.CompilationError, match="duration_cycles is 16, but the operation"):
         load(_run_time_wait(length="%long"))
@@ -1580,8 +1580,8 @@ def _decoder_rounds():
 def test_a_modules_decoder_messages_are_read_as_cudaq_qecs(system):
     machine = _links()
     kernel, _, _ = _decoder_rounds()
+    # The versions written, and the loop kept: test/Python/load_module_programs.py.
     native, text = _as_written(system, machine, kernel)
-    assert "@enqueue_syndromes__3_2" in text and "@get_corrections__3_1" in text
     qudits = [system.qudits[0], system.qudits[2]]
     loaded = pulse.load(text, entry="main", qudits=qudits, control_system=machine)
     assert events(loaded) == events(native)
@@ -1593,7 +1593,6 @@ def test_a_modules_decoder_messages_are_read_as_cudaq_qecs(system):
         "get_corrections__3_1"
     ]
     assert [c["taken_cycles"] for c in calls[:4]] == [None] * 4
-    assert loaded.mlir().count("scf.for") == 1
     # They are the decoding server's messages: its keys, routed by the
     # decoder id, and answered by the configured decoder.
     assert [(fn.name, fn._dispatch_key, fn._key_route) for fn in loaded.classical] == [
@@ -1622,13 +1621,18 @@ def test_cudaq_qec_functions_given_for_a_modules_messages_give_their_latency(sys
         pulse.load(text, entry="main", qudits=qudits, control_system=machine, classical=[other])
 
 
+def _with_a_second_decoders_version(text):
+    """*text* with a second decoder's version of get_corrections__3_1,
+    declared and unused."""
+    found = re.search(r"\n\s*classical\.callable @get_corrections__3_1 [^\n]*", text)
+    return text.replace(found.group(0), found.group(0) + found.group(0).replace("__3_1", "__4_1"))
+
+
 def test_two_decoders_messages_share_the_servers_key(system):
     machine = _links()
     kernel, _, _ = _decoder_rounds()
     _, text = _as_written(system, machine, kernel)
-    # A second decoder's version of the same message, declared and unused.
-    found = re.search(r"\n\s*classical\.callable @get_corrections__3_1 [^\n]*", text)
-    text = text.replace(found.group(0), found.group(0) + found.group(0).replace("__3_1", "__4_1"))
+    text = _with_a_second_decoders_version(text)
     qudits = [system.qudits[0], system.qudits[2]]
     loaded = pulse.load(text, entry="main", qudits=qudits, control_system=machine)
     assert {fn.name: fn._key_route for fn in loaded.classical} == {
@@ -1721,16 +1725,12 @@ def test_every_decoder_message_states_what_its_submissions_send():
 
 @pytest.mark.parametrize("name", RELEASED)
 def test_a_decoder_message_loads_as_compile_sends_it(system, name):
-    machine, text, version, operands, words = _one_message(system, name)
+    machine, text, version, _, _ = _one_message(system, name)
     qudits = [system.qudits[0], system.qudits[2]]
     loaded = pulse.load(text, entry="main", qudits=qudits, control_system=machine)
     assert [fn.name for fn in loaded.classical] == [version]
-    # compile sends a constant wherever the message's description states one.
-    constants = dict(re.findall(r"(%\w+) = arith\.constant (-?\d+) : i64", text))
-    numbers = dict(zip(("id", "length"), map(int, version.split("__")[1].split("_")), strict=False))
-    for operand, (_, rule) in zip(operands, words, strict=True):
-        if rule is not None:
-            assert int(constants[operand]) == (numbers[rule] if isinstance(rule, str) else rule)
+    # compile sends a constant wherever the message's description states one:
+    # test/Python/load_module_programs.py.
 
 
 def _every_word():
@@ -1758,10 +1758,17 @@ def test_every_word_of_a_decoder_message_is_held_to_its_description(system, name
         pulse.load(changed, entry="main", qudits=qudits, control_system=machine)
 
 
-def test_a_word_of_a_decoder_message_is_a_constant_64_bit_integer(system):
-    machine, text, qudits, _, _ = _decoder_text(system)
+def _corrections_sent(text):
+    """The submission of get_corrections__3_1 in *text* (its decoder id
+    the first group), and the line that takes its link."""
     sent = re.search(r"@get_corrections__3_1\((%\w+), [^)]*\) [^\n]*", text)
     line = re.search(r"(\n(\s*))(%\w+ = classical\.get_link)", text)
+    return sent, line
+
+
+def test_a_word_of_a_decoder_message_is_a_constant_64_bit_integer(system):
+    machine, text, qudits, _, _ = _decoder_text(system)
+    sent, line = _corrections_sent(text)
     # The decoder id as a sum the module computes: not a constant.
     computed = text.replace(
         line.group(0),
@@ -1865,9 +1872,9 @@ def test_names_that_are_not_a_versions_name_are_ordinary_functions(system):
         pulse.load(renamed, entry="main", qudits=qudits, control_system=machine)
 
 
-def test_a_decoder_messages_answer_is_taken_from_its_submissions_own_future(system):
-    machine, text, qudits, _, _ = _decoder_text(system)
-    # The future goes through a branch before it is waited on.
+def _future_through_a_branch(text):
+    """*text* with the future of its submission to get_corrections__3_1
+    made in both arms of a branch before it is waited on."""
     found = re.search(
         r"\n(\s*)(%\w+), (%\w+) = classical\.submit (%[\w#]+), @get_corrections__3_1\(([^)]*)\) "
         r"(<\{[^\n]*)\n",
@@ -1886,11 +1893,12 @@ def test_a_decoder_messages_answer_is_taken_from_its_submissions_own_future(syst
         f"\n{pad}  scf.yield %l_b, %f_b : {kinds}"
         f"\n{pad}}}\n"
     )
-    changed = text.replace(found.group(0), through, 1)
-    refusal = "the future of a submission to get_corrections__3_1 is yielded or passed on"
-    with pytest.raises(pulse.CompilationError, match=refusal):
-        pulse.load(changed, entry="main", qudits=qudits, control_system=machine)
-    # The same when the wait names an ordinary function of the module's.
+    return text.replace(found.group(0), through, 1)
+
+
+def _mine(changed):
+    """The declaration of get_corrections__3_1 in *changed*, and that of an
+    ordinary function @mine of the module's with the same words."""
     callable_ = re.search(r"\n\s*classical\.callable @get_corrections__3_1 [^\n]*", changed)
     mine = (
         callable_.group(0)
@@ -1901,11 +1909,40 @@ def test_a_decoder_messages_answer_is_taken_from_its_submissions_own_future(syst
         )
     )
     assert "@mine" in mine and "dispatch_key = 2122968502" in mine
-    renamed = changed.replace(callable_.group(0), callable_.group(0) + mine, 1)
+    return callable_.group(0), mine
+
+
+def _waited_as_mine(changed, declared, mine):
+    """*changed* with @mine declared and the wait naming it."""
+    renamed = changed.replace(declared, declared + mine, 1)
     renamed = re.sub(
         r"classical\.wait (%\w+), @get_corrections__3_1", r"classical.wait \1, @mine", renamed
     )
     assert "classical.wait" in renamed and renamed != changed
+    return renamed
+
+
+def _submitted_to_mine(waited, declared, mine):
+    """*waited* with @mine declared and the submissions in the arms to it."""
+    reverse = waited.replace(declared, declared + mine, 1)
+    if "@mine" not in waited:
+        waited = reverse
+    arms = re.sub(r"(= classical\.submit %[\w#]+, )@get_corrections__3_1\(", r"\1@mine(", waited)
+    assert arms.count("classical.submit") == waited.count("classical.submit")
+    assert arms.count("@mine(") == 2 and "@enqueue_syndromes__3_2(" in arms
+    return arms
+
+
+def test_a_decoder_messages_answer_is_taken_from_its_submissions_own_future(system):
+    machine, text, qudits, _, _ = _decoder_text(system)
+    # The future goes through a branch before it is waited on.
+    changed = _future_through_a_branch(text)
+    refusal = "the future of a submission to get_corrections__3_1 is yielded or passed on"
+    with pytest.raises(pulse.CompilationError, match=refusal):
+        pulse.load(changed, entry="main", qudits=qudits, control_system=machine)
+    # The same when the wait names an ordinary function of the module's.
+    declared, mine = _mine(changed)
+    renamed = _waited_as_mine(changed, declared, mine)
     with pytest.raises(pulse.CompilationError, match=refusal):
         pulse.load(renamed, entry="main", qudits=qudits, control_system=machine)
     # The other direction: an ordinary function's submissions in the arms,
@@ -1913,14 +1950,7 @@ def test_a_decoder_messages_answer_is_taken_from_its_submissions_own_future(syst
     # In a module that calls a decoder message no future is passed on.
     ordinary = "the future of a submission to mine is yielded or passed on; in a module that calls"
     for waited in (changed, renamed):
-        reverse = waited.replace(callable_.group(0), callable_.group(0) + mine, 1)
-        if "@mine" not in waited:
-            waited = reverse
-        arms = re.sub(
-            r"(= classical\.submit %[\w#]+, )@get_corrections__3_1\(", r"\1@mine(", waited
-        )
-        assert arms.count("classical.submit") == waited.count("classical.submit")
-        assert arms.count("@mine(") == 2 and "@enqueue_syndromes__3_2(" in arms
+        arms = _submitted_to_mine(waited, declared, mine)
         with pytest.raises(pulse.CompilationError, match=ordinary):
             pulse.load(arms, entry="main", qudits=qudits, control_system=machine)
 
@@ -2155,6 +2185,27 @@ def test_an_operations_own_period_is_held_to_the_range(system):
             pulse.load(_looped(period), entry="shot", qudits=system.qudits[:1])
 
 
+def _looped_on_i64():
+    """``_looped(20)`` with its loop counting in i64, not index."""
+    return re.sub(r"(%c[013] = arith\.constant \d) : index", r"\1 : i64", _looped(20)).replace(
+        f"-> ({T}) {{\n      %w", f"-> ({T}) : i64 {{\n      %w"
+    )
+
+
+def _looped_as_a_while():
+    """``_looped(20)`` with its loop an scf.while that runs no trip."""
+    whiled = _looped(20)
+    head = whiled[whiled.index("    %out:2 = scf.for") : whiled.index("      %w = pulse.square")]
+    return whiled.replace(
+        head,
+        f"    %no = arith.constant false\n"
+        f"    %out:2 = scf.while (%l = %a, %lt = %at) : ({T}) -> ({T}) {{\n"
+        f"      scf.condition(%no) %l, %lt : {T}\n"
+        f"    }} do {{\n"
+        f"    ^bb0(%l: !pulse.drive_line, %lt: !pulse.tone):\n",
+    ).replace("period_cycles = array<i64: 20>, ", "")
+
+
 def test_the_last_trip_of_a_loop_starts_within_the_range(system):
     # Three trips of a drive that starts at 4: a period of 2**49 is in the
     # range, and the last trip starts at 2**50 + 4.
@@ -2193,9 +2244,7 @@ def test_the_last_trip_of_a_loop_starts_within_the_range(system):
         .replace("%c1 = arith.constant 1 : index", f"%c1 = arith.constant {2**62} : index")
     )
     unsigned = _looped(20).replace("scf.for %i = %c0", "scf.for unsigned %i = %c0")
-    typed = re.sub(r"(%c[013] = arith\.constant \d) : index", r"\1 : i64", _looped(20)).replace(
-        f"-> ({T}) {{\n      %w", f"-> ({T}) : i64 {{\n      %w"
-    )
+    typed = _looped_on_i64()
     for text in (wide, unsigned, typed):
         assert text != _looped(20)
         with pytest.raises(
@@ -2203,16 +2252,7 @@ def test_the_last_trip_of_a_loop_starts_within_the_range(system):
         ):
             pulse.load(text, entry="shot", qudits=system.qudits[:1])
     # And a loop that is not an scf.for has no trips to count.
-    whiled = _looped(20)
-    head = whiled[whiled.index("    %out:2 = scf.for") : whiled.index("      %w = pulse.square")]
-    whiled = whiled.replace(
-        head,
-        f"    %no = arith.constant false\n"
-        f"    %out:2 = scf.while (%l = %a, %lt = %at) : ({T}) -> ({T}) {{\n"
-        f"      scf.condition(%no) %l, %lt : {T}\n"
-        f"    }} do {{\n"
-        f"    ^bb0(%l: !pulse.drive_line, %lt: !pulse.tone):\n",
-    ).replace("period_cycles = array<i64: 20>, ", "")
+    whiled = _looped_as_a_while()
     with pytest.raises(pulse.CompilationError, match="neither a branch nor an scf.for loop"):
         pulse.load(whiled, entry="shot", qudits=system.qudits[:1])
 
@@ -2518,17 +2558,27 @@ def test_a_call_states_one_period_per_loop_around_it(system):
         pulse.load(within, entry="shot", qudits=system.qudits[:2])
 
 
+def _callable_name(text):
+    """The name of the first classical function *text* declares."""
+    return re.search(r"classical\.callable @(\w+)", text).group(1)
+
+
 def test_the_entry_is_a_function(system):
     machine = _links()
     _, text = _as_written(system, machine)
-    name = re.search(r"classical\.callable @(\w+)", text).group(1)
+    name = _callable_name(text)
     with pytest.raises(pulse.CompilationError, match=f"{name} is not a function"):
         pulse.load(text, entry=name, qudits=system.qudits[:2], control_system=machine)
 
 
+def _readout_at(start):
+    """MODULE with its readout at *start*."""
+    return re.sub(r"start_cycles =\s+32 :\s+i64", f"start_cycles = {start} : i64", MODULE)
+
+
 def test_what_a_loaded_function_may_not_hold(system):
     qudits = system.qudits[:2]
-    far = re.sub(r"start_cycles =\s+32 :\s+i64", f"start_cycles = {2**60} : i64", MODULE)
+    far = _readout_at(2**60)
     assert far != MODULE
     with pytest.raises(pulse.CompilationError, match="outside 0 to 2\\^50 cycles"):
         pulse.load(far, entry="round", qudits=qudits)
@@ -2544,7 +2594,7 @@ def test_what_a_loaded_function_may_not_hold(system):
         "func.func private @leaf(%d: !pulse.drive_line, %t: !pulse.tone) -> "
         f"({T}) attributes {{pulse.selected_values = 1 : i64, ",
     )
-    assert "pulse.selected_values" in selects
+    assert selects != _chain(1, 1)
     with pytest.raises(pulse.CompilationError, match="leaf selects values at run time"):
         pulse.load(selects, entry="shot", qudits=system.qudits[:1])
 
@@ -2562,7 +2612,7 @@ def test_attributes_on_results_and_arguments_are_dropped(system):
 def test_a_classical_function_named_main_is_refused(system):
     machine = _links()
     _, text = _as_written(system, machine)
-    name = re.search(r"classical\.callable @(\w+)", text).group(1)
+    name = _callable_name(text)
     key = re.search(r"dispatch_key = (\d+) : i64", text).group(0)
     # Under another name the function keeps its key, which it then states.
     clash = (
@@ -2741,7 +2791,7 @@ def test_a_loaded_frame_change_stays_where_the_module_places_it(system):
     program = pulse.load(text, entry="trailing", qudits=[system.qudits[0]])
     [update] = _frame_updates(program)
     assert (update["start_cycles"], update["duration_cycles"]) == (30, 0)
-    assert "start_cycles = 30 : i64" in program.mlir()
+    # So it is in the text: test/Python/load_module_programs.py.
 
 
 def test_what_a_module_says_of_a_frame_change_nothing_takes_is_not_read(system):
@@ -2759,7 +2809,7 @@ def test_what_a_module_says_of_a_frame_change_nothing_takes_is_not_read(system):
         marked = pulse.load(text.replace("MARK", mark), entry="round", qudits=system.qudits[:2])
         assert _frame_updates(marked) == []
         assert _exports(marked) == _exports(plain)
-        assert "pulse.unconsumed" not in marked.mlir() and "pulse.carried" not in marked.mlir()
+    # Neither mark is in the program's text: test/Python/load_module_programs.py.
     [drive, *_] = plain.export_to_controller()["events"]
     assert drive["phase_rad"] == 0.25
 
@@ -3251,8 +3301,12 @@ def test_a_link_that_leaves_a_branch_is_the_same_one_in_both_arms(system):
         pulse.load(_two_links("%l1"), entry="main", qudits=qudits, control_system=machine)
 
 
+# The function @x of CALLS, which drives once.
+_DRIVES = CALLS[CALLS.index("  func.func private @x") : CALLS.index("  func.func private @pair")]
+
+
 def test_a_line_is_followed_through_the_calls_written_in_place(system):
-    drives = CALLS[CALLS.index("  func.func private @x") : CALLS.index("  func.func private @pair")]
+    drives = _DRIVES
 
     def text(other):
         return f"""
@@ -3399,7 +3453,7 @@ def test_only_the_entry_is_scheduled(system):
     assert events(program) == events(
         pulse.load(UNSCHEDULED, entry="shot", qudits=system.qudits[:2], schedule="asap")
     )
-    assert "beside" not in program.mlir() and "pulse.call" not in program.mlir()
+    # Its text: test/Python/load_module_programs.py.
 
 
 def test_a_call_of_a_function_without_a_schedule_is_refused_where_it_is(system):

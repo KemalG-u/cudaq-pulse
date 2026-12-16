@@ -15,7 +15,7 @@ from __future__ import annotations
 import operator
 from typing import Any
 
-from .._errors import PulseError
+from .._errors import PulseError, _hide
 from ._conditions import (
     _MAX_MEMBERS,
     _text,
@@ -36,6 +36,9 @@ from ._emitter import (
 from ._kept import _bools, answer_condition, tree_bit
 from ._settled import reduced, watch_entering
 from .ir_builder import CompilationError, IRValue, UndecidableComparison
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # ── An if on a number several results chose ──────────────────────────
 #

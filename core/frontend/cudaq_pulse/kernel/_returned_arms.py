@@ -17,10 +17,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from .._errors import _hide
 from . import _bytecode_normalize as bc
 from ._emitter import _Choice
 from ._return_join import _BREAK, _LOOP, returns_apart, returns_of
 from .ir_builder import CompilationError, IRValue
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 RETURNED = "return"
 

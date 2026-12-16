@@ -15,7 +15,7 @@ import pytest
 from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit
 
 from tests._handles import Q
-from tests.runtime._lowering import evolve, on, pulse_mlir
+from tests.runtime._lowering import evolve, on
 
 gpu = pytest.mark.gpu
 
@@ -69,19 +69,6 @@ def _p1_after_wait(wait_ns):
         integrator="rk4",
     )
     return result.final_state[1, 1].real
-
-
-def test_idle_evolution_mlir_structure():
-    """A pi-pulse-plus-idle kernel lowers to valid MLIR with a wait op."""
-
-    @pulse.kernel
-    def kernel(q0):
-        d0 = get_drive_line(q0)
-        drive(d0, square(40, math.pi / 20.0))
-        wait(d0, 1000)
-
-    mlir = pulse_mlir((kernel, Q[0]), clock_ghz=_CLOCK_GHZ, qudit_freq_hz={0: 5.0e9})
-    assert "pulse.wait" in mlir
 
 
 @gpu

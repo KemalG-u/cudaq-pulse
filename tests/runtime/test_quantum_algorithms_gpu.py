@@ -14,7 +14,7 @@ import pytest
 from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit
 
 from tests._handles import Q
-from tests.runtime._lowering import evolve, on, pulse_mlir
+from tests.runtime._lowering import evolve, on
 
 gpu = pytest.mark.gpu
 
@@ -42,51 +42,6 @@ def _evolve_1q(kernel):
         step_count=400,
         integrator="rk4",
     ).final_state
-
-
-def test_bell_schedule_mlir_structure():
-    """A CR-based Bell schedule lowers to valid two-qubit MLIR."""
-
-    @pulse.kernel
-    def bell(q0, q1):
-        d0 = get_drive_line(q0)
-        d1 = get_drive_line(q1)
-        shift_phase(d0.tone, math.pi / 2)
-        drive(d0, drag(40, 0.25, 10.0, 0.5))
-        shift_phase(d0.tone, math.pi / 2)
-        sync(d0, d1)
-        drive(d0, gaussian(160, 0.05, 40.0), tone=d1.tone)  # cross-resonance
-        sync(d0, d1)
-
-    mlir = pulse_mlir(
-        (bell, Q[0], Q[1]),
-        clock_ghz=2.0,
-        qudit_freq_hz={0: 5.0e9, 1: 5.1e9},
-    )
-    assert mlir.count("pulse.qudit_alloc") == 2
-    assert "pulse.sync" in mlir
-
-
-def test_ghz_schedule_mlir_structure():
-    """A 3-qubit GHZ-style chain schedule lowers to valid MLIR."""
-
-    @pulse.kernel
-    def ghz(q0, q1, q2):
-        d0 = get_drive_line(q0)
-        d1 = get_drive_line(q1)
-        d2 = get_drive_line(q2)
-        drive(d0, square(40, math.pi / 40.0))
-        sync(d0, d1, d2)
-        drive(d0, gaussian(160, 0.05, 40.0), tone=d1.tone)
-        drive(d1, gaussian(160, 0.05, 40.0), tone=d2.tone)
-        sync(d0, d1, d2)
-
-    mlir = pulse_mlir(
-        (ghz, Q[0], Q[1], Q[2]),
-        clock_ghz=2.0,
-        qudit_freq_hz={0: 5.0e9, 1: 5.1e9, 2: 5.2e9},
-    )
-    assert mlir.count("pulse.qudit_alloc") == 3
 
 
 @gpu

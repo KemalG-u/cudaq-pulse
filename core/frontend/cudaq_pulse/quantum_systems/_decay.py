@@ -33,7 +33,10 @@ from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 from typing import Any
 
-from .._errors import InvalidValueError, Problem, UnsupportedError
+from .._errors import InvalidValueError, Problem, UnsupportedError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # The fields that may state per transition.
 FIELDS = ("t1_us", "t2_star_us", "t2_echo_us")

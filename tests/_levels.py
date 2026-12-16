@@ -232,7 +232,9 @@ class LevelPlugin:
             more = f"\n  and {len(errors) - 20} more" if len(errors) > 20 else ""
             raise pytest.UsageError(f"tests with two levels:\n  {shown}{more}")
         self.collected = resolved
-        if path := config.getoption("--level-json"):
+        # Under pytest-xdist every worker collects the suite: the first writes.
+        first = getattr(config, "workerinput", {}).get("workerid", "gw0") == "gw0"
+        if (path := config.getoption("--level-json")) and first:
             Path(path).write_text(dump(resolved, self.skipped_files))
         self._level_of = {id(item): test for item, test in zip(items, resolved, strict=True)}
         limit = config.getoption("--level")

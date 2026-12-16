@@ -40,6 +40,7 @@ from .._errors import (
     Problem,
     QuantumSystemDefinitionError,
     _count,
+    _hide,
 )
 from . import _file_steps
 from .base import (
@@ -58,6 +59,9 @@ from .base import (
     _plain_value,
     _QuditFields,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

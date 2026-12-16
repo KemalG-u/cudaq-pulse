@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 import cudaq_pulse as pulse
 
 from ._device import Qudit
+from ._errors import _hide
 from ._system import Controller, ControlSystem, DriveLine, ReadoutLine
 from .backends import Backend, IncompatibleBackendError
 from .controller import (
@@ -44,6 +45,9 @@ from .ops import (
     wait,
 )
 from .quantum_systems import PhysicalQudit
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .compiler import ScheduledKernel

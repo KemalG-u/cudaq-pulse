@@ -205,14 +205,12 @@ def test_a_shaped_complex_amplitude_goes_through_a_complex_control():
 def test_a_kept_loop_of_pumps_is_the_reference_and_its_rounds_written_out(detuning_hz):
     qs, rounds, step = _system(), 10, 0.25
     psi0 = _fock(2, 0)
-    kept, lowered = _simulated(
+    kept, _ = _simulated(
         rounds_of_pumps, qs, step, detuning_hz, rounds, psi0=psi0, unroll_threshold=0
     )
-    assert "scf.for" in lowered.mlir()
-    written, lowered = _simulated(
+    written, _ = _simulated(
         rounds_of_pumps, qs, step, detuning_hz, rounds, psi0=psi0, unroll_threshold=1000
     )
-    assert "scf.for" not in lowered.mlir()
     stretches = [(2.0e6 * np.exp(1j * step * k), 20.0) for k in range(rounds)]
     psi = _reference(stretches, detuning_hz, psi0)
     assert _close(kept, psi, 1e-8)

@@ -182,7 +182,7 @@ def test_a_file_with_cats_loads_the_cat_module(tmp_path):
 
 def test_a_new_model_takes_the_couplings_as_they_were_given():
     from cudaq_pulse.quantum_systems import TransmonModel
-    from cudaq_pulse.quantum_systems.cat import cat_chain
+    from cudaq_pulse.systems import cat_chain
 
     chain = cat_chain(2)
     transmons = chain.replace(model=TransmonModel(levels={0: 3, 1: 3, 2: 3, 3: 3, 4: 2}))
@@ -211,7 +211,7 @@ def test_cats_the_system_does_not_hold_are_refused(cats, couplings, path, messag
 
 
 def test_a_file_whose_cats_name_a_qudit_it_does_not_hold_is_refused():
-    from cudaq_pulse.quantum_systems.cat import cat_chain
+    from cudaq_pulse.systems import cat_chain
 
     data = _through_json(cat_chain(2).as_dict())
     data["model"]["cats"] = {"0": 1, "2": 40}
@@ -221,7 +221,7 @@ def test_a_file_whose_cats_name_a_qudit_it_does_not_hold_is_refused():
 
 
 def test_a_cat_coupling_that_names_its_buffer_first_is_refused_at_its_path_in_a_file():
-    from cudaq_pulse.quantum_systems.cat import cat_chain
+    from cudaq_pulse.systems import cat_chain
 
     data = _through_json(cat_chain(2).as_dict())
     data["couplings"][0]["qudits"] = [1, 0]

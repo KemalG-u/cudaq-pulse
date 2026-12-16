@@ -38,13 +38,16 @@ from typing import Any
 
 import numpy as np
 
-from .._errors import InvalidValueError, UnsupportedError
+from .._errors import InvalidValueError, UnsupportedError, _hide
 from .._native._cudaq_pulse_native import evaluate_callback
 from ..compiler import _LISTED_EVENTS, ScheduledEvent
 from ..runtime import _propagate
 from ..runtime import simulate as _simulate
 from ..runtime._attributes import _level_attributes
 from ..runtime._coupled import _Mapping
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # Matrix elements of a buffer's factor at most this far from zero count as zero.
 _ZERO = 1e-12

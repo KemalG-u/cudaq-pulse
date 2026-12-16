@@ -21,6 +21,10 @@ from json import loads as _loads
 from typing import Any
 
 from .._device import QuantumSystem
+from .._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # Each step: the keys a system file adds for a quantum system, {} for none.
 _STEPS: list[Callable[[QuantumSystem], dict[str, Any]]] = []

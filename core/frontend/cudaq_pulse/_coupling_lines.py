@@ -22,7 +22,10 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar, NoReturn
 
-from ._errors import InvalidTypeError, InvalidValueError, Problem, _ranges
+from ._errors import InvalidTypeError, InvalidValueError, Problem, _hide, _ranges
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._system import Controller, ControlSystem, _Reader

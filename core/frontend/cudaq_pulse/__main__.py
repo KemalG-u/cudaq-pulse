@@ -18,7 +18,11 @@ import runpy
 import sys
 
 from . import __version__
+from ._errors import _hide
 from .quantum_systems._registry import ENV_VAR, available_quantum_systems, make_quantum_system
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # One example of each built-in name that takes an argument after a colon.
 _ARGUMENT_EXAMPLES = {"transmon_lattice": "transmon_lattice:4", "atom_array": "atom_array:16"}

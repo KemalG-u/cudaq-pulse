@@ -47,8 +47,11 @@ import operator
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from ._errors import CompilationError
+from ._errors import CompilationError, _hide
 from .kernel._watched import Watched
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .kernel._emitter import PulseIREmitter

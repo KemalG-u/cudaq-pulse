@@ -20,8 +20,12 @@ import operator
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from ._errors import _hide
 from ._programs import _CheckedPerCall, _ClockedLowered
 from .compiler import ScheduledKernel, _View
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # The values an i64 argument may take: a signed 64-bit integer.
 _I64 = range(-(2**63), 2**63)

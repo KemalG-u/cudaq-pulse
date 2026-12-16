@@ -16,9 +16,12 @@ from __future__ import annotations
 import weakref
 from typing import TYPE_CHECKING, Any
 
-from ._errors import CompilationError
+from ._errors import CompilationError, _hide
 from ._idle import _chosen, specialize
 from ._idle_windows import Plan, Sites
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .compiler import CompileOptions

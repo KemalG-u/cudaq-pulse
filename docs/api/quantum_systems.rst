@@ -16,6 +16,32 @@ Quantum system API
 .. autoclass:: cudaq_pulse.Register
    :members:
 
+.. _shipped-quantum-systems:
+
+Shipped quantum systems
+-----------------------
+
+``pulse.systems`` has a function for each shipped quantum system. Each builds
+the system its name gives ``pulse.quantum_system``, and the two are equal:
+``pulse.systems.cat_chain(3) == pulse.quantum_system("cat_chain:3")``.
+``dir(pulse.systems)`` lists them; what a system is built from is on
+:doc:`quantum_system_components`.
+
+.. autofunction:: cudaq_pulse.systems.transmon_surface17
+
+.. autofunction:: cudaq_pulse.systems.transmon_lattice
+
+.. autofunction:: cudaq_pulse.systems.cat_chain
+
+.. autofunction:: cudaq_pulse.systems.atom_array
+
+Registering quantum systems
+---------------------------
+
+.. autofunction:: cudaq_pulse.systems.register_quantum_system
+
+.. autofunction:: cudaq_pulse.systems.available_quantum_systems
+
 Clocks
 ------
 
@@ -120,13 +146,13 @@ Cat qubits
 ----------
 
 .. automodule:: cudaq_pulse.quantum_systems.cat
-   :members: CatModel, cat_chain, pump_fill, two_photon_exchange
+   :members: CatModel, pump_fill, two_photon_exchange
 
 Neutral atoms
 -------------
 
 .. automodule:: cudaq_pulse.quantum_systems.neutral_atom
-   :members: NeutralAtomModel, FluorescenceReadout, atom_array
+   :members: NeutralAtomModel, FluorescenceReadout
 
 Calibrations and the transmon circuit model
 -------------------------------------------

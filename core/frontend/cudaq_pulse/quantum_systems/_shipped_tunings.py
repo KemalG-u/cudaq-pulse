@@ -8,6 +8,11 @@ tuning or a charge coupling of such a qudit or coupling is first read
 
 from __future__ import annotations
 
+from .._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 # What the tuning components of a quantum system take of each shipped
 # calibration.
 SHIPPED_TUNINGS: dict[

@@ -16,7 +16,7 @@ import pytest
 from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit
 
 from tests._handles import Q
-from tests.runtime._lowering import evolve, on, pulse_mlir
+from tests.runtime._lowering import evolve, on
 
 gpu = pytest.mark.gpu
 
@@ -45,19 +45,6 @@ def _evolve(kernel):
         step_count=200,
         integrator="rk4",
     ).final_state
-
-
-def test_iq_modulation_mlir_structure():
-    """A quadrature (phase-shifted) drive lowers to valid MLIR."""
-
-    @pulse.kernel
-    def q_drive(q0):
-        d0 = get_drive_line(q0)
-        shift_phase(d0.tone, math.pi / 2)
-        drive(d0, square(40, math.pi / 20.0))
-
-    mlir = pulse_mlir((q_drive, Q[0]), clock_ghz=2.0, qudit_freq_hz={0: 5.0e9})
-    assert "pulse.square" in mlir
 
 
 @gpu

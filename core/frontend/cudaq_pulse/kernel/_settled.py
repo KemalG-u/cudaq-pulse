@@ -34,6 +34,7 @@ from __future__ import annotations
 import sys
 from typing import Any
 
+from .._errors import _hide
 from . import _bytecode_normalize as bc
 from ._emitter import (
     _MISSING,
@@ -44,6 +45,9 @@ from ._emitter import (
     _Unrolled,
 )
 from .ir_builder import IRValue, same_number
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 
 def test_in_arm(

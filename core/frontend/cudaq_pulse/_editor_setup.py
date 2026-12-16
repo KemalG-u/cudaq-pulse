@@ -22,6 +22,10 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from . import ops
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 OPS = tuple(ops.__all__)
 MYPY_PLUGIN = "cudaq_pulse.mypy_plugin"

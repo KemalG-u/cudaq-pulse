@@ -38,8 +38,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .._errors import InvalidValueError
+from .._errors import InvalidValueError, _hide
 from .._units import Time, as_nanoseconds
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .._op_tables import OpCounts

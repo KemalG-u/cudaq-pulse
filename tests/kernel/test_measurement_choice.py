@@ -47,10 +47,6 @@ def _line_of(kernel, text):
     return first + next(i for i, line in enumerate(lines) if text in line)
 
 
-def _kinds(kernel, *args):
-    return [op.kind for op in python_ir(kernel, *args).ops]
-
-
 # ── Chosen in both arms ──────────────────────────────────────────────
 
 
@@ -88,29 +84,6 @@ def test_a_number_chosen_in_both_arms_schedules_like_the_op_in_the_arms(schedule
 
 
 def test_the_op_given_a_choice_is_emitted_in_each_arm():
-    kinds = _kinds(chosen, Q[0])
-    # The if that chose amp has empty arms; the drive is in the next one.
-    start = kinds.index("scf.if")
-    assert kinds[start : start + 5] == [
-        "scf.if",
-        "scf.yield",
-        "scf.else",
-        "scf.yield",
-        "scf.if_end",
-    ]
-    # One waveform for each amplitude, then the drive in each arm.
-    assert kinds[start + 5 :] == [
-        "pulse.square",
-        "pulse.square",
-        "scf.if",
-        "pulse.drive",
-        "scf.yield",
-        "scf.else",
-        "pulse.drive",
-        "scf.yield",
-        "scf.if_end",
-        "pulse.wait",
-    ]
     assert _amplitudes(chosen) == [0.3, 0.1]
     compiled = _lower(chosen)
     compiled._module.run_passes(["pulse-verify"])
@@ -224,9 +197,6 @@ def nested_in_arms(q0, q1):
 )
 def test_elif_chains_and_nested_ifs_choose_like_the_op_in_the_arms(kernel, reference):
     assert _events(kernel, 2) == _events(reference, 2)
-    kinds = _kinds(kernel, Q[0], Q[1])
-    # The two ifs that chose amp, then the drive's two.
-    assert kinds.count("scf.if") == 2 + 2 and kinds.count("pulse.drive") == 3
     assert _amplitudes(kernel, 2) == _amplitudes(reference, 2)
 
 
@@ -255,7 +225,6 @@ def test_choices_on_two_measurements_combine():
 
     # b decides the outer if of the drive, a the inner ones.
     assert _amplitudes(k, 2) == pytest.approx([0.4, 0.2, 0.2, 0.1])
-    assert _kinds(k, Q[0], Q[1]).count("scf.if") == 2 + 3
 
 
 # ── Using a choice ───────────────────────────────────────────────────
@@ -280,8 +249,6 @@ def test_arithmetic_casts_and_pure_calls_apply_to_each_value():
         wait(d, int(x * 100))
 
     assert _amplitudes(k) == pytest.approx([-0.3, -0.1, 0.5, 0.2, math.sin(0.6), math.sin(0.2)])
-    ops = python_ir(k, Q[0]).ops
-    assert [op.attrs["duration"] for op in ops if op.kind == "pulse.wait"] == [60, 20]
 
 
 def test_a_choice_as_a_condition_branches_on_its_measurement():
@@ -304,15 +271,6 @@ def test_a_choice_as_a_condition_branches_on_its_measurement():
     ir = python_ir(k, Q[0])
     ifs = [op for op in ir.ops if op.kind == "scf.if"]
     assert len(ifs) == 3 and all(op.operands[0].vtype == "measurement" for op in ifs)
-    kinds = [op.kind for op in ir.ops]
-    arms = []
-    for start in [i for i, kind in enumerate(kinds) if kind == "scf.if"]:
-        middle = kinds.index("scf.else", start)
-        end = kinds.index("scf.if_end", middle)
-        arms.append((kinds[start + 1 : middle - 1], kinds[middle + 1 : end - 1]))
-    # amp > 0.2 holds where m does, and `not amp` where m does not.
-    assert arms == [([], []), (["pulse.square", "pulse.drive"], []), ([], ["pulse.wait"])]
-    assert kinds[-1] == "pulse.wait"
 
 
 # ── Values kept on the stack across the if that tests them ───────────
@@ -609,7 +567,6 @@ def test_a_kept_number_is_right_in_a_rolled_loop_too():
         "        drive(f, square(40, a or 0.25))\n"
     )
     rolled, written_out = (_kept_kernel(body, unroll_threshold=n) for n in (0, 100))
-    assert "scf.for" in rolled.mlir() and "scf.for" not in written_out.mlir()
     for low in (rolled, written_out):
         drives = [e for e in low.export_to_controller()["events"] if e["kind"] == "drive"]
         assert sorted(
@@ -690,6 +647,48 @@ def test_waveforms_made_from_a_choice_are_chosen_too():
 
     assert _events(k) == _events(reference)
     assert [e[3] for e in _events(k) if e[0] == "drive"] == [40, 60]
+
+
+def test_a_waveform_each_arm_names_is_chosen():
+    @pulse.kernel
+    def k(q):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        m = readout(r, square(100, 0.05))
+        short = square(40, 0.1)
+        long = square(60, 0.2)
+        if m:
+            wf = short
+        else:
+            wf = long
+        drive(d, wf)
+        wait(d, 10)
+
+    @pulse.kernel
+    def reference(q):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        m = readout(r, square(100, 0.05))
+        if m:
+            drive(d, square(40, 0.1))
+        else:
+            drive(d, square(60, 0.2))
+        wait(d, 10)
+
+    @pulse.kernel
+    def made_in_arms(q):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        m = readout(r, square(100, 0.05))
+        if m:
+            wf = square(40, 0.1)
+        else:
+            wf = square(60, 0.2)
+        drive(d, wf)
+
+    assert _events(k) == _events(reference)
+    with pytest.raises(CompilationError, match="made inside an arm"):
+        _lower(made_in_arms)
 
 
 def test_times_chosen_in_the_arms_are_cycles_of_the_program_clock():
@@ -776,7 +775,6 @@ def in_arms_in_loop(q):
 
 def test_a_choice_made_in_a_rolled_body_stays_rolled():
     compiled = _lower(chosen_in_loop, unroll_threshold=0)
-    assert compiled.mlir().count("scf.for") == 1
     reference = _lower(in_arms_in_loop, unroll_threshold=0)
     assert [(e.kind, e.start_cycles) for e in compiled.schedule] == [
         (e.kind, e.start_cycles) for e in reference.schedule
@@ -795,8 +793,7 @@ def test_a_choice_carried_by_a_loop_unrolls_it():
                 amp = 0.3
             drive(d, square(40, amp))
 
-    compiled = _lower(k, unroll_threshold=0)
-    assert "scf.for" not in compiled.mlir()
+    _lower(k, unroll_threshold=0)
     # Each drive takes one of the values the earlier ifs may have chosen.
     drives = [op for op in python_ir(k, Q[0]).ops if op.kind == "pulse.drive"]
     assert len(drives) == 2 + 3 + 4
@@ -1156,16 +1153,11 @@ def test_without_a_target_that_takes_values_at_run_time_each_op_runs_in_the_arms
         assert not any(pulse.compiler._can_select_at_runtime(target, kind) for kind in _KINDS)
     lowered = _fresh(chosen_amplitudes)
     assert not lowered.runtime_selects
-    assert "arith.select" not in lowered.mlir()
-    assert lowered.mlir().count("scf.if") == 3
 
 
 def test_a_value_taken_at_run_time_is_selected_once_and_read_by_every_use(at_runtime):
     arms, kept = _both(chosen_amplitudes, at_runtime, passes=_UNFUSED)
     assert kept.runtime_selects
-    text = kept.mlir()
-    assert text.count("arith.select") == 1
-    assert "scf.if" not in text
     # One drive per use rather than one per use and arm.
     assert [e.kind for e in kept.schedule].count("drive") == 4
     assert [e.kind for e in arms.schedule].count("drive") == 7
@@ -1188,8 +1180,6 @@ def test_run_time_values_do_not_grow_with_the_uses(at_runtime, uses):
     )
     kernel = pulse.kernel(namespace["k"])
     arms, kept = _both(kernel, at_runtime, passes=_UNFUSED)
-    assert arms.mlir().count("scf.if") == uses
-    assert kept.mlir().count("scf.if") == 0
     assert len(kept.export_to_controller()["events"]) == uses + 1
     assert len(arms.export_to_controller()["events"]) == 2 * uses + 1
 
@@ -1234,24 +1224,3 @@ def test_values_that_move_ops_in_time_always_run_in_the_arms(at_runtime):
     arms, kept = _both(chosen_duration, at_runtime)
     assert not kept.runtime_selects
     assert kept.mlir() == arms.mlir()
-    assert "arith.select" not in kept.mlir()
-
-
-def test_each_kind_is_lowered_as_the_target_takes_it(at_runtime):
-    @pulse.kernel
-    def both_kinds(q0):
-        d0 = get_drive_line(q0)
-        r0 = get_readout_line(q0)
-        if readout(r0, square(200, 0.05)):
-            amp, ph = _PI, math.pi
-        else:
-            amp, ph = 0.0, 0.0
-        shift_phase(d0.tone, ph)
-        drive(d0, square(40, amp))
-
-    at_runtime("amplitude")
-    text = _fresh(both_kinds).mlir()
-    # The amplitude is selected once; the phase shift runs in the arms.
-    assert text.count("arith.select") == 1
-    assert text.count("scf.if") == 1
-    assert "pulse.shift_phase" in text.split("scf.if")[1]

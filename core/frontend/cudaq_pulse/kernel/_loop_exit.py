@@ -39,7 +39,7 @@ import dataclasses
 import sys
 from typing import Any
 
-from .._errors import InvalidTypeError, InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError, _hide
 from ..compiler import _PASS_MAP, CompileOptions
 from ._bytecode_normalize import (
     FOR_ITER,
@@ -65,6 +65,9 @@ from ._emitter import (
 )
 from ._kernel import Kernel
 from .ir_builder import LINEAR_TYPES, CompilationError, IRValue, Op, PythonIRBuilder
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 _BRANCHES = (JUMP_IF_FALSE, JUMP_IF_TRUE, JUMP_IF_NONE, JUMP_IF_NOT_NONE, FOR_ITER)
 

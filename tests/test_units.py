@@ -527,7 +527,6 @@ def test_loops_and_parameters_take_times():
             wait(d, step)
 
     lowered = rolled.lower(Q[0], 10 * ns)
-    assert "scf.for" in lowered.generic.mlir()
     assert lowered.schedule[-1].start_cycles == 39 * 28 + 8
 
 
@@ -584,30 +583,6 @@ def test_mixing_units_in_a_run_time_length_is_an_error():
 
     with pytest.raises(pulse.CompilationError, match="mixes a time with a number of cycles"):
         k.lower(Q[0], 1.0)
-
-
-@pulse.classical(max_latency_ns=60, link="controller")
-def wait_length(x: float) -> float:
-    return x
-
-
-@pulse.kernel
-def answer_in_nanoseconds(q):
-    d = get_drive_line(q)
-    drive(d, square(8, 0.1))
-    f = wait_length.submit(1.0)
-    wait(d, f.result() * pulse.ns, bounds=(0, 4 * pulse.us))
-    drive(d, square(8, 0.1))
-
-
-def test_an_answer_in_nanoseconds_converts_with_one_multiply():
-    machine = ControlSystem(links={"controller": Link(fixed_ns=10)})
-    text = pulse.compile(answer_in_nanoseconds, control_system=machine).lower(Q[0]).mlir()
-    taken = text.index("classical.wait")
-    converted = text[taken:]
-    assert converted.count("arith.mulf") == 1
-    assert "arith.constant 2.000000e+00 : f64" in text
-    assert "pulse.max_cycles = 8000" in converted
 
 
 @pulse.classical(max_latency_ns=400)

@@ -375,7 +375,6 @@ def test_a_long_loop_on_two_lanes_is_counted_as_the_loop_written_out(kernel, sch
         ).lower(Q[0], Q[1], Q[2])
         for threshold in (0, 10**6)
     )
-    assert "scf.for" in rolled.mlir() and "scf.for" not in written_out.mlir()
     assert sorted(_events(rolled)) == sorted(_events(written_out))
     assert list(pulse.controller.check(rolled)) == []
 
@@ -419,7 +418,6 @@ def test_a_long_loop_within_two_lanes_keeps_its_alap_schedule(monkeypatch):
         ).lower(Q[0], Q[1], Q[2])
         for threshold in (0, 10**6)
     )
-    assert "scf.for" in rolled.mlir() and "scf.for" not in written_out.mlir()
     assert rolled.options.schedule == written_out.options.schedule == schedule
     assert sorted(_events(rolled)) == sorted(_events(written_out))
 

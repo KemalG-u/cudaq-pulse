@@ -29,7 +29,17 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import numpy.typing as npt
 
-from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError
+from .._errors import (
+    InvalidTypeError,
+    InvalidValueError,
+    PulseError,
+    UnsupportedError,
+    _hide,
+    _short_traceback,
+)
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .._units import Time
@@ -489,62 +499,69 @@ def simulate_map(
     from ..compiler import ScheduledKernel
     from .simulate import _check_backend_options, simulate
 
-    # Before the program is lowered and simulated L**2 times.
-    _check_backend_options(backend, integrator, dephasing)
-    if isinstance(program, ScheduledKernel):
-        lowered = program.bind(args) if args else program
-    else:
-        from ..kernel._kernel import CompiledKernel, Kernel
+    # An error leaves with the caller's own lines.
+    try:
+        # Before the program is lowered and simulated L**2 times.
+        _check_backend_options(backend, integrator, dephasing)
+        if isinstance(program, ScheduledKernel):
+            lowered = program.bind(args) if args else program
+        else:
+            from ..kernel._kernel import CompiledKernel, Kernel
 
-        if not isinstance(program, (Kernel, CompiledKernel)):
-            raise InvalidTypeError(
-                "simulate_map() expects a kernel and its arguments, or the module of one "
-                f"call, as simulate() does; got {type(program).__name__}"
+            if not isinstance(program, (Kernel, CompiledKernel)):
+                raise InvalidTypeError(
+                    "simulate_map() expects a kernel and its arguments, or the module of one "
+                    f"call, as simulate() does; got {type(program).__name__}"
+                )
+            lowered = program.lower(*args)
+        options: dict[str, Any] = {
+            "levels": levels,
+            "quantum_system": quantum_system,
+            "backend": backend,
+            "dt_ns": dt_ns,
+            "integrator": integrator,
+            "dephasing": dephasing,
+        }
+
+        def run(state: npt.NDArray[np.complex128]) -> Any:
+            return simulate(lowered, initial_state=state, **options)
+
+        simulated = _simulated_system(lowered, quantum_system)
+        from ._attributes import _check_levels, _level_attributes
+
+        if levels is not None and levels.__class__ is not int:
+            levels = _check_levels(
+                levels, simulated._description, (lowered.quantum_system, simulated)
             )
-        lowered = program.lower(*args)
-    options: dict[str, Any] = {
-        "levels": levels,
-        "quantum_system": quantum_system,
-        "backend": backend,
-        "dt_ns": dt_ns,
-        "integrator": integrator,
-        "dephasing": dephasing,
-    }
-
-    def run(state: npt.NDArray[np.complex128]) -> Any:
-        return simulate(lowered, initial_state=state, **options)
-
-    simulated = _simulated_system(lowered, quantum_system)
-    from ._attributes import _check_levels, _level_attributes
-
-    if levels is not None and levels.__class__ is not int:
-        levels = _check_levels(levels, simulated._description, (lowered.quantum_system, simulated))
-        options["levels"] = levels
-    dims, _ = _level_attributes(simulated._description, tuple(lowered.qudits), levels)
-    # The tones first: a program whose tones do not end one way is refused
-    # before any simulation.
-    turns = _reference_turns(lowered, simulated, float(lowered.duration))
-    dim = math.prod(dims)
-    basis = np.eye(dim, dtype=complex)
-    columns = np.zeros((dim * dim, dim * dim), dtype=complex)
-    diagonal = [np.asarray(run(basis[i]).density_matrix) for i in range(dim)]
-    for i in range(dim):
-        columns[:, i * dim + i] = diagonal[i].reshape(-1)
-        for j in range(i + 1, dim):
-            plus = np.asarray(run((basis[i] + basis[j]) / math.sqrt(2)).density_matrix)
-            turned = np.asarray(run((basis[i] + 1j * basis[j]) / math.sqrt(2)).density_matrix)
-            off = plus + 1j * turned - 0.5 * (1 + 1j) * (diagonal[i] + diagonal[j])
-            columns[:, i * dim + j] = off.reshape(-1)
-            columns[:, j * dim + i] = off.conj().T.reshape(-1)
-    phase = np.zeros(dim)
-    for flat in range(dim):
-        rest = flat
-        for k, levels_k in enumerate(dims):
-            phase[flat] += (rest % levels_k) * turns[k]
-            rest //= levels_k
-    u = np.exp(-1j * phase)
-    columns = (np.outer(u, u.conj()).reshape(-1))[:, None] * columns
-    return KernelMap(columns, tuple(lowered.qudits), dims)
+            options["levels"] = levels
+        dims, _ = _level_attributes(simulated._description, tuple(lowered.qudits), levels)
+        # The tones first: a program whose tones do not end one way is refused
+        # before any simulation.
+        turns = _reference_turns(lowered, simulated, float(lowered.duration))
+        dim = math.prod(dims)
+        basis = np.eye(dim, dtype=complex)
+        columns = np.zeros((dim * dim, dim * dim), dtype=complex)
+        diagonal = [np.asarray(run(basis[i]).density_matrix) for i in range(dim)]
+        for i in range(dim):
+            columns[:, i * dim + i] = diagonal[i].reshape(-1)
+            for j in range(i + 1, dim):
+                plus = np.asarray(run((basis[i] + basis[j]) / math.sqrt(2)).density_matrix)
+                turned = np.asarray(run((basis[i] + 1j * basis[j]) / math.sqrt(2)).density_matrix)
+                off = plus + 1j * turned - 0.5 * (1 + 1j) * (diagonal[i] + diagonal[j])
+                columns[:, i * dim + j] = off.reshape(-1)
+                columns[:, j * dim + i] = off.conj().T.reshape(-1)
+        phase = np.zeros(dim)
+        for flat in range(dim):
+            rest = flat
+            for k, levels_k in enumerate(dims):
+                phase[flat] += (rest % levels_k) * turns[k]
+                rest //= levels_k
+        u = np.exp(-1j * phase)
+        columns = (np.outer(u, u.conj()).reshape(-1))[:, None] * columns
+        return KernelMap(columns, tuple(lowered.qudits), dims)
+    except PulseError as error:
+        _short_traceback(error)
+        raise
 
 
 def _simulated_system(lowered: ScheduledKernel, quantum_system: Any) -> Any:

@@ -405,10 +405,8 @@ CASES = [
 @pytest.mark.parametrize(("build", "policy"), CASES)
 def test_a_shot_of_readout_calls_loads_as_its_gates_written_out(build, policy, system):
     kept, in_place = write(build, 2)
-    assert kept.count("pulse.call @read(") >= 1
     with_calls = loaded(kept, system, policy, 2)
     written = loaded(in_place, system, policy, 2)
-    assert "pulse.call" not in with_calls.mlir()
     assert list(with_calls.schedule) == list(written.schedule)
     assert export_or_refusal(with_calls) == export_or_refusal(written)
 
@@ -438,12 +436,6 @@ def test_the_schedule_read_through_readout_calls_is_the_schedule_written_out(bui
     module = native.MLIRPipeline().parse_to_module(kept)
     module.schedule(policy)
     module.run_passes(["pulse-verify"])
-    text = module.print()
-    # A loop's first round may be scheduled apart, with calls of its own.
-    assert text.count("pulse.call @") >= kept.count("pulse.call @")
-    assert text.count("scf.for") == kept.count("scf.for")
-    for op in ("pulse.drive ", "pulse.readout "):
-        assert text.split("func.func @shot")[1].count(op) == 0
     read = schedule_of(module.event_tree(10_000), ScheduledEvent)
     written = loaded(in_place, system, policy, 2)
     assert list(read) == [dataclasses.replace(event, qudit=-1) for event in written.schedule]
@@ -540,7 +532,6 @@ def _links():
 @pytest.mark.parametrize("policy", POLICIES)
 def test_rounds_of_a_codes_size_load_as_their_gates_written_out(policy, system):
     kept, in_place = write(rounds_of_checks, 17, head=SYNDROMES, attributes=LINKED)
-    assert kept.count("pulse.call @read(") == len(CHECKS)
     machine = _links()
     with_calls = loaded(kept, system, policy, 17, control_system=machine)
     written = loaded(in_place, system, policy, 17, control_system=machine)

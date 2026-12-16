@@ -710,8 +710,8 @@ def test_a_value_sets_a_length_in_a_called_function(system, placed):
     )
     assert program.generic.parameters == ("amp",)
     assert timing(program) == [("drive", 0, 0, 16), ("wait", 0, 16, 8), ("drive", 0, 24, 16)]
-    # The marks the loader puts on the values while it folds them are gone.
-    assert "pulse.value_of" not in program.generic.mlir()
+    # The marks the loader puts on the values while it folds them are gone:
+    # test/Python/load_values_called_length.py.
     if placed:
         # Loaded again as written: the call states it lasts 40 cycles, and
         # echo lasts 56 with the new gap.

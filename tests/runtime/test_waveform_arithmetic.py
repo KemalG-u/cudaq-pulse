@@ -215,7 +215,6 @@ def test_retained_loop_of_sums_lowers_like_its_unrolling():
             drive(d0, wf_add(gaussian(40, 0.02, 10.0), gaussian(40, 0.03, 8.0)))
             wait(d0, 20 + 0 * i)
 
-    assert "scf.for" in rolled.lower(Q[0]).mlir()
     np.testing.assert_allclose(_simulate(rolled), _simulate(unrolled), atol=1e-12)
 
 

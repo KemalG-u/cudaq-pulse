@@ -99,6 +99,7 @@ from itertools import repeat
 from operator import is_
 from typing import TYPE_CHECKING, Any
 
+from .._errors import _hide
 from ._bytecode_normalize import (
     _CONDITIONAL_JUMPS,
     _IN_PLACE_OPS,
@@ -151,6 +152,9 @@ from ._bytecode_normalize import (
     UNPACK_SEQUENCE,
     decode,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from types import CodeType

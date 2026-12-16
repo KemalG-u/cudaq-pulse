@@ -42,10 +42,14 @@ from operator import itemgetter
 from sys import getrefcount
 from types import CodeType
 
+from .._errors import _hide
 from . import _bytecode_normalize as bc
 from ._emitter import PulseIREmitter, _Loop, _NotRollableError
 from .ir_builder import IRValue
 from .packed_ir_builder import _FOR_END, _STAND_IN, PackedIRBuilder
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 _OP = itemgetter(0)
 _ARG = itemgetter(1)

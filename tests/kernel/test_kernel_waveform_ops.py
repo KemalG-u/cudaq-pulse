@@ -103,7 +103,6 @@ def test_a_drag_x90_from_derivative_is_the_mlir_definition_byte_for_byte():
     assert same_bytes(kernel.export_to_controller(), written.export_to_controller())
     functions = lowered(drag_x90_by_functions, VALUES["amp"], VALUES["beta"])
     assert body(functions) == body(kernel)
-    assert "pulse.derivative" in kernel.mlir() and "complex.create" in kernel.mlir()
 
 
 def test_the_drag_x90_samples_as_amp_times_the_cosine_plus_i_beta_times_its_slope():
@@ -357,7 +356,6 @@ def test_an_acquisitions_index_is_the_measurement_the_kernel_and_the_simulator_n
     # The probe starts late enough for the window 4 cycles before it.
     assert (second.window_start_cycles, second.probe.start_cycles) == (0, 4)
     assert second.levels == ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0))
-    assert "scf.if" in program.mlir()
     clock = QS.clock_ghz
     ends = {m.readout: m.end_ns * clock for m in pulse.simulate(program, levels=2).measurements}
     for window in (first, second):

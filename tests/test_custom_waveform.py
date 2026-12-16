@@ -67,17 +67,13 @@ def test_the_envelope_is_sampled_at_the_middle_of_each_cycle(qudit):
     samples = _samples(mlir)
     assert len(samples) == DURATION
     assert samples == pytest.approx([gaussian_envelope(k + 0.5) for k in range(DURATION)])
-    assert "pulse.custom " not in mlir and "@gaussian_envelope" not in mlir
 
 
 def test_it_compiles_to_as_many_ops_as_a_built_in_envelope(qudit):
     custom_ops = _ops(with_custom.lower(qudit).mlir())
     builtin_ops = _ops(with_gaussian.lower(qudit).mlir())
-    assert custom_ops.count("pulse.custom_samples") == 1
+    # The ops themselves are checked in test/Python/custom_waveform_samples.py.
     assert len(custom_ops) == len(builtin_ops)
-    assert [o for o in custom_ops if o != "pulse.custom_samples"] == [
-        o for o in builtin_ops if o != "pulse.gaussian"
-    ]
     assert with_custom.lower(qudit).schedule == with_gaussian.lower(qudit).schedule
 
 

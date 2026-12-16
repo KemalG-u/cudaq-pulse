@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The pytest markers the workflows select on are registered, used and applied."""
 
+import os
 import re
 import subprocess
 import sys
@@ -36,6 +37,8 @@ def test_the_nightly_physics_selection_runs_every_physics_test():
             + list(args)
             + [str(_TESTS / "physics")],
             cwd=_TESTS.parent,
+            # The options are the ones written here, not the CI run's (-n).
+            env={k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
             capture_output=True,
             text=True,
             timeout=300,

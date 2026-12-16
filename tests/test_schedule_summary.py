@@ -606,8 +606,10 @@ def test_a_violated_limit_of_a_controller_is_an_entry(controller, expected):
     assert again.exceeded == error.exceeded
 
 
-def test_a_call_refused_for_its_values_is_summarized():
+def test_a_call_refused_for_its_values_is_summarized(monkeypatch):
     # The amplitude is a value of the call: checked when lower() binds it.
+    # full: lower() would leave bind's lines, which this test reads, out.
+    monkeypatch.setenv("CUDAQ_PULSE_TRACEBACK", "full")
     system = pulse.ControlSystem(controllers=[pulse.Controller(max_amplitude=0.05)])
     compiled = pulse.compile(one_line, quantum_system=QS, control_system=system)
     error = _refused(compiled, Q[0], 0.1, 16, 0)
