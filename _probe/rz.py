@@ -15,9 +15,7 @@ def show(events, depth=0):
             print("  " * depth, json.dumps({k: e.get(k) for k in ("kind", "line", "start_cycles", "tones", "phase_rad", "frame_updates") if k in e})[:400])
 
 
-import os
-os.environ["PULSE_DBG_HELD"] = "1"
-for rounds in (4,):
+for rounds in (4, 5000):
     print("==== rounds", rounds)
     low = ts._kept_program(ts._round_zero_held_back(rounds))
     if rounds == 4:
