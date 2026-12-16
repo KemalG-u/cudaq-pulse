@@ -887,8 +887,8 @@ _OTHER_FILES = (
 _PARTS = (_OTHER_FILES[:1], _OTHER_FILES[1:])
 _PART_IDS = ["structured", "rolled_loops_and_frames"]
 _PART_FINDS = {
-    _PARTS[0]: (1, set()),
-    _PARTS[1]: (1, set()),
+    _PARTS[0]: (10**9, set()),
+    _PARTS[1]: (10**9, set()),
 }
 assert sorted(f for part in _PARTS for f in part) == sorted(_OTHER_FILES)
 
