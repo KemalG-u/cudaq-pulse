@@ -97,19 +97,19 @@ jobs:
         # Every supported interpreter: the kernel frontend decodes each
         # version's bytecode, and tests/kernel/test_ir_golden.py checks they
         # all trace to the same IR. linux-aarch64 runs the oldest and the
-        # newest. macOS runs 3.12 on a pull request, whose macOS runners are
-        # few, and 3.12 to 3.14 on a push to main and a manual run. The test
-        # job below has the same legs.
-        platform: [linux-x86_64, linux-aarch64, macos-aarch64]
+        # newest; the macOS legs are build-macos's. The test job below has
+        # the same legs.
+        platform: [linux-x86_64, linux-aarch64]
         python: ["3.12", "3.13", "3.14", "3.15"]
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"platform":"linux-aarch64","python":"3.13"},{"platform":"linux-aarch64","python":"3.14"},{"platform":"macos-aarch64","python":"3.13"},{"platform":"macos-aarch64","python":"3.14"},{"platform":"macos-aarch64","python":"3.15"}]' || '[{"platform":"linux-aarch64","python":"3.13"},{"platform":"linux-aarch64","python":"3.14"},{"platform":"macos-aarch64","python":"3.15"}]') }}
+        exclude:
+          - { platform: linux-aarch64, python: "3.13" }
+          - { platform: linux-aarch64, python: "3.14" }
         include:
           - { platform: linux-x86_64, runner: ubuntu-24.04 }
           - { platform: linux-aarch64, runner: ubuntu-24.04-arm }
-          - { platform: macos-aarch64, runner: macos-15 }
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -144,6 +144,24 @@ jobs:
 
   # The pytest suite of each leg, in parts of about equal time (tests/_shard.py,
   # tests/durations.json), and the leg's other checks as part 0.
+  # The macOS legs of the build job, apart so that the Linux legs' tests do
+  # not wait for a macOS runner: 3.12 on a pull request, whose macOS runners
+  # are few, and 3.12 to 3.14 on a push to main and a manual run.
+  build-macos:
+    name: build and lit (macos-aarch64, py${{ matrix.python }})
+    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && needs.changes.outputs.python == 'true' }}
+    needs: changes
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-aarch64]
+        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.12"]' || '["3.12", "3.13", "3.14"]') }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps: *build-steps
+
   test:
     name: test (${{ matrix.platform }}, py${{ matrix.python }}, ${{ matrix.shard == 0 && 'checks' || format('shard {0}', matrix.shard) }})
     if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && needs.changes.outputs.python == 'true' }}
@@ -153,14 +171,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The legs of the build job.
-        platform: [linux-x86_64, linux-aarch64, macos-aarch64]
+        # The legs of the build job; the macOS legs are test-macos's.
+        platform: [linux-x86_64, linux-aarch64]
         python: ["3.12", "3.13", "3.14", "3.15"]
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"platform":"linux-aarch64","python":"3.13"},{"platform":"linux-aarch64","python":"3.14"},{"platform":"macos-aarch64","python":"3.13"},{"platform":"macos-aarch64","python":"3.14"},{"platform":"macos-aarch64","python":"3.15"}]' || '[{"platform":"linux-aarch64","python":"3.13"},{"platform":"linux-aarch64","python":"3.14"},{"platform":"macos-aarch64","python":"3.15"}]') }}
+        exclude:
+          - { platform: linux-aarch64, python: "3.13" }
+          - { platform: linux-aarch64, python: "3.14" }
         include:
           - { platform: linux-x86_64, runner: ubuntu-24.04 }
           - { platform: linux-aarch64, runner: ubuntu-24.04-arm }
-          - { platform: macos-aarch64, runner: macos-15 }
         # A pull request runs test level 0 of the pytest suite
         # (CONTRIBUTING.md, Test levels) on every leg, and with it the test
         # files it adds or changes, up to level 2
@@ -172,7 +191,7 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       SHARDS: ${{ github.event_name == 'pull_request' && 1 || 8 }}
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -337,6 +356,24 @@ jobs:
           python3 tools/check-editor-types.py
           --python "$RUNNER_TEMP/user/bin/python"
           --pyright "$RUNNER_TEMP/user/bin/pyright"
+
+  # The macOS legs of the test job, after build-macos.
+  test-macos:
+    name: test (macos-aarch64, py${{ matrix.python }}, ${{ matrix.shard == 0 && 'checks' || format('shard {0}', matrix.shard) }})
+    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && needs.changes.outputs.python == 'true' }}
+    needs: [changes, build-macos]
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-aarch64]
+        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.12"]' || '["3.12", "3.13", "3.14"]') }}
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[0, 1]' || '[0, 1, 2, 3, 4, 5, 6, 7, 8]') }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      SHARDS: ${{ github.event_name == 'pull_request' && 1 || 8 }}
+    steps: *test-steps
 
   # The instructions executed by fixed compile, bind, submit, export and
   # simulate cases, counted by Callgrind, and their program sizes, against
@@ -744,7 +781,7 @@ jobs:
       ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
       && !inputs.perf_baseline && 'ci-ok' || 'ci-ok (a partial run, not the required check)' }}
     if: ${{ always() }}
-    needs: [changes, lint, build, test, test-docs, perf-gate, perf-gate-base, build-free-threaded, test-free-threaded, old-compilers]
+    needs: [changes, lint, build, build-macos, test, test-macos, test-docs, perf-gate, perf-gate-base, build-free-threaded, test-free-threaded, old-compilers]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -164,7 +164,9 @@ def _ci_job(name):
     return text[start : start + 1 + end.start()]
 
 
-@pytest.mark.parametrize(("job", "first"), [("test", 0), ("test-free-threaded", 1)])
+@pytest.mark.parametrize(
+    ("job", "first"), [("test", 0), ("test-macos", 0), ("test-free-threaded", 1)]
+)
 def test_ci_gives_each_shard_its_part_of_one_shard_count(job, first):
     """The parts of a push to main are 1 to SHARDS, and pytest gets SHARDS;
     a pull request runs one. Part 0 of the test job is the leg's checks."""
@@ -179,4 +181,6 @@ def test_ci_gives_each_shard_its_part_of_one_shard_count(job, first):
     count = int(shards.group(1))
     assert push == list(range(first, count + 1))
     assert pull_request == list(range(first, 2))
-    assert "--shard={0}/{1}', matrix.shard, env.SHARDS)" in text
+    # test-macos runs the test job's steps.
+    steps = _ci_job("test") if "    steps: *test-steps\n" in text else text
+    assert "--shard={0}/{1}', matrix.shard, env.SHARDS)" in steps
