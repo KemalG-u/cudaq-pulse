@@ -712,7 +712,6 @@ it. The simulation relaxes the qubit during the readout pulse and takes the
 outcome at its end, so the fitted error is the rest; for D2, D9 and X4 the
 relaxation alone already exceeds the published error (0.51, 0.64 and 0.86 %
 against 0.5, 0.5 and 0.8 %), and their assignment is ideal (no
-``confusion``). Use
-``readout="model"`` here: ``"model_with_decay"`` adds relaxation over the
-readout again. ``pulse.systems.transmon_surface17(calibration=None)``, the published
+``confusion``). ``"model_with_decay"`` reports the same levels, and differs
+only in the IQ points. ``pulse.systems.transmon_surface17(calibration=None)``, the published
 values alone, keeps beta 0, no 1-2 pulse and ideal assignment.

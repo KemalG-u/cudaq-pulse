@@ -230,6 +230,13 @@ def test_each_ci_job_runs_for_the_class_that_can_break_it():
     assert "needs.changes" not in jobs["lint"][1] and "changes" not in jobs["lint"][0]
 
 
+def test_a_failed_build_leg_leaves_the_other_legs_tests_running():
+    # The test job waits for every leg of the build job; a failed leg would
+    # skip all of them unless the condition holds without success().
+    condition = _jobs("ci.yml")["test"][1]
+    assert condition.startswith("${{ !cancelled() && "), condition
+
+
 def test_the_editor_types_check_runs_in_one_test_leg_from_a_fresh_environment():
     """It is steps of the legs' jobs (the build job's, which the test job
     runs too), so the summary waits for it with them: on the Linux x86-64,
@@ -474,6 +481,8 @@ def _condition(text):
     text = text.removeprefix(">- ")
     assert text.startswith("${{ ") and text.endswith(" }}"), text
     text = text[4:-3]
+    # Run though a job it needs failed: the plan is the same.
+    text = text.removeprefix("!cancelled() && ")
     for old, new in (
         ("!startsWith(github.ref, 'refs/heads/pull-request/')", "(not gpu_only)"),
         ("!inputs.perf_baseline", "(not perf_baseline)"),

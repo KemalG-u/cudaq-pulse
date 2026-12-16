@@ -287,7 +287,7 @@ def test_readout_errors_are_reported_and_seen_by_calls():
     assert result.density_matrix[1, 1].real == pytest.approx(0.1)
 
 
-def test_decay_during_readout_adds_to_the_one_to_zero_error():
+def test_decay_during_readout_is_counted_once_by_the_true_level():
     window = {pulse.gates.READOUT: ReadoutPulse(duration_ns=500.0)}
     dev = _device(t1_us=10.0, readout=DispersiveReadout(), calibrations=window)
     q = dev.qudits[0]
@@ -302,9 +302,9 @@ def test_decay_during_readout_adds_to_the_one_to_zero_error():
     decayed = _by_outcome(
         pulse.simulate(low, initial_state=[0, 1], readout="model_with_decay", levels=2)
     )
-    extra = 1 - math.exp(-500 / (2 * 10e3))
-    # The extra error applies to what is in |1> when the readout ends.
-    assert decayed[(0,)] - plain.get((0,), 0.0) == pytest.approx(plain[(1,)] * extra, rel=1e-6)
+    # The state is taken at the readout's end, relaxation in it included:
+    # "model_with_decay" reports as "model" does.
+    assert decayed == pytest.approx(plain, abs=1e-12)
 
 
 def test_handlers_override_and_are_required_for_external_functions():

@@ -1013,7 +1013,12 @@ def test_the_swaps_hold_where_a_context_keeps_few_modules():
             chosen,
         ],
         cwd=root,
-        env={**os.environ, "CUDAQ_PULSE_CONTEXT_MAX_MODULES": "3"},
+        # Not CI's PYTEST_ADDOPTS: its -n would start a worker per CPU for
+        # these few tests.
+        env={
+            **{k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
+            "CUDAQ_PULSE_CONTEXT_MAX_MODULES": "3",
+        },
         capture_output=True,
         text=True,
     )

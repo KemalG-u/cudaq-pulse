@@ -269,8 +269,9 @@ class FluorescenceReadout(Readout):
     overlap of the bright and dark counts. Imaging leaves the atom in its
     level: an atom lost or pumped out of its state while it is imaged is not
     modelled yet. ``readout="model"`` reports levels 0 and 1 through them,
-    as for a ``DispersiveReadout``, and a higher level as itself;
-    ``"model_with_decay"`` adds relaxation during the readout window.
+    as for a ``DispersiveReadout``, and a higher level as itself, and so
+    does ``"model_with_decay"``: the simulation takes the level at the
+    readout's end, relaxation during it included.
 
     There is no resonator: a call that takes the readout's IQ points is
     refused, and so is a ``readout_crosstalk`` entry that shifts another

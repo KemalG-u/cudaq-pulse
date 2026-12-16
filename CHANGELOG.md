@@ -2133,6 +2133,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **`Event.PLAY` and `Capability.PLAY` are `Event.DRIVE` and
   `Capability.DRIVE`.** They print `drive`; their `value` stays `"play"`,
   the word the `/2` export writes.
+- **RK4 on the density matrix takes fewer array operations a step.** A
+  register too large for a kept map (more than 4 levels in all) steps its
+  driven stretches with RK4 on the state; each Lindbladian there is now
+  `a r + r b` and one stacked sum over the jump operators, with `a` and `b`
+  formed for a block of steps at once, instead of a few products per jump.
+  A step costs about a third of the array operations it did, the same
+  arithmetic to rounding: a flux CZ of two transmons at three levels each
+  simulates in less time.
 
 - **The shipped quantum systems are functions in a new namespace,
   `pulse.systems`.** `pulse.systems.transmon_surface17(calibration=...)`,
@@ -3185,6 +3193,38 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A simulated readout counts the relaxation in its window once.** A
+  simulation takes a readout's true level at the end of its window,
+  relaxation in it included, and IQ points were drawn at that level: under
+  `readout="model"` a qubit that relaxed in the window gave the point of
+  `|0>`, and `"model_with_decay"` then relaxed the remaining `|1>` shots
+  again. With T1 = 3 us and a 300 ns readout the measured `|1>` mean (20,000
+  shots) sat 0.29 below the `|1>` point under `"model"` and 0.28 below one
+  decay under `"model_with_decay"`, out of a separation of 3.2. Points are
+  now drawn at the level the window starts at, inferred from the
+  populations of all simulated levels at its end and the qudit's T1 and
+  thermal population (or its T1 per transition): a qutrit that ended at
+  `|0>` may have started at `|2>` and cascaded through `|1>`. Under the
+  default `readout="ideal"` and under `"model"` the window has no
+  relaxation, so the points of a qudit that relaxed in it change too; under
+  `"model_with_decay"` a qudit that relaxed integrates each level's point
+  for the time it held it, so the mean is the single decay `IQModel`
+  documents. A point holds each level at most once in the window. That is
+  exact without thermal population; with one, a qudit that was excited and
+  relaxed again within the window is missed, which grows with the window
+  against T1: from `|0>` with a thermal population of 0.15, the mean point
+  is off by 0.005 of the separation of `|0>` and `|1>` at T1 = 3 us over a
+  2 us window and by 0.095 at T1 = 0.3 us over 2 us.
+  Reported levels under `"model_with_decay"` no longer add a second
+  relaxation (a `|1>` read as 0 with probability 1 - exp(-t / (2 T1)), t the
+  `READOUT` calibration's duration) on top of the true level, which already
+  holds the relaxation over the readout. `"model_with_decay"` now reports as
+  `"model"` does and differs only in IQ points; `true_records` are
+  unchanged, and the assignment errors of `transmon_surface17`, fitted under
+  `"model"`, keep their values. A seeded run draws other numbers from the
+  first call that takes IQ points on. A program whose IQ answers choose its
+  branches (a measured `if` on a discriminated point) follows the branches
+  the corrected points choose, and can follow more of them than before.
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the

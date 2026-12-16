@@ -881,6 +881,30 @@ _OTHER_FILES = (
     "tests/test_controller_rolled_loops.py",
     "tests/test_frames.py",
 )
+#: The tests of those files in two parts, each a case of its own, so that
+#: CI's shards run them side by side. Each part is pytest's arguments and
+#: what it finds at least: programs with a tree of their own in a whole tree
+#: (252 and 199 when written), and node kinds; together at least 300
+#: programs and every kind of node a tree has. The structured export of the
+#: flux CZ example is left out: its programs all hold a coupling line, which
+#: the Recorder passes over, and it took 500 to 860 s of the 600 to 960.
+_FLUX_CZ = (
+    "tests/test_controller_structured.py::"
+    "test_unrolling_each_program_an_example_lowers_gives_its_flat_export"
+    "[transmon/transmon_surface17_flux_cz.py]"
+)
+_PARTS = {
+    "structured": (
+        (_OTHER_FILES[0], f"--deselect={_FLUX_CZ}"),
+        250,
+        {"for", "if", "sync", "submit", "answer", "wait", "shift_phase"},
+    ),
+    "rolled_loops_and_frames": (
+        _OTHER_FILES[1:],
+        190,
+        {"for", "if", "sync", "wait", "shift_phase"},
+    ),
+}
 
 
 class Recorder:
@@ -946,10 +970,13 @@ class Recorder:
 
 
 @pytest.mark.level2
-def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path):
+@pytest.mark.parametrize("part", _PARTS)
+def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path, part):
     """Every kernel the tests of the structured export, of the rolled loops
     and of the tone rules schedule, at level 2: its tree is ``site_tree()``
-    on what that has and, read flat, ``event_tree(-1)``."""
+    on what that has and, read flat, ``event_tree(-1)``. The files run in
+    parts (_PARTS)."""
+    files, least, kinds = _PARTS[part]
     out = tmp_path / "found.json"
     code = (
         "import sys, pytest; from tests import test_program_tree as t; "
@@ -957,7 +984,7 @@ def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path):
     )
     options = ["-q", "-p", "no:cacheprovider", "--level", "2", "-m", "not gpu"]
     subprocess.run(
-        [sys.executable, "-c", code, str(out), *_OTHER_FILES, *options],
+        [sys.executable, "-c", code, str(out), *files, *options],
         cwd=_ROOT,
         # The options are the ones written here: the CI run's PYTEST_ADDOPTS would
         # start worker processes (-n), which load no Recorder.
@@ -973,8 +1000,9 @@ def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path):
     assert found["differing"] == 0, found["differ"]
     # A wheel's copy of the tests lacks the files some of those tests read,
     # and they skip there.
-    assert found["programs"] >= (300 if whole_tree() else 200)
-    assert {"for", "if", "sync", "submit", "answer", "wait", "shift_phase"} <= set(found["kinds"])
+    shown = json.dumps(found, sort_keys=True)
+    assert found["programs"] >= (least if whole_tree() else least * 2 // 3), shown
+    assert kinds <= set(found["kinds"]), shown
 
 
 # ── Calls ───────────────────────────────────────────────────────────────────

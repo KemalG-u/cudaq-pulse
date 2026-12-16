@@ -237,9 +237,9 @@ def test_a_readout_no_model_knows_is_refused():
     with pytest.raises(pulse.UnsupportedError, match="no readout model for _Unmodelled"):
         IQModel(target._description, (0,), decay=False)
     with pytest.raises(pulse.UnsupportedError, match="no readout model for _Unmodelled"):
-        ReadoutModel(target._description, (0,), (2,), decay=False)
+        ReadoutModel(target._description, (0,), (2,))
     # Without a readout, ideal reports, and no IQ points.
-    assert ReadoutModel(_target()._description, (0,), (2,), decay=True).reports(0, 1) == [(1, 1.0)]
+    assert ReadoutModel(_target()._description, (0,), (2,)).reports(0, 1) == [(1, 1.0)]
     with pytest.raises(
         pulse.UnsupportedError, match="qudit 0 has no readout: IQ points are synthesized"
     ):

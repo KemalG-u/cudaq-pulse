@@ -735,7 +735,9 @@ def simulate(
         probability that true level ``k`` is reported ``r``; a level past its
         last row, or a qudit without one, is reported as itself) or its
         ``FluorescenceReadout``'s ``error_1to0`` and ``error_0to1``, and
-        ``"model_with_decay"`` adds relaxation during the readout window. A
+        ``"model_with_decay"`` reports as ``"model"`` does (the true level
+        is taken at the end of the readout's window, relaxation in it
+        included) and changes only the IQ points, below. A
         mapping from qudits (quantum system indices or handles) to confusion
         matrices, as ``readout={q: [[0.98, 0.02], [0.1, 0.9]]}``, reports
         those qudits through the matrices given and the others as
@@ -744,9 +746,20 @@ def simulate(
         whatever the matrix's size, the state is projected on the true one,
         and ``result.true_records`` holds the true levels of each shot. A
         call that takes IQ points (``complex`` or ``list[complex]``) gets
-        points synthesized per shot at each readout's true level, from its
-        tone's frequency and its pulse's amplitude (``IQModel``; with
-        ``"model_with_decay"``, relaxation during the window too); it needs
+        points synthesized per shot from each readout's tone's frequency and
+        its pulse's amplitude (``IQModel``). The true level is taken at the
+        end of the readout's window, relaxation in it included; a point is
+        drawn at the level the window starts at, inferred from the
+        populations of all levels at its end (a qutrit at ``|0>`` may have
+        started at ``|2>``), under every ``readout``. With
+        ``"model_with_decay"`` a qudit that relaxed in the window
+        integrates each level's point for the time it held it, so its
+        relaxation counts once. A point holds each level at most once in
+        the window: exact without thermal population, and with one it
+        misses a qudit excited and relaxed again within the window, which
+        matters only where the window is long against T1 (0.095 of the
+        separation of ``|0>`` and ``|1>`` for a 2 us window at T1 = 0.3 us
+        and thermal population 0.15, 0.005 at T1 = 3 us). It needs
         ``shots_count``, and each shot from the call on is simulated as its own
         trajectory.
     quantum_system:
@@ -1964,7 +1977,6 @@ def _simulate_tree(
             target,
             compiled.qudits,
             dims,
-            decay=readout == "model_with_decay",
             matrices=readout if isinstance(readout, Mapping) else None,
         )
     )
@@ -2018,9 +2030,9 @@ def _simulate_tree(
         # The level each measured qudit was in; under a readout model the
         # path holds what was reported.
         true = list(outcomes)
-        if leaf.truth:
-            for key, k in leaf.path:
-                true[column[key]] = leaf.truth.get(key, k)
+        truth = leaf.truth or {}
+        for key, k in leaf.path:
+            true[column[key]] = truth[key][0] if key in truth else k
         branches.append(
             Branch(
                 tuple(true),
@@ -2225,6 +2237,9 @@ _APART_RANGES = 3
 # Hamiltonians of its steps (three per step) in parts; a part and the one
 # built after it take at most about this many bytes.
 _STRETCH_BYTES = 1 << 25
+# The steps of RK4 on the state whose Lindbladian sides (_Stepper._rk4) are
+# formed at once.
+_RK4_BLOCK = 256
 
 # The states of one batched GPU run take at most this many bytes.
 _BATCH_BYTES = 1 << 28
@@ -2434,28 +2449,48 @@ class _Stepper:
         """RK4 steps on *rho*, each under three Hamiltonians (its start,
         middle and end), from *parts* in order."""
         h = self.h
-        jumps, decay = self.jumps, self.decay
-        adjoints = [c.conj().T for c in jumps]
+        # The Lindbladian of a Hamiltonian H on r is a r + r b + sum c r c^+,
+        # a = -iH - decay/2 and b = iH - decay/2 (no decay without jumps):
+        # a and b of a block of steps' Hamiltonians at once, and the jumps as
+        # one stack, so that a step costs a few array operations, not a few
+        # per jump (a step of a small register is mostly their overhead).
+        jumps = np.stack(self.jumps) if self.jumps else None
+        adjoints = jumps.conj().transpose(0, 2, 1) if jumps is not None else None
+        half_decay = 0.5 * self.decay if jumps is not None else None
 
-        def lindblad(r: Any, hm: Any) -> Any:
-            out = -1j * (hm @ r - r @ hm)
-            for c, ca in zip(jumps, adjoints, strict=False):
-                out += c @ r @ ca
-            if jumps:
-                out -= 0.5 * (decay @ r + r @ decay)
+        def lindblad(r: Any, a: Any, b: Any) -> Any:
+            out = a @ r
+            out += r @ b
+            if jumps is not None:
+                out += (jumps @ r @ adjoints).sum(axis=0)
             return out
+
+        def sides(hs: Any) -> tuple[Any, Any]:
+            if hs.ndim == 3 and hs.strides[0] == 0:
+                # One Hamiltonian for every step (constant): its a and b once.
+                a, b = sides(hs[0])
+                return np.broadcast_to(a, hs.shape), np.broadcast_to(b, hs.shape)
+            a, b = -1j * hs, 1j * hs
+            if half_decay is not None:
+                a -= half_decay
+                b -= half_decay
+            return a, b
 
         start = rho
         # A state that diverges raises _DivergedError below, not numpy's warnings.
         with np.errstate(over="ignore", invalid="ignore"):
             for hs in parts:
-                for step in range(len(hs) // 3):
-                    h0, hm, h1 = hs[3 * step], hs[3 * step + 1], hs[3 * step + 2]
-                    k1 = lindblad(rho, h0)
-                    k2 = lindblad(rho + 0.5 * h * k1, hm)
-                    k3 = lindblad(rho + 0.5 * h * k2, hm)
-                    k4 = lindblad(rho + h * k3, h1)
-                    rho = rho + (h / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
+                count = len(hs) // 3
+                # a and b a block of steps at a time: a part's Hamiltonians
+                # may already take _STRETCH_BYTES.
+                for lo in range(0, count, _RK4_BLOCK):
+                    a, b = sides(hs[3 * lo : 3 * min(count, lo + _RK4_BLOCK)])
+                    for i in range(0, len(a), 3):
+                        k1 = lindblad(rho, a[i], b[i])
+                        k2 = lindblad(rho + 0.5 * h * k1, a[i + 1], b[i + 1])
+                        k3 = lindblad(rho + 0.5 * h * k2, a[i + 1], b[i + 1])
+                        k4 = lindblad(rho + h * k3, a[i + 2], b[i + 2])
+                        rho = rho + (h / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
         if not _bounded(rho, start):
             raise _DivergedError(h)
         return rho
