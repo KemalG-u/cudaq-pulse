@@ -590,16 +590,3 @@ def _described_cat_chain(cat_count: int) -> _Description:
         attribution=_CHAIN_ATTRIBUTION,
         clock_ghz=1.0,
     )
-
-
-# cat_chain moved to pulse.systems; a name looked up here says where it went.
-# Called only for a name the module does not have; type checkers do not see it.
-if not TYPE_CHECKING:
-
-    def __getattr__(name: str) -> object:
-        if name == "cat_chain":
-            raise AttributeError(
-                f"module {__name__!r} has no attribute {name!r}: use "
-                'pulse.systems.cat_chain(N) or pulse.quantum_system("cat_chain:N")'
-            )
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -299,7 +299,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   format and its keys are unchanged.
 - **A shipped neutral-atom system, `atom_array:N`.**
   `pulse.quantum_system("atom_array:16")` (or `"atom_array:16:grid"`, and
-  `cudaq_pulse.quantum_systems.neutral_atom.atom_array(16)`) is an array of
+  `pulse.systems.atom_array(16)`) is an array of
   atoms 5 um apart under `NeutralAtomModel`, each with a 2 MHz Rabi rate at
   amplitude 1, a `FluorescenceReadout`, a Rydberg lifetime of 150 us and a
   ground-Rydberg T2* of 4 us. The values are illustrative, of the order the
@@ -2125,11 +2125,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   from: `transmon_surface17`, `transmon_lattice`, `available_quantum_systems`,
   `register_quantum_system` and `UnknownQuantumSystemError` left it, as
   `cat_chain` left `quantum_systems.cat` and `atom_array` left
-  `quantum_systems.neutral_atom`, with no aliases; reading one of them as an
-  attribute of its old module raises an `AttributeError` that names its place
-  in `pulse.systems` and its name form (a `from ... import` of it raises
-  Python's plain `ImportError`). `transmon_lattice` takes only the arguments its name
-  does: the keywords `base_frequency_hz`, `frequency_range_hz`,
+  `quantum_systems.neutral_atom`, with no aliases; looking one of the first
+  five up in `quantum_systems` raises an `AttributeError` that names its place
+  in `pulse.systems` and its name form, and `cat_chain` or `atom_array` read
+  from its old module raises Python's plain `AttributeError`.
+  `transmon_lattice` takes only the arguments its name does: the keywords `base_frequency_hz`, `frequency_range_hz`,
   `anharmonicity_hz`, `coupling_strength_hz`, `t1_us` and `t2_star_us` are
   gone (build a lattice of other values with
   `pulse.quantum_system(name=..., qudits=...)` or `qs.replace(...)`), and

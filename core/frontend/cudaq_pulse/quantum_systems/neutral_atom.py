@@ -369,16 +369,3 @@ def _described_atom_array(atom_count: int, *, topology: str = "linear") -> _Desc
         clock_ghz=1.0,
     )
     return sited(described, sites, None)
-
-
-# atom_array moved to pulse.systems; a name looked up here says where it went.
-# Called only for a name the module does not have; type checkers do not see it.
-if not TYPE_CHECKING:
-
-    def __getattr__(name: str) -> object:
-        if name == "atom_array":
-            raise AttributeError(
-                f"module {__name__!r} has no attribute {name!r}: use "
-                'pulse.systems.atom_array(N) or pulse.quantum_system("atom_array:N")'
-            )
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
