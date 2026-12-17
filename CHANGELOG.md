@@ -3170,6 +3170,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop scheduled by leaving repeating iterations out gets the schedule,
+  or the refusal, that walking every iteration gets.** Programs with a loop
+  that states its period (`pulse.period_cycles`) could differ: under
+  `alap_rcp` most events of a round moved, a loop in such a round started 6
+  or 8 cycles late, and some programs were refused one way and accepted the
+  other. Ops in a loop inside a round are now held to the round's bound for
+  every iteration left out, a skip over several rounds is checked against
+  the periods it passes, and a branch's results at the end of a loop left
+  out end the schedule where walking ends it. A loop that states its period
+  inside one that states its own keeps both: it was refused unless its
+  rounds were back to back. Loops of 10^8 rounds still schedule in constant
+  time.
+
 - **A simulated readout counts the relaxation in its window once.** A
   simulation takes a readout's true level at the end of its window,
   relaxation in it included, and IQ points were drawn at that level: under
