@@ -1770,6 +1770,8 @@ public:
   /// Whether a loop whose iterations repeat only every few of them stops
   /// the pass, to be run that many iterations at a time (`regroup`).
   bool mayRegroup = true;
+  /// Whether the forward pass scheduled a kept loop.
+  bool sawLoop = false;
   /// Such a loop and how many iterations it repeats after, found when it
   /// had more than two runs of them left: the pass stopped there, so its
   /// schedule is not complete.
@@ -1786,9 +1788,6 @@ public:
   /// forward starts that do not repeat, stops to have them peeled
   /// (`headPeel`) rather than simulating every iteration.
   bool mayPeelHead = true;
-  /// Whether the forward pass met a loop: only then can a loop retune a
-  /// tone (retunedInLoops).
-  bool metLoop = false;
   /// Where the rounds of loops that state their period are pinned
   /// (StatedPins), and whether the region is to be scheduled again with the
   /// pins this round added.
@@ -6495,7 +6494,7 @@ private:
   }
 
   mlir::LogicalResult forwardLoop(mlir::scf::ForOp loop) {
-    metLoop = true;
+    sawLoop = true;
     // A loop that states its period starts each round one period after the
     // one before (forwardStatedLoop); this is the code for one that states
     // none, as it was without them.
@@ -10631,9 +10630,10 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       if (auto problem = periodMismatch(region, root))
         problems.push_back(*problem);
     if (problems.empty()) {
-      if (!retunesInLoops)
-        retunesInLoops = scheduler.metLoop && retunedInLoops(region);
-      if (*retunesInLoops)
+      // Only a region with a kept loop is walked for a retune in one.
+      if (!retunesInLoops && scheduler.sawLoop)
+        retunesInLoops = retunedInLoops(region);
+      if (retunesInLoops.value_or(false))
         if (auto problem = toneRoundMismatch(region, tonePeeled))
           problems.push_back(*problem);
     }
