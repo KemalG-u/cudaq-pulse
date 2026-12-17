@@ -107,7 +107,7 @@ def _build(stretch: int = 1) -> dict[str, Kernel[[Qudit, Qudit]]]:
         return 2.5e6 / s, 2.0
 
     @pulse.kernel
-    def plays(q: Qudit, r: Qudit) -> None:
+    def drives(q: Qudit, r: Qudit) -> None:
         d = get_drive_line(q)
         e = get_drive_line(r)
         drive(d, gaussian(32 * s, 0.4, 8.0 * s))
@@ -273,7 +273,7 @@ def _build(stretch: int = 1) -> dict[str, Kernel[[Qudit, Qudit]]]:
         readout(b, square(80 * s, 0.05))
 
     return {
-        Event.DRIVE: plays,
+        Event.DRIVE: drives,
         Event.READOUT: acquires,
         Event.WAIT: waits,
         Event.SYNC: syncs,
@@ -526,6 +526,14 @@ def _emitted(programs: Sequence[Iterable[Mapping[str, Any]]]) -> dict[Any, list[
     return by_line
 
 
+def _kind(kind: str) -> str:
+    """An event kind as the API names it ("drive" for the /2 "play")."""
+    try:
+        return str(Event(kind))
+    except ValueError:
+        return str(kind)
+
+
 def _timing(
     expected: Mapping[Any, list[tuple[Any, ...]]], emitted: Mapping[Any, list[tuple[Any, ...]]]
 ) -> str | None:
@@ -536,8 +544,8 @@ def _timing(
             same = a[0] == b[0] and a[1] == b[1] and (b[2] is None or a[2] == b[2])
             if not same:
                 return (
-                    f"{_named(line)}: event {k} is a {b[0]} at {b[1]} cycles; "
-                    f"the controller program has a {a[0]} at {a[1]}"
+                    f"{_named(line)}: event {k} is a {_kind(b[0])} at {b[1]} cycles; "
+                    f"the controller program has a {_kind(a[0])} at {a[1]}"
                 )
         if len(want) != len(got):
             return (

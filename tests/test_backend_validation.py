@@ -305,8 +305,8 @@ def test_timing_that_differs_from_the_controller_program_fails(ideal):
     report = backends.validate(ToyBackend(shift=3))
     assert not report.ok
     assert (
-        "FAIL drive (/1): line 1: event 0 is a play at 51 cycles; "
-        "the controller program has a play at 48" in str(report)
+        "FAIL drive (/1): line 1: event 0 is a drive at 51 cycles; "
+        "the controller program has a drive at 48" in str(report)
     )
 
 

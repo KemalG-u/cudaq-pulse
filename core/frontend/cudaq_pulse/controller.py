@@ -179,7 +179,9 @@ class Event(StrEnum):
     the plain strings, and the format is frozen, so a drive keeps its /2
     value: ``Event.DRIVE == "play"`` (its ``value``, and what the JSON
     export writes), while ``str(Event.DRIVE)`` is ``"drive"``;
-    ``Event("drive")`` and ``Event("play")`` are both ``DRIVE``.
+    ``Event("drive")`` and ``Event("play")`` are both ``DRIVE``. As a
+    ``StrEnum`` it compares by its value, so ``Event.DRIVE == "drive"`` is
+    false: compare with the member, ``kind is Event.DRIVE``.
     """
 
     DRIVE = "play"

@@ -728,7 +728,7 @@ pulse was emitted at cycle 308 where the schedule has it at 312:
    :class: output abridged
 
    ok: False
-   FAIL branch: line 0: event 1 is a play at 308 cycles; the controller program has a play at 312
+   FAIL branch: line 0: event 1 is a drive at 308 cycles; the controller program has a drive at 312
 
 What your electronics must provide
 ----------------------------------

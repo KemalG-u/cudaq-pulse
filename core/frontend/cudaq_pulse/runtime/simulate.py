@@ -167,7 +167,9 @@ class Branch(_Printable):
         set_(self, "outcomes", outcomes or levels)
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        # A branch pickled before it had outcomes reported its levels.
+        # A branch pickled before it had outcomes: they are its levels. One
+        # pickled under a readout model keeps the reported levels in levels,
+        # as it was made.
         self.__dict__.update(state)
         if "outcomes" not in state:
             object.__setattr__(self, "outcomes", self.levels)

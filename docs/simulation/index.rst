@@ -500,7 +500,9 @@ and everything the program does next follows the reported one, as on a
 device: a measured ``if`` takes the arm of the reported level, a classical
 call receives it, and ``records`` and ``returned`` hold it.
 ``result.true_records`` holds, row for row with ``records``, the level each
-qudit was in; with ``readout="ideal"`` it is ``records``. A seed gives the
+qudit was in; with ``readout="ideal"`` it is ``records``. Each branch keeps
+both: ``Branch.outcomes`` are the levels reported and ``Branch.levels`` the
+levels the qudits were in. A seed gives the
 same rows of both every run.
 
 ``readout={q: matrix}`` gives a qudit's matrix for one simulation, in place

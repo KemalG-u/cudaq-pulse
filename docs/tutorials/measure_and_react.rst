@@ -596,7 +596,7 @@ Print the likely branches:
          readouts (0, 0): 0.505
          readouts (1, 0): 0.494
 
-      Each branch's ``levels`` are what its readouts found. Both likely
+      Each branch's ``outcomes`` are what its readouts reported. Both likely
       branches end with a second readout of 0.
 
       The branches the loop skips hold the rare paths: a qubit that
@@ -632,7 +632,7 @@ Print the likely branches:
          readouts (1, 0): 0.48
          readouts (1, 1): 0.023
 
-      Each branch's ``levels`` are what its readouts found, here the
+      Each branch's ``outcomes`` are what its readouts reported, here the
       ancilla's. The two likeliest branches end with a second readout of
       0; the third holds the shots that end with the ancilla read in
       ``|1>``, after a readout error or a decay. These are exact
@@ -675,7 +675,7 @@ Print the likely branches:
 
          Every branch of the atom's active reset. Line widths follow the probabilities.
 
-      Each branch's ``levels`` are what its images found.
+      Each branch's ``outcomes`` are what its images reported.
 
 See the branch in the schedule
 ------------------------------

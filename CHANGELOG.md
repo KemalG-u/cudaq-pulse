@@ -2133,10 +2133,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **`Event.PLAY` and `Capability.PLAY` are `Event.DRIVE` and
   `Capability.DRIVE`.** They print `drive`; their `value` stays `"play"`,
   the word the `/2` export writes. `Event("drive")` and
-  `Capability("drive")` give the same members as `"play"`.
+  `Capability("drive")` give the same members as `"play"`, so a control
+  system file may list `"drive"` in a controller's `"supports"`. The members
+  compare by their value: `Capability.DRIVE == "drive"` is false, so
+  compare with the member.
 - **Under a readout model, `Branch.levels` holds the true levels.** It held
   the reported ones; use `Branch.outcomes` for what the readouts gave the
-  program. Under ideal readout the two are the same.
+  program. Under ideal readout the two are the same. A branch pickled
+  before this change takes its `levels` as its `outcomes`: one pickled
+  under a readout model keeps the reported levels in `levels`.
 - **RK4 on the density matrix takes fewer array operations a step.** A
   register too large for a kept map (more than 4 levels in all) steps its
   driven stretches with RK4 on the state; each Lindbladian there is now

@@ -32,7 +32,9 @@ class Capability(enum.StrEnum):
 
     ``str(Capability.DRIVE)`` is ``"drive"``, while its ``value`` (and what
     the JSON export writes) is ``"play"``; ``Capability("drive")`` and
-    ``Capability("play")`` are both ``DRIVE``.
+    ``Capability("play")`` are both ``DRIVE``. As a ``StrEnum`` it compares
+    by its value, so ``Capability.DRIVE == "drive"`` is false: compare with
+    the member, ``c is Capability.DRIVE``.
     """
 
     # The /2 export spells a drive "play"; that value is frozen.
