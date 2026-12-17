@@ -4843,6 +4843,9 @@ struct ControllerEventWalk : ControllerExpressions {
   /// The events a summarizing walk plays at most, loops that do not repeat
   /// played out.
   static constexpr size_t kMaxEvents = size_t(1) << 22;
+  /// The events a loop's walk for a period plays before the rest of the
+  /// loop must fit under kMaxEvents (summarizeLoop).
+  static constexpr size_t kRampedFreely = kMaxEvents / 16;
   /// (begin, end, copies, period, depth, branch, branches): result[begin,
   /// end) is the first of `copies` copies. Copy j starts j * period cycles
   /// later, has entry `depth` of its iteration j higher and the ids of its
@@ -4901,6 +4904,7 @@ struct ControllerEventWalk : ControllerExpressions {
     // time, and compared again there.
     int64_t base = 0;
     bool ramp = false;
+    const size_t entered = result.size();
     llvm::DenseMap<mlir::Operation *, Frame> framesZero;
     ++summarizing;
     HeldRetunes around = heldRetunes;
@@ -4951,11 +4955,29 @@ struct ControllerEventWalk : ControllerExpressions {
         period.reset();
     if (period && segmentWalk && !SegmentWalk::steady(segmentStates))
       period.reset();
+    // Refused before the walk where `rounds` more iterations, each playing
+    // at least as many events as the fewest of the three just walked, pass
+    // kMaxEvents: walked out, they would be refused there. Once the walk
+    // for a period has played kRampedFreely events of the loop and found
+    // none, the rest of the loop is counted so, not only the next stretch.
+    auto tooMany =
+        [&, fewest = std::min({one.event - zero.event, two.event - one.event,
+                               three.event - two.event})](int64_t rounds) {
+          if (RunTime || fewest == 0 || rounds <= 1)
+            return false;
+          size_t room =
+              result.size() >= kMaxEvents ? 0 : kMaxEvents - result.size();
+          return static_cast<uint64_t>(rounds - 1) > room / fewest;
+        };
     if (!period && (ramp || retuned(framesOne))) [[unlikely]] {
       // The next iterations compared: base + 3 on at first, then the
       // iterations walked out to twice as many.
       int64_t next = ramp ? 2 * (base + 3) : base + 3;
       if (trips - next >= 3) {
+        if (tooMany(result.size() - entered > kRampedFreely
+                        ? trips - (base + 3)
+                        : next - (base + 3)))
+          throw tooManyEvents();
         for (int64_t k = base + 3; k < next; ++k) {
           if (!RunTime && result.size() > kMaxEvents)
             throw tooManyEvents();
@@ -5006,6 +5028,8 @@ struct ControllerEventWalk : ControllerExpressions {
                          stride});
       return;
     }
+    if (tooMany(trips - (base + 3)))
+      throw tooManyEvents();
     for (int64_t k = base + 3; k < trips; ++k) {
       // A walk at run time plays out a loop that does not repeat, as the
       // walk of every iteration does.
