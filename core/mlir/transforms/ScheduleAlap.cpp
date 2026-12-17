@@ -1770,6 +1770,8 @@ public:
   /// Whether a loop whose iterations repeat only every few of them stops
   /// the pass, to be run that many iterations at a time (`regroup`).
   bool mayRegroup = true;
+  /// Whether the forward pass scheduled a kept loop.
+  bool sawLoop = false;
   /// Such a loop and how many iterations it repeats after, found when it
   /// had more than two runs of them left: the pass stopped there, so its
   /// schedule is not complete.
@@ -6492,6 +6494,7 @@ private:
   }
 
   mlir::LogicalResult forwardLoop(mlir::scf::ForOp loop) {
+    sawLoop = true;
     // A loop that states its period starts each round one period after the
     // one before (forwardStatedLoop); this is the code for one that states
     // none, as it was without them.
@@ -10627,9 +10630,10 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       if (auto problem = periodMismatch(region, root))
         problems.push_back(*problem);
     if (problems.empty()) {
-      if (!retunesInLoops)
+      // Only a region with a kept loop is walked for a retune in one.
+      if (!retunesInLoops && scheduler.sawLoop)
         retunesInLoops = retunedInLoops(region);
-      if (*retunesInLoops)
+      if (retunesInLoops.value_or(false))
         if (auto problem = toneRoundMismatch(region, tonePeeled))
           problems.push_back(*problem);
     }

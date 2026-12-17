@@ -2415,8 +2415,11 @@ struct ControllerWalk : ControllerExpressions {
     auto heldToTheEnd = [&] {
       if (heldRetunes.count == 0)
         return true;
-      std::optional<int64_t> last =
-          checkedMul(trips - first - 2, std::max<int64_t>(*period, 0));
+      // As the controller check (bindings.cpp): not on a period that runs
+      // back.
+      if (*period < 0)
+        return false;
+      std::optional<int64_t> last = checkedMul(trips - first - 2, *period);
       return !heldRetunes.unseen && last &&
              heldRetunes.latest + *last <= heldRetunes.reach;
     };

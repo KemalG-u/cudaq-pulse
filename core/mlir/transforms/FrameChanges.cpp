@@ -706,6 +706,25 @@ public:
   /// measured walks the values until its walks have gone through four
   /// times the ops met.
   void met() { ++ops; }
+
+  /// Whether a change was placed where a round begins found from a
+  /// frequency change later in the round, not placed yet: placing every
+  /// change again, with it placed, finds it.
+  bool unresolved = false;
+
+  /// A change held back where its tone is free in some rounds of a kept
+  /// loop and not in others: no one time in a round places it as the
+  /// rounds written out do, so the program is refused.
+  mlir::Operation *refused = nullptr;
+
+  /// Forgets where tones and lines are free, found from the changes as
+  /// placed, to place them again.
+  void again() {
+    freeTimes[0].clear();
+    freeTimes[1].clear();
+    unresolved = false;
+    refused = nullptr;
+  }
   void metAs(const FramePlacement &other) { ops = other.ops; }
 
   /// Places `change`, made where `line` (null if none) is the version of
@@ -728,6 +747,7 @@ public:
     // segments: there each round can start a segment of its own, where the
     // program reaches it when it runs.
     bool frequency =
+        depth &&
         (mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(change) ||
          retunedAround(change, loops)) &&
         !llvm::any_of(
@@ -824,9 +844,30 @@ private:
           std::fill(time->periods.begin() + l + 1, time->periods.end(), 0);
         }
       }
-      // With `floor`, the first round's no earlier than `placed`.
-      if (floor)
-        time->base = std::max(time->base, least);
+      // With `floor`, no earlier than `placed` in any round, as with the
+      // loops written out: a round that begins before `placed` holds the
+      // change there. A round start that moves with a loop of more than
+      // one round meets `placed` either never (no change) or in every
+      // round (the change is at `placed` in all of them).
+      if (floor && least > time->base) {
+        int64_t latest = time->base;
+        bool moves = false;
+        for (size_t l = 0; l < depth; ++l) {
+          int64_t trips = pulse::constantTripCount(loops[l]).value_or(-1);
+          if (time->periods[l] == 0 || trips == 1)
+            continue;
+          moves = true;
+          if (trips > 1 && time->periods[l] > 0)
+            latest += (trips - 1) * time->periods[l];
+          else if (trips < 1)
+            latest = std::numeric_limits<int64_t>::max();
+        }
+        time->base = least;
+        if (moves && least >= latest)
+          std::fill(time->periods.begin(), time->periods.end(), 0);
+        else if (moves && !refused)
+          refused = change;
+      }
     }
     // No earlier than its segment starts, and never past the drive or
     // readout that plays with it.
@@ -3241,8 +3282,11 @@ private:
   bool retunedAround(mlir::Operation *change,
                      llvm::ArrayRef<mlir::scf::ForOp> loops) {
     for (mlir::scf::ForOp loop : loops) {
+      llvm::ArrayRef<unsigned> retunes = retunedIn(loop);
+      if (retunes.empty())
+        continue;
       std::optional<unsigned> index = rootIn(loop, change->getOperand(0));
-      if (index && llvm::is_contained(retunedIn(loop), *index))
+      if (index && llvm::is_contained(retunes, *index))
         return true;
     }
     return false;
@@ -3339,9 +3383,12 @@ private:
     if (isFrameChange(def)) {
       if (pulse::hasStart(def))
         return timeOf(def, 0);
-      // Not placed yet: a phase change takes no time.
+      // Not placed yet: a phase change takes no time; a frequency change
+      // is placed later in the round, and the changes are placed again
+      // once it is (`unresolved`).
       if (isPhaseChange(def))
         return endOf(def->getOperand(0));
+      unresolved = true;
       return std::nullopt;
     }
     // A sync's lines are free where the latest of them is, each its own
@@ -3924,7 +3971,8 @@ private:
 /// readout ends; either way the marks are removed and set again from the
 /// code. Returns whether the module may have changed.
 template <bool Place>
-bool placeAndMark(mlir::ModuleOp module, int64_t latency) {
+bool placeAndMark(mlir::ModuleOp module, int64_t latency,
+                  mlir::Operation **refused = nullptr) {
 #if PULSE_COUPLED == 0
   // A module that holds a coupling line is placed by the variant of this
   // file that knows its ops (Variant.h).
@@ -3981,6 +4029,16 @@ bool placeAndMark(mlir::ModuleOp module, int64_t latency) {
         changes = true;
       }
     });
+    if constexpr (Place)
+      if (placement.unresolved && lines) {
+        placement.again();
+        function.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+          if (isFrameChange(op))
+            placement.place(op, lines->at(op), lines->opener(op));
+        });
+      }
+    if (refused && placement.refused && !*refused)
+      *refused = placement.refused;
 #if PULSE_COUPLED
     // With every change placed, each followed change in a kept loop is
     // checked against where the rounds written out place it, round by
@@ -4078,8 +4136,22 @@ struct PulseFrameChangesPass
         return;
     }
     // An unchanged module needs no verifying again.
-    if (!placeAndMark<true>(module, readoutLatency))
+    mlir::Operation *refused = nullptr;
+    if (!placeAndMark<true>(module, readoutLatency, &refused))
       markAllAnalysesPreserved();
+    if (refused) [[unlikely]]
+      return refuse(refused);
+  }
+
+  /// Refuses a kept loop whose change of a tone is held back where the
+  /// tone is free in some of its rounds only.
+  void refuse(mlir::Operation *change) {
+    change->emitError(
+        "this change of a tone in a kept loop waits for the tone to be free "
+        "in the first rounds only (the tone plays past where they begin), "
+        "so no one round repeats; write the loop out (unroll_threshold), or "
+        "make the change before or after the loop");
+    signalPassFailure();
   }
 
   /// A module with calls. The frame changes of a function a call runs have
@@ -4097,7 +4169,12 @@ struct PulseFrameChangesPass
     mlir::FailureOr<bool> stood = pulse::standInForCalls(*standing);
     if (mlir::failed(stood) || !*stood)
       return stood;
-    placeAndMark<true>(*standing, readoutLatency);
+    mlir::Operation *refused = nullptr;
+    placeAndMark<true>(*standing, readoutLatency, &refused);
+    if (refused) [[unlikely]] {
+      refuse(refused);
+      return mlir::failure();
+    }
     for (auto copy : standing->getOps<mlir::func::FuncOp>()) {
       auto function =
           module.lookupSymbol<mlir::func::FuncOp>(copy.getSymName());
