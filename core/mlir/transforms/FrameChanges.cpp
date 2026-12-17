@@ -129,6 +129,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 #include <array>
 #include <optional>
@@ -779,8 +780,9 @@ public:
 
   /// A table of the lines (no `tone`), or of the versions `tone` of a tone,
   /// with the changes placed so far (`placed`).
-  explicit FreeTable(const llvm::DenseSet<mlir::Value> *tone = nullptr,
-                     const llvm::DenseSet<mlir::Operation *> *placed = nullptr)
+  explicit FreeTable(
+      const llvm::DenseSet<mlir::Value> *tone = nullptr,
+      const llvm::SmallPtrSetImpl<mlir::Operation *> *placed = nullptr)
       : tone(tone), placed(placed) {}
 
   /// The lines' delays are read from `outcomes` (one per placing; the
@@ -1365,7 +1367,7 @@ private:
   }
 
   const llvm::DenseSet<mlir::Value> *tone;
-  const llvm::DenseSet<mlir::Operation *> *placed;
+  const llvm::SmallPtrSetImpl<mlir::Operation *> *placed;
   Outcomes *outcomes = nullptr;
   std::deque<Body> kept;
   llvm::DenseMap<mlir::Operation *, Body *> bodies;
@@ -4359,8 +4361,9 @@ private:
   llvm::DenseMap<mlir::Value, std::unique_ptr<llvm::DenseSet<mlir::Value>>>
       toneVersions;
   llvm::DenseMap<mlir::Operation *, std::optional<int64_t>> tripCounts;
-  /// The changes this pass has placed so far.
-  llvm::DenseSet<mlir::Operation *> placedNow;
+  /// The changes this pass has placed so far (a function's few kept
+  /// without a heap allocation).
+  llvm::SmallPtrSet<mlir::Operation *, 16> placedNow;
 
   /// When the segment `opener` opens starts, for `change` in it: where the
   /// wait ends at its lowest length, or where the answer is in. In the

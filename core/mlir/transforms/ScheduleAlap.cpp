@@ -1770,8 +1770,10 @@ public:
   /// Whether a loop whose iterations repeat only every few of them stops
   /// the pass, to be run that many iterations at a time (`regroup`).
   bool mayRegroup = true;
-  /// Whether the forward pass scheduled a kept loop.
-  bool sawLoop = false;
+  /// Whether the forward pass scheduled a kept loop, and one whose round
+  /// changes a tone's frequency (an op of its body, as toneRoundMismatch
+  /// reads it).
+  bool sawLoop = false, sawRetune = false;
   /// Such a loop and how many iterations it repeats after, found when it
   /// had more than two runs of them left: the pass stopped there, so its
   /// schedule is not complete.
@@ -6495,6 +6497,12 @@ private:
 
   mlir::LogicalResult forwardLoop(mlir::scf::ForOp loop) {
     sawLoop = true;
+    if (!sawRetune) [[unlikely]]
+      for (mlir::Operation &op : loop.getBody()->without_terminator())
+        if (mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op)) {
+          sawRetune = true;
+          break;
+        }
     // A loop that states its period starts each round one period after the
     // one before (forwardStatedLoop); this is the code for one that states
     // none, as it was without them.
@@ -9284,18 +9292,6 @@ scheduledEnd(mlir::Value value) {
   return end;
 }
 
-/// Whether `region` changes a tone's frequency inside a loop.
-LLVM_ATTRIBUTE_NOINLINE static bool retunedInLoops(mlir::Region &region) {
-  return region
-      .walk([](mlir::Operation *op) {
-        return mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op) &&
-                       op->getParentOfType<mlir::scf::ForOp>()
-                   ? mlir::WalkResult::interrupt()
-                   : mlir::WalkResult::advance();
-      })
-      .wasInterrupted();
-}
-
 /// A kept loop whose rounds change a tone's frequency before they drive or
 /// read out with it, where the tone or its line is free as a round begins
 /// one pattern from the second round on, a period after the round before
@@ -10350,11 +10346,8 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // a loop, (a bounded number of times) regroups one, or schedules the same
   // round once more without the alap last end, so this terminates.
   int64_t widePeels = 0, regroups = 0, headPeels = 0;
-  // The loops peeled once for a tone's first round (toneRoundMismatch),
-  // and whether the region changes a tone's frequency in a loop at all,
-  // found once: most programs do not, and look for nothing more.
+  // The loops peeled once for a tone's first round (toneRoundMismatch).
   llvm::DenseSet<mlir::Operation *> tonePeeled;
-  std::optional<bool> retunesInLoops;
   llvm::DenseMap<mlir::Operation *, int64_t> regroupedBy;
   // Loops regrouped on shifts of their own grids alone (regroupsOwned); of
   // those no forward pass skipped yet, each as it was before, to put back
@@ -10630,10 +10623,8 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       if (auto problem = periodMismatch(region, root))
         problems.push_back(*problem);
     if (problems.empty()) {
-      // Only a region with a kept loop is walked for a retune in one.
-      if (!retunesInLoops && scheduler.sawLoop)
-        retunesInLoops = retunedInLoops(region);
-      if (retunesInLoops.value_or(false))
+      // Only a region whose kept loops retune a tone is walked for one.
+      if (scheduler.sawRetune)
         if (auto problem = toneRoundMismatch(region, tonePeeled))
           problems.push_back(*problem);
     }
