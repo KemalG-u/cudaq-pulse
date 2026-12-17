@@ -141,8 +141,8 @@ func.func @idle() {
 // -----
 
 // A frequency change there is where its tone is free (the end of its last
-// drive, at 64) in every round, as with the loop written out: the tone's
-// phase moves with the time a frequency holds.
+// drive, at 64) in every round, as with the loop written out: the four
+// changes are one shift by their sum at 64, after the loop.
 
 // CHECK-LABEL: func.func @idle_frequency
 func.func @idle_frequency() {
@@ -159,12 +159,16 @@ func.func @idle_frequency() {
   %c1 = arith.constant 1 : index
   %c4 = arith.constant 4 : index
   %res:3 = scf.for %i = %c0 to %c4 step %c1 iter_args(%tone = %t1, %l = %e, %v = %u) -> (!pulse.tone, !pulse.drive_line, !pulse.tone) {
+    // CHECK: scf.for
+    // CHECK-NOT: pulse.shift_frequency
+    // CHECK: scf.yield
     %l1, %v1 = pulse.drive %l, %wf, %v <{duration_cycles = 16 : i64, period_cycles = array<i64: 16>, start_cycles = 0 : i64}> : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
-    // CHECK: pulse.shift_frequency
-    // CHECK-SAME: <{duration_cycles = 0 : i64, period_cycles = array<i64: 0>, start_cycles = 64 : i64}> {pulse.unconsumed}
     %t2 = pulse.shift_frequency %tone, %df : !pulse.tone, f64 -> !pulse.tone
     scf.yield %t2, %l1, %v1 : !pulse.tone, !pulse.drive_line, !pulse.tone
   }
+  // CHECK: pulse.shift_frequency
+  // CHECK-SAME: <{duration_cycles = 0 : i64, start_cycles = 64 : i64}> {pulse.unconsumed}
+  // CHECK-NEXT: return
   return
 }
 

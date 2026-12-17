@@ -11,6 +11,7 @@ import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import CompilationError, Controller, ControlSystem
 from cudaq_pulse._program_pieces import legal_cuts, programs_at
+from cudaq_pulse.compiler import DEFAULT_PASSES
 from cudaq_pulse.ops import (
     drive,
     get_drive_line,
@@ -42,9 +43,17 @@ SYSTEM = ControlSystem(controllers=[Controller(drive_lines=[0, 1], readout_lines
 
 
 def _drives(body, policy: str, unroll: int) -> list[tuple[int, int, float, float]]:
-    # The drives of the retuned tone, on line 0.
+    # The drives of the retuned tone, on line 0. Without fusing pulses:
+    # written out, two drives of the tone that meet are fused into one,
+    # which a kept loop's last round and the drive after it are not.
     kernel = pulse.kernel(body, unroll_threshold=unroll)
-    compiled = pulse.compile(kernel, control_system=SYSTEM, quantum_system=TARGET, schedule=policy)
+    compiled = pulse.compile(
+        kernel,
+        control_system=SYSTEM,
+        quantum_system=TARGET,
+        passes=[p for p in DEFAULT_PASSES if p is not pulse.Pass.FUSE_PULSES],
+        schedule=policy,
+    )
     program = compiled.lower(*TARGET.qudits[: body.__code__.co_argcount]).export_to_controller()
     return [
         (e["line"], e["start_cycles"], e.get("frequency_hz"), e["phase_rad"])
@@ -158,7 +167,7 @@ def held_back_in_some_rounds(q, r):
     "body",
     [
         shift_wait_drive_shift_back,
-        pytest.param(sync_with_a_line_late_from_the_round_before, marks=ON_MAIN),
+        sync_with_a_line_late_from_the_round_before,
         held_back_beside_two_rounds,
         held_back_in_an_inner_loop,
         held_back_in_a_measured_branch,
