@@ -1058,9 +1058,9 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
   // A branch holds back what it decides, in any body: the steady test
   // compares each op of an inner loop at every iteration of it
   // (Scheduler::innerMoved).
-  // An answer does not join what it is a value of with its call: it holds it back, as a branch's condition
-  // does what it decides. The waits each value is computed from, and what
-  // each wait's call reads.
+  // An answer does not join what it is a value of with its call: it holds it
+  // back, as a branch's condition does what it decides. The waits each value is
+  // computed from, and what each wait's call reads.
   llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Operation *, 1>> answers;
   llvm::DenseMap<mlir::Operation *, llvm::SmallBitVector> callOf;
   // What `value` reads, its answers' calls included.
@@ -4503,9 +4503,7 @@ private:
   /// LoopGroups): without timelines, whose state the groups share. Lanes
   /// on several controllers move with the groups only where their owners
   /// stay (groupLanesMoved), as they do for one shift (lanesMoved).
-  bool groupsApply() const {
-    return !lanesBound && !isolated() && !holding();
-  }
+  bool groupsApply() const { return !lanesBound && !isolated() && !holding(); }
 
   /// readsAnswerFromBefore of `loop`, found once.
   bool readsAnswerBefore(mlir::scf::ForOp loop) {
