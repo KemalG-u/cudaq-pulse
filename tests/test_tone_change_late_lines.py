@@ -26,13 +26,11 @@ from cudaq_pulse.ops import drive, get_drive_line, shift_frequency, square, sync
 
 from tests import _seeds
 from tests._handles import ladder_target
+from tests._tone_placement import WALK_LIMIT, walked
 from tests.test_tone_change_after_line_ready import POLICIES, ROLLED, _early, _past
 
 KINDS = ("late", "deep", "long")
 CHANGES = ("shift_frequency", "set_frequency", "shift_phase", "set_phase")
-# A tree the checks would walk through more nodes than this, its loops'
-# rounds written out, is not checked.
-_WALK_LIMIT = 200_000
 
 
 def _source(seed: int, kind: str) -> str:
@@ -159,24 +157,11 @@ def _program(seed: int, kind: str, folder: Path) -> Any:
     return module.program
 
 
-def _walked(nodes: list[Any]) -> int:
-    """How many nodes the checks visit, each loop's rounds written out."""
-    total = 0
-    for node in nodes:
-        if node[0] == "for":
-            total += (node[1] or 0) * _walked(node[2])
-        elif node[0] == "if":
-            total += _walked(node[1]) + _walked(node[2])
-        else:
-            total += 1
-    return total
-
-
 def _misplaced(scheduled) -> tuple[list, list] | None:
     """The changes that start before their line or tone is free, and those
     that start after the next pulse of their tone; None for a tree too large
     to walk."""
-    if _walked(scheduled._module.site_tree()[1]) > _WALK_LIMIT:
+    if walked(scheduled._module.site_tree()[1]) > WALK_LIMIT:
         return None
     return _early(scheduled, {}), _past(scheduled)
 

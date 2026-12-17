@@ -12,11 +12,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse._native import _cudaq_pulse_native as native
+from cudaq_pulse.compiler import DEFAULT_PASSES
 
+from tests import test_kept_retunes_as_written_out as retunes
+from tests._tone_placement import misplaced, walked
 from tests.test_tone_change_after_line_ready import POLICIES, _early, _past
-from tests.test_tone_change_late_lines import _walked
 
 _CASES = Path(__file__).parent / "tone_placement_cases"
 # The limits each program was generated with; the rcp policies take them.
@@ -39,7 +42,35 @@ def test_no_tone_change_before_its_line_or_past_its_pulse(case, policy):
     module = native.MLIRPipeline().parse_to_module((_CASES / f"{case}.mlir").read_text())
     module.schedule(policy, **(_LIMITS[case] if "rcp" in policy else {}))
     module.run_passes(["pulse-verify"])
-    assert _walked(module.site_tree()[1]) <= _WALK_LIMIT
+    assert walked(module.site_tree()[1]) <= _WALK_LIMIT
     scheduled = _Scheduled(module)
     assert not _early(scheduled, {}), _early(scheduled, {})[:3]
     assert not _past(scheduled), _past(scheduled)[:3]
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    "body",
+    [
+        retunes.shift_wait_drive_shift_back,
+        retunes.sync_with_a_line_late_from_the_round_before,
+        retunes.held_back_beside_two_rounds,
+        retunes.held_back_in_an_inner_loop,
+        retunes.held_back_in_a_measured_branch,
+        retunes.held_back_in_some_rounds,
+    ],
+    ids=lambda body: body.__name__,
+)
+def test_kept_retunes_pass_every_check_of_the_harness(body, policy):
+    # Kept == written out, version 1 == version 2, nulls alike in both, and
+    # no change early or past its pulse (tests/_tone_placement.py).
+    qudits = retunes.TARGET.qudits[: body.__code__.co_argcount]
+    found = misplaced(
+        pulse.kernel(body),
+        policy,
+        retunes.TARGET,
+        qudits,
+        control_system=retunes.SYSTEM,
+        passes=[p for p in DEFAULT_PASSES if p is not pulse.Pass.FUSE_PULSES],
+    )
+    assert not found, found
