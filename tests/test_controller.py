@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import re
+import textwrap
 
 import cudaq_pulse as pulse
 import cudaq_pulse.controller as controller_module
@@ -193,8 +195,11 @@ def test_a_frame_only_one_arm_touches_is_unchanged_in_the_other():
     last = _program(tone_in_one_arm)["events"][-1]
     assert last["frequency_hz"] == pytest.approx(5.0e9)
     assert last["phase_rad"] == 0.0
+    # A phase only one arm changes is unknown after the branch; the
+    # frequency, which neither arm changes, stays known.
     last = _program(phase_in_one_arm)["events"][-1]
-    assert last["frequency_hz"] is None and last["phase_rad"] is None
+    assert last["frequency_hz"] == pytest.approx(5.0e9)
+    assert last["phase_rad"] is None
 
 
 @pulse.kernel
@@ -261,6 +266,7 @@ def test_export_samples_envelopes_at_a_multiple_of_the_clock():
         _program(sample_rate_ghz=1.5 * pulse.quantum_system().clock_ghz)
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize(
     ("rate", "error"),
@@ -831,6 +837,51 @@ def test_check_and_usage_refuse_what_is_not_a_scheduled_kernel():
     assert check(lowered, Controller()) == []
 
 
+@pytest.mark.parametrize(
+    ("call", "fragment"),
+    [
+        (
+            lambda program: program.export_to_controller(version=True),
+            "version= is 1 or 2 (an int), got bool True",
+        ),
+        (
+            lambda program: program.export_to_controller(version=2.0),
+            "version= is 1 or 2 (an int), got float 2.0",
+        ),
+        (
+            lambda program: program.export_to_controller(version="2"),
+            "version= is 1 or 2 (an int), got str '2'",
+        ),
+        (
+            lambda program: program.export_to_controller(controller="0"),
+            "controller= is the index of a controller of the control system, got '0'",
+        ),
+        (
+            lambda program: controller_module.export(program.export_to_controller()),
+            "export() takes a scheduled kernel, as kernel.lower(...) returns; "
+            "got dict (already an exported program)",
+        ),
+        (
+            lambda program: controller_module.export(None),
+            "export() takes a scheduled kernel, as kernel.lower(...) returns; got NoneType",
+        ),
+    ],
+    ids=[
+        "bool-version",
+        "float-version",
+        "string-version",
+        "string-controller",
+        "exported-program",
+        "none",
+    ],
+)
+def test_export_refuses_wrong_argument_types(call, fragment):
+    program = pulse.compile(drive_and_branch, schedule="asap").lower(Q[0], Q[1])
+    with pytest.raises(pulse.InvalidTypeError) as info:
+        call(program)
+    assert fragment in str(info.value)
+
+
 def _reset_each(n):
     @pulse.kernel
     def reset_each(qudits):
@@ -910,6 +961,7 @@ def test_a_sample_rate_is_a_positive_number(rate):
 _COUNT_LIMITS = ["waveform_memory_samples", "max_frequencies_per_line", "max_pulses"]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("name", _COUNT_LIMITS)
 @pytest.mark.parametrize("wrong", [0, -1, 1.5, math.nan, math.inf, True, "2", 2 * pulse.ns])
 def test_a_count_limit_is_a_positive_int(name, wrong):
@@ -2088,3 +2140,24 @@ def test_a_program_computing_nothing_at_run_time_exports_no_run_time_keys():
     keys = {"tone", "frame_updates", "phase_offset_rad", "length", "operands"}
     assert all(not keys & e.keys() for e in events)
     assert all("runtime" not in (e.get("waveform") or {}) for e in events)
+
+
+def test_detail_example_runs_as_written(capsys):
+    doc = inspect.getdoc(pulse.ScheduledKernel.detail)
+    example, printed = doc.split("Example::", 1)[1].split("\nprints::", 1)
+    exec(compile(textwrap.dedent(example), "detail Example", "exec"), {})
+    assert capsys.readouterr().out == textwrap.dedent(printed).strip() + "\n"
+
+
+def test_the_detail_records_are_importable_from_compiler():
+    from cudaq_pulse import _detail
+    from cudaq_pulse.compiler import Acquisition, Detail, Pulse, ToneChange, Wait
+
+    assert (Detail, Pulse, Wait, ToneChange, Acquisition) == (
+        _detail.Detail,
+        _detail.Pulse,
+        _detail.Wait,
+        _detail.ToneChange,
+        _detail.Acquisition,
+    )
+    assert inspect.signature(pulse.ScheduledKernel.detail).return_annotation == "Detail"

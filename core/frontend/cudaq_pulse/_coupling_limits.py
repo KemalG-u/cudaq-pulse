@@ -160,9 +160,9 @@ class _PlainView:
     def specialize(self, *args: Any, **kwargs: Any) -> _PlainView:
         return _PlainView(self._module.specialize(*args, **kwargs), self._owners)
 
-    def controller_check(self, *args: Any, **kwargs: Any) -> tuple[list[str], bool]:
+    def controller_check(self, *args: Any, **kwargs: Any) -> tuple[list[str], list[str]]:
         # Sends the check to its walk, which reads this view's events.
-        return ["a program that holds a coupling line is checked from its walk"], False
+        return ["a program that holds a coupling line is checked from its walk"], []
 
     def controller_program(
         self,

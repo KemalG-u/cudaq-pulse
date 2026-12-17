@@ -120,8 +120,10 @@ class NeutralAtomModel(SimulationModel):
         return f"{type(self).__name__}(c6_hz_um6={self._c6_hz_um6!r})"
 
     # Simulated as two-level oscillators are, with the pair terms added by
-    # _with_terms, which simulate() calls before it chooses a path.
+    # _with_terms, which simulate() calls before it chooses a path: by the
+    # dense stepper, which keeps what result.iq draws from.
     _simulate = OscillatorModel._simulate
+    _keeps_iq = OscillatorModel._keeps_iq
 
     def _with_terms(
         self,

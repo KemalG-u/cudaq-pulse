@@ -326,6 +326,7 @@ def test_a_loop_that_states_its_period_keeps_it_and_the_next_loop_does_not(plain
     )
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("first", [None, 48], ids=["derived", "stated"])
 def test_two_loops_at_one_source_place_are_two_loops(plain, system, policy, first):
@@ -790,6 +791,7 @@ def _cz(shape: float = 0.0, cycles: int = 24) -> str:
     )
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("machine", ["undelayed", "coupler_delayed", "all_delayed", "own_timestep"])
 @pytest.mark.parametrize("policy", ["asap", "rcp"])
 def test_a_reshaped_flux_cz_equals_a_fresh_load(machine, policy, schedules):
@@ -1032,3 +1034,21 @@ def test_the_swaps_hold_where_a_context_keeps_few_modules():
     )
     assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-2000:]
     assert re.search(r"\b10 passed\b", run.stdout), run.stdout[-2000:]
+
+
+@pytest.mark.parametrize("form", ["custom", "generic"])
+def test_a_definition_with_a_sync_of_one_line_loads_as_the_one_without(plain, system, form):
+    # A system file's definitions are read as pulse.load reads a program: a
+    # sync of one line, in either form, is erased as it is read.
+    one = {
+        "custom": "%ds = pulse.sync %d : !pulse.drive_line -> !pulse.drive_line",
+        "generic": '%ds = "pulse.sync"(%d) : (!pulse.drive_line) -> !pulse.drive_line',
+    }[form]
+    synced = (
+        gate("x", 40)
+        .replace("    %w = pulse.square", f"    {one}\n    %w = pulse.square", 1)
+        .replace("pulse.drive %d, %w", "pulse.drive %ds, %w", 1)
+    )
+    with_sync = with_block(plain, {"x": synced, "y": gate("y", 16)})
+    for policy in POLICIES:
+        assert_same(load(with_sync, shot(), policy), load(system, shot(), policy))

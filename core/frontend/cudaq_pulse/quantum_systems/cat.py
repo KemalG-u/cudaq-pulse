@@ -326,6 +326,9 @@ class CatModel(_TrajectoryOscillatorModel):
             parts.append(f"buffer={self._buffer!r}")
         return f"{type(self).__name__}({', '.join(parts)})"
 
+    def _keeps_iq(self, compiled: Any, target: Any, levels: Any) -> bool:
+        return self._buffer != "eliminated" and super()._keeps_iq(compiled, target, levels)
+
     def _simulate(self, compiled: Any, target: Any, **options: Any) -> Any:
         if self._buffer == "eliminated":
             from ._cat_eliminated import simulate_eliminated
