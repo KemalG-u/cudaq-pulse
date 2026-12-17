@@ -9259,6 +9259,11 @@ scheduledEnd(mlir::Value value) {
   mlir::Operation *def = value.getDefiningOp();
   if (!def)
     return std::nullopt;
+  // A change of a tone is placed after scheduling (FrameChanges.cpp): the
+  // tone is free where it was before it.
+  if (pulse::isOneOf<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                     pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(def))
+    return scheduledEnd(def->getOperand(0));
   if (pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
                      pulse::WaitOp>(def)) {
     std::optional<int64_t> start = pulse::startCycles(def);
@@ -9267,6 +9272,41 @@ scheduledEnd(mlir::Value value) {
     llvm::ArrayRef<int64_t> periods = pulse::periodCycles(def);
     return std::make_pair(*start + pulse::scheduledDuration(def).value_or(0),
                           llvm::SmallVector<int64_t, 2>(periods));
+  }
+  // A branch: free once the later of its arms leaves it, where both say
+  // when, by the same periods. An arm that hands on what the round was
+  // given leaves it no later than the other, at its drive's end, as a
+  // round written out does.
+  if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
+    if (branch.getElseRegion().empty())
+      return std::nullopt;
+    unsigned index = mlir::cast<mlir::OpResult>(value).getResultNumber();
+    auto handedOn = [&](mlir::Value yielded) {
+      while (mlir::Operation *change = yielded.getDefiningOp()) {
+        if (!pulse::isOneOf<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                            pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(
+                change))
+          return false;
+        yielded = change->getOperand(0);
+      }
+      // An argument of a loop around the branch: what its round was given.
+      auto argument = mlir::dyn_cast<mlir::BlockArgument>(yielded);
+      mlir::Operation *owner =
+          argument ? argument.getOwner()->getParentOp() : nullptr;
+      return owner && mlir::isa<mlir::scf::ForOp>(owner) &&
+             owner->isProperAncestor(branch);
+    };
+    mlir::Value thenValue = branch.thenYield().getOperand(index);
+    mlir::Value elseValue = branch.elseYield().getOperand(index);
+    auto thenEnd = scheduledEnd(thenValue), elseEnd = scheduledEnd(elseValue);
+    if (!thenEnd && handedOn(thenValue))
+      return elseEnd;
+    if (!elseEnd && handedOn(elseValue))
+      return thenEnd;
+    if (!thenEnd || !elseEnd || thenEnd->second != elseEnd->second)
+      return std::nullopt;
+    thenEnd->first = std::max(thenEnd->first, elseEnd->first);
+    return thenEnd;
   }
   auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def);
   std::optional<int64_t> trips =
@@ -9292,6 +9332,80 @@ scheduledEnd(mlir::Value value) {
   return end;
 }
 
+/// How many first rounds of `loop` (`trips` rounds, `depth` loops around
+/// it) to peel so that where its change `change` of a tone is made is one
+/// pattern, as the loop written out has: the change is made where the
+/// later of its tone and its own line is free, and no later than the drive
+/// or readout that plays with it next in the round. The tone is free at
+/// `given` in round 0 and at `left` (where a round leaves it) a period
+/// later in each round after; the line where the last op on it before the
+/// change in the round ends. None where round 0 is on the pattern, or no
+/// few first rounds are off it.
+static int64_t lineBendsFirstRound(
+    mlir::scf::ForOp loop, int64_t trips, size_t depth,
+    const std::pair<int64_t, llvm::SmallVector<int64_t, 2>> &left,
+    int64_t given, mlir::Operation *change, pulse::AllocationTracer &trace) {
+  if (!change || trips < 3)
+    return 0;
+  mlir::Operation *allocation = trace(change->getOperand(0));
+  // The last op on the tone's own line before the change in the round.
+  std::optional<std::pair<int64_t, llvm::SmallVector<int64_t, 2>>> line;
+  for (mlir::Operation &op : loop.getBody()->without_terminator()) {
+    if (&op == change)
+      break;
+    if (!pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                        pulse::WaitOp>(&op))
+      continue;
+    mlir::Value version = op.getResult(0);
+    if (mlir::isa<pulse::ToneType>(version.getType()) ||
+        trace(version) != allocation)
+      continue;
+    if (auto end = scheduledEnd(version);
+        end && end->second.size() == depth + 1)
+      line = std::move(end);
+  }
+  if (!line)
+    return 0;
+  // The drive or readout that next plays with the tone in the round, on
+  // any line: the change is made no later than it starts.
+  std::optional<std::pair<int64_t, int64_t>> next;
+  for (mlir::Value tone = change->getResult(0); !next && tone.hasOneUse();) {
+    mlir::Operation *user = *tone.getUsers().begin();
+    if (pulse::isOneOf<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                       pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(user)) {
+      tone = user->getResult(0);
+      continue;
+    }
+    if (!pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp>(user) ||
+        user->getBlock() != loop.getBody())
+      break;
+    std::optional<int64_t> start = pulse::startCycles(user);
+    llvm::ArrayRef<int64_t> periods = pulse::periodCycles(user);
+    if (start && periods.size() == depth + 1)
+      next = std::make_pair(*start, periods.back());
+    break;
+  }
+  int64_t period = left.second.back(), linePeriod = line->second.back();
+  auto freeAt = [&](int64_t k) {
+    int64_t tone = k == 0 ? given : left.first - period + period * k;
+    int64_t at = std::max(tone, line->first + linePeriod * k);
+    return next ? std::min(at, next->first + next->second * k) : at;
+  };
+  // The fewest first rounds after which it is one pattern, of up to three
+  // with two rounds left: none where round 0 is on it already.
+  auto patternFrom = [&](int64_t k) {
+    int64_t step = freeAt(k + 1) - freeAt(k);
+    return (k + 2 >= trips || freeAt(k + 2) - freeAt(k + 1) == step) &&
+           freeAt(trips - 1) - freeAt(k) == step * (trips - 1 - k);
+  };
+  if (patternFrom(0))
+    return 0;
+  for (int64_t k = 1; k <= 3 && trips - k >= 2; ++k)
+    if (patternFrom(k))
+      return k;
+  return 0;
+}
+
 /// A kept loop whose rounds change a tone's frequency before they drive or
 /// read out with it, where the tone or its line is free as a round begins
 /// one pattern from the second round on, a period after the round before
@@ -9311,8 +9425,10 @@ toneRoundMismatch(mlir::Region &region,
     std::optional<int64_t> trips = pulse::constantTripCount(loop);
     if (!trips || *trips < 3)
       return;
-    // The qudits whose tone a round changes in frequency before it pulses.
+    // The qudits whose tone a round changes in frequency before it pulses,
+    // and the first such change of each.
     llvm::SmallPtrSet<mlir::Operation *, 4> changed;
+    llvm::SmallDenseMap<mlir::Operation *, mlir::Operation *, 4> firstChange;
     for (mlir::Operation &op : loop.getBody()->without_terminator()) {
       if (!mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op))
         continue;
@@ -9325,8 +9441,10 @@ toneRoundMismatch(mlir::Region &region,
       }
       auto argument = mlir::dyn_cast<mlir::BlockArgument>(tone);
       if (argument && argument.getOwner() == loop.getBody())
-        if (mlir::Operation *allocation = trace(tone))
+        if (mlir::Operation *allocation = trace(tone)) {
           changed.insert(allocation);
+          firstChange.try_emplace(allocation, &op);
+        }
     }
     if (changed.empty())
       return;
@@ -9354,18 +9472,44 @@ toneRoundMismatch(mlir::Region &region,
               outer.getInitArgs()[outerArgument.getArgNumber() - 1]);
           first = outer;
         }
+      // Given by a later round of the loop around: where that loop's round
+      // before left it, one period of that loop before where its last round
+      // leaves it. Off this loop's pattern, its own first round is peeled.
+      if (!given && outerArgument && outerArgument.getArgNumber() > 0 &&
+          depth > 0)
+        if (auto outer = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+                outerArgument.getOwner()->getParentOp());
+            outer && !outer->hasAttr(kStatedPeriodAttr)) {
+          auto around =
+              scheduledEnd(outer.getBody()->getTerminator()->getOperand(
+                  outerArgument.getArgNumber() - 1));
+          if (around && around->second.size() == depth) {
+            around->first -= around->second.back();
+            given = std::move(around);
+            first = loop;
+          }
+        }
       if (!left || !given || left->second.size() != depth + 1)
         continue;
       // The periods of the loops around both; not that of `first` when it
       // is the loop around, whose first round is compared.
       size_t shared = first == loop ? depth : depth - 1;
       given->second.resize(depth, 0);
-      if (left->first - left->second.back() == given->first &&
+      bool samePeriods =
           std::equal(given->second.begin(), given->second.begin() + shared,
-                     left->second.begin()))
+                     left->second.begin());
+      // Where the change is also held by its line and by the pulse that
+      // plays with it, the first rounds off the pattern, peeled together.
+      int64_t bent =
+          first == loop
+              ? lineBendsFirstRound(loop, *trips, depth, *left, given->first,
+                                    firstChange.lookup(trace(argument)), trace)
+              : 0;
+      if (left->first - left->second.back() == given->first && samePeriods &&
+          bent == 0)
         continue;
       peeled.insert(first);
-      problem = NotAffine{first, 1, 0};
+      problem = NotAffine{first, std::max<int64_t>(bent, 1), 0};
       return;
     }
   });

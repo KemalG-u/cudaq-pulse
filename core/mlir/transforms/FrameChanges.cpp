@@ -2316,8 +2316,9 @@ private:
       mlir::Operation *def = value.getDefiningOp();
       unsigned index = mlir::cast<mlir::OpResult>(value).getResultNumber();
       if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
-        work.push_back(loop.getInitArgs()[index]);
-        work.push_back(loop.getBody()->getTerminator()->getOperand(index));
+        // And what its rounds carry: the loop's table has it as a carried
+        // value, whether or not its last round's version passes a change.
+        work.push_back(loop.getRegionIterArg(index));
       } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
         if (!branch.getElseRegion().empty()) {
           work.push_back(branch.thenYield().getOperand(index));

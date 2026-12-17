@@ -29,6 +29,7 @@ from cudaq_pulse.ops import (
 )
 
 from tests import test_kept_retunes_as_written_out as retunes
+from tests import test_kept_retunes_fuzz as fuzz
 from tests._handles import ladder_target, with_line_delays
 from tests._tone_placement import misplaced, walked
 from tests.test_tone_change_after_line_ready import POLICIES, _early, _past
@@ -223,3 +224,68 @@ def test_a_tone_change_first_in_a_loop_after_a_stated_loop_waits_for_its_drive(
     assert [k[:3] for k in kept] == [t[:3] for t in twin]
     for k, t in zip(kept, twin, strict=True):
         assert abs(math.remainder(k[3] - t[3], 2 * math.pi)) < 1e-9, (kept, twin)
+
+
+def _fuzz_kernel(seed: int, waits: bool):
+    """The kept-retunes fuzz's program of `seed`, its kernel and machine."""
+    program = fuzz._program(seed, waits)
+    scope: dict = {}
+    exec(fuzz._source(program, program["rounds"]), scope)  # noqa: S102
+    tones = program["tones"]
+    lines = list(range(tones + 1))
+    system = pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(drive_lines=lines, readout_lines=[tones], supports=program["supports"])
+        ],
+        max_concurrent_drives=tones + 1 if program["limited"] else None,
+    )
+    return scope["kern"], ladder_target(tones + 1, clock_ghz=1.0), system
+
+
+@pytest.mark.parametrize("fuse", [False, True], ids=["unfused", "fused"])
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("seed", "waits"),
+    [
+        (8, True),
+        (12, False),
+        (12, True),
+        (23, False),
+        (35, False),
+        (43, False),
+        (43, True),
+        (44, True),
+    ],
+    ids=lambda v: str(v),
+)
+def test_kept_retunes_of_the_fuzz_are_placed_as_written_out(seed, waits, policy, fuse, request):
+    # Rounds whose tone change is held by a branch's arms (seed 35), by a
+    # tone carried through a loop inside a loop (seed 12), and by its line
+    # and the next pulse in the first rounds (seed 12 with waits): kept as
+    # written out (tests/_tone_placement.py).
+    if (seed, waits) == (12, True) and policy.startswith("alap"):
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=True, reason="the last round's change is held by no pulse after it"
+            )
+        )
+    kernel, target, system = _fuzz_kernel(seed, waits)
+    tones = len(target.qudits) - 1
+    passes = [p for p in DEFAULT_PASSES if fuse or p is not pulse.Pass.FUSE_PULSES]
+    found = misplaced(
+        pulse.kernel(kernel),
+        policy,
+        target,
+        [target.qudits[: tones + 1]],
+        control_system=system,
+        passes=passes,
+    )
+    # A change a drive on another line holds before its own line is ready
+    # is early by the order check in both forms alike: kept as written out.
+    found = [
+        f
+        for f in found
+        if not (f.startswith("kept: ") and "written out: " + f[len("kept: ") :] in found)
+        and not (f.startswith("written out: ") and "kept: " + f[len("written out: ") :] in found)
+    ]
+    assert not found, found

@@ -258,12 +258,24 @@ def _programs(seeds: int = SEEDS, waits_too: bool = True):
             yield f"seed {seed}{', waits' if waits else ''}", _program(seed, waits)
 
 
-# Some nested programs are placed otherwise than written out (a tone
-# driven on another line, two shifts of a tone in an outer loop): the test
-# lists every program that fails, and the fix that makes them all pass
+# Under alap and alap_rcp, a few nested programs are still placed otherwise
+# than written out (a change in the last round with no pulse after it): the
+# test lists every program that fails, and the fix that makes them all pass
 # removes the mark.
-@pytest.mark.xfail(strict=True, reason="programs placed otherwise than written out")
-@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    "policy",
+    [
+        pytest.param(
+            policy,
+            marks=pytest.mark.xfail(
+                strict=True, reason="programs placed otherwise than written out"
+            ),
+        )
+        if policy in ("alap", "alap_rcp")
+        else policy
+        for policy in POLICIES
+    ],
+)
 def test_held_back_shifts_move_on_as_the_walked_rounds_and_the_unrolled_loop_do(policy):
     # A kept loop ends each tone at the frequency and phase of its unrolled
     # copy (no change is made before its tone's last drive ends, rolled or
