@@ -7510,6 +7510,19 @@ public:
     return found;
   }
 
+  /// The indices of the qudits the module allocates, ascending: those its
+  /// lines reach, a broadcast line's every qudit included.
+  std::vector<int64_t> allocated_qudits() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    std::vector<int64_t> found;
+    module_->walk([&](pulse::QuditAllocOp alloc) {
+      found.push_back(alloc.getQuditAttr().getInt());
+    });
+    std::sort(found.begin(), found.end());
+    found.erase(std::unique(found.begin(), found.end()), found.end());
+    return found;
+  }
+
   /// Each line's place among the lines of its role that reach its qudit
   /// (`line`, 0 where the acquisition has none), by line as
   /// `line_frequencies` numbers them: which of two named lines of a qudit
@@ -16096,6 +16109,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("line_frequencies", &PulseModule::line_frequencies,
            "The frequency each line's acquisition states for its tone, or "
            "None, by line")
+      .def("allocated_qudits", &PulseModule::allocated_qudits,
+           "The indices of the qudits the module allocates, ascending")
       .def("line_places", &PulseModule::line_places,
            "Each line's place among the lines of its role on its qudit, by "
            "line")

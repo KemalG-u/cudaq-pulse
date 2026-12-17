@@ -655,6 +655,11 @@ def load(
         # function's operations, as for a compiled program, and not read from the
         # module: the export gives each as a frame update.
         bound.mark_frame_updates()
+        # The qudits the program plays on: with a broadcast line, every
+        # qudit of a line it acquires, as a compiled program's.
+        qudits_reached = tuple(sorted(carriers))
+        if listed_lines is not None:
+            qudits_reached = tuple(sorted({*carriers, *bound.allocated_qudits()}))
         metrics = CompileMetrics(quantum_system=target.name)
         # The values that set no length stay the function's float arguments.
         kept: tuple[str, ...] = tuple(bound.param_names()) if numbers else ()
@@ -665,7 +670,7 @@ def load(
             quantum_system=target,
             metrics=metrics,
             parameters=kept,
-            qudits=tuple(sorted(carriers)),
+            qudits=qudits_reached,
             options=options,
         )
         if stated:

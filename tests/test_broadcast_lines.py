@@ -811,6 +811,11 @@ def _taking(*qudits, line=""):
     )
 
 
+@pulse.kernel
+def square_by_one(q):
+    drive(get_drive_line(q), square(40, 0.2))
+
+
 def test_a_loaded_function_gets_a_broadcast_line_of_the_control_system():
     qs = _qudits(4)
     box = _box(BEAM, 3, readout_lines=(0, 1, 2, 3))
@@ -837,7 +842,7 @@ def test_a_loaded_function_gets_a_broadcast_line_of_the_control_system():
         loaded = pulse.load(
             _taking("a"), entry="round", qudits=[qs.qudits[qudit]], control_system=box
         )
-        compiled = _lowered(by_one, qs, box, qudit)
+        compiled = _lowered(square_by_one, qs, box, qudit)
         assert loaded.export_to_controller() == compiled.export_to_controller()
     # A drive line of several qudits names allocations.
     with pytest.raises(pulse.CompilationError, match="a drive line of several qudits names"):
@@ -932,18 +937,27 @@ def _regions(where):
 """
 
 
-@pytest.mark.parametrize("region", ["loop", "branch"])
-def test_a_qudit_allocated_in_a_loop_or_a_branch_loads_as_one_allocated_before(region):
+def test_a_qudit_allocated_in_a_branch_loads_as_one_allocated_before():
     qs = _qudits(4)
     box = _box(BEAM, 3, readout_lines=(0, 1, 2, 3))
-    used = [qs.qudits[0], qs.qudits[1]] if region == "branch" else [qs.qudits[1]]
-    inside = pulse.load(_regions(region), entry="main", qudits=used, control_system=box)
-    before = pulse.load(_regions(f"{region} before"), entry="main", qudits=used, control_system=box)
+    used = [qs.qudits[0], qs.qudits[1]]
+    inside = pulse.load(_regions("branch"), entry="main", qudits=used, control_system=box)
+    before = pulse.load(_regions("branch before"), entry="main", qudits=used, control_system=box)
     assert inside.schedule == before.schedule
     assert inside.export_to_controller() == before.export_to_controller()
     # Qudit 1's line is the broadcast line.
     lines = inside.export_to_controller()["lines"]
     assert [line["qudits"] for line in lines if line.get("broadcast")] == [[0, 1, 2]]
+
+
+def test_a_qudit_allocated_in_a_loop_is_refused_as_its_line_is():
+    # A line is acquired before a loop: a qudit allocated in one has its
+    # line acquired there, refused as one allocated before it.
+    qs = _qudits(4)
+    box = _box(BEAM, 3, readout_lines=(0, 1, 2, 3))
+    for where in ("loop", "loop before"):
+        with pytest.raises(pulse.CompilationError, match="cannot be acquired inside an scf.for"):
+            pulse.load(_regions(where), entry="main", qudits=[qs.qudits[1]], control_system=box)
 
 
 def test_unrolling_a_broadcast_line_is_refused():
