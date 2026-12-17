@@ -634,9 +634,10 @@ def emulate(
                             frequency, amplitude, line_start = drives.get(  # noqa: B023
                                 key, (math.nan, math.nan, math.nan)
                             )
-                            level = known[key]  # noqa: B023
+                            # At the level given: emulation has no relaxation.
+                            truth = (known[key], ())  # noqa: B023
                             return model.sample(  # noqa: B023
-                                rng, qudit, level, frequency, amplitude, duration, line_start
+                                rng, qudit, truth, frequency, amplitude, duration, line_start
                             )
 
                     inputs = _call_inputs(fn, arguments, known, point)

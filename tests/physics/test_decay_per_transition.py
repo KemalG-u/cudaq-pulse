@@ -31,7 +31,6 @@ from cudaq_pulse.quantum_systems import (
 )
 from cudaq_pulse.quantum_systems._decay import relaxation_us
 from cudaq_pulse.quantum_systems.drift import Drift, Telegraph
-from cudaq_pulse.runtime._call_tree import ReadoutModel
 from cudaq_pulse.runtime._calls import IQModel
 
 SCALE = math.pi / 50
@@ -382,12 +381,9 @@ def test_readers_of_a_t1_number_read_the_stated_transitions():
     numbers = _read_out(30.0, 20.0)
     # Level 1 decays to 0 only; level 2 elsewhere; (0, 1) states the same T2*.
     mapped = _read_out({(1, 0): 30.0, (2, 1): 7.0, (2, 0): 9.0}, {(0, 1): 20.0})
-    reports = [
-        ReadoutModel(s._description, (0,), (2,), True).reports(0, 1) for s in (numbers, mapped)
-    ]
-    # A 1 decays during the window and is read as 0.
-    assert dict(reports[0])[0] > 0.005 and reports[0] == reports[1]
-    assert IQModel(mapped._description, (0,), decay=True)._params[0]["t1"] == 30e3
+    rates = IQModel(mapped._description, (0,), decay=True)._generator(0, 3)
+    assert rates[:, 1].tolist() == [1 / 30e3, -1 / 30e3, 0.0]
+    assert rates[0, 2] == pytest.approx(1 / 9e3) and rates[1, 2] == pytest.approx(1 / 7e3)
     rows = [
         pulse.compile(drive_and_wait, quantum_system=s).lower(s.qudits[0]).exposure
         for s in (numbers, mapped)

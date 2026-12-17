@@ -494,6 +494,7 @@ FREE_CASES = [
 ]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("unroll_threshold", [0, 10**6], ids=["kept", "written_out"])
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(

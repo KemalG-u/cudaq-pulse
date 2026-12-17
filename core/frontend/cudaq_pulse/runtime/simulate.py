@@ -691,7 +691,9 @@ def simulate(
         probability that true level ``k`` is reported ``r``; a level past its
         last row, or a qudit without one, is reported as itself) or its
         ``FluorescenceReadout``'s ``error_1to0`` and ``error_0to1``, and
-        ``"model_with_decay"`` adds relaxation during the readout window. A
+        ``"model_with_decay"`` reports as ``"model"`` does (the true level
+        is taken at the end of the readout's window, relaxation in it
+        included) and changes only the IQ points, below. A
         mapping from qudits (quantum system indices or handles) to confusion
         matrices, as ``readout={q: [[0.98, 0.02], [0.1, 0.9]]}``, reports
         those qudits through the matrices given and the others as
@@ -700,9 +702,20 @@ def simulate(
         whatever the matrix's size, the state is projected on the true one,
         and ``result.true_records`` holds the true levels of each shot. A
         call that takes IQ points (``complex`` or ``list[complex]``) gets
-        points synthesized per shot at each readout's true level, from its
-        tone's frequency and its pulse's amplitude (``IQModel``; with
-        ``"model_with_decay"``, relaxation during the window too); it needs
+        points synthesized per shot from each readout's tone's frequency and
+        its pulse's amplitude (``IQModel``). The true level is taken at the
+        end of the readout's window, relaxation in it included; a point is
+        drawn at the level the window starts at, inferred from the
+        populations of all levels at its end (a qutrit at ``|0>`` may have
+        started at ``|2>``), under every ``readout``. With
+        ``"model_with_decay"`` a qudit that relaxed in the window
+        integrates each level's point for the time it held it, so its
+        relaxation counts once. A point holds each level at most once in
+        the window: exact without thermal population, and with one it
+        misses a qudit excited and relaxed again within the window, which
+        matters only where the window is long against T1 (0.095 of the
+        separation of ``|0>`` and ``|1>`` for a 2 us window at T1 = 0.3 us
+        and thermal population 0.15, 0.005 at T1 = 3 us). It needs
         ``shots_count``, and each shot from the call on is simulated as its own
         trajectory.
     quantum_system:
@@ -1918,7 +1931,6 @@ def _simulate_tree(
             target,
             compiled.qudits,
             dims,
-            decay=readout == "model_with_decay",
             matrices=readout if isinstance(readout, Mapping) else None,
         )
     )
@@ -1977,7 +1989,7 @@ def _simulate_tree(
             true = [-1] * len(measurements)
             truth = leaf.truth or {}
             for key, k in leaf.path:
-                true[column[key]] = truth.get(key, k)
+                true[column[key]] = truth[key][0] if key in truth else k
             true_rows.append(true)
             shots.append(leaf.count)
     records = true_records = None

@@ -233,6 +233,7 @@ def test_the_figures_of_a_flat_program_equal_a_count_of_its_schedule(kernel, pol
     assert summarized(summary(program)) == counted(program)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("trips", [1, 2, 7, 300])
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("per_controller", [False, True])

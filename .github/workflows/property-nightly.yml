@@ -161,10 +161,11 @@ jobs:
       - name: Configure
         run: uv run --no-sync cmake --preset dev
 
-      # Without --level every level runs.
+      # Without --level every level runs; --full-products runs every
+      # combination of the tests cut to all pairs (tests/_pairwise.py).
       - name: check-pulse (lit + pytest, every level)
         env:
-          PYTEST_ADDOPTS: --durations=30
+          PYTEST_ADDOPTS: --durations=30 --full-products
         run: uv run --no-sync cmake --build build/dev --target check-pulse
 
   # Python randomizes str hashes in every run (PYTHONHASHSEED=random is the

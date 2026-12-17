@@ -441,6 +441,7 @@ def test_calls_in_a_kept_loop_after_an_answer_waited_for_are_placed_as_their_dri
     assert usage.within_limits
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
 @pytest.mark.parametrize("penalty", (1, 2, 3, 5))
 @pytest.mark.parametrize("drives", (1, 2))
@@ -665,6 +666,8 @@ PLACED = {
 }
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["controller-asap-the_systems_own"])
 @pytest.mark.parametrize("own", (False, True), ids=("given", "the_systems_own"))
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("limited", LIMITED)

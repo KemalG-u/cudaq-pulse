@@ -460,9 +460,8 @@ def test_an_emulator_that_disagrees_with_the_simulator_fails(monkeypatch):
 
 def test_the_emulator_is_compared_with_the_simulator():
     dev = _validation._device(ControlSystem())
-    lowered = pulse.compile(_validation._corpus()[pulse.Event.READOUT], quantum_system=dev).lower(
-        *dev.qudits[:2]
-    )
+    compiled = pulse.compile(_validation._corpus()[pulse.Event.READOUT], quantum_system=dev)
+    lowered = compiled.lower(*dev.qudits[:2])
     (p,) = _validation._simulated(lowered)
     assert 0.0 < p < 1.0
 

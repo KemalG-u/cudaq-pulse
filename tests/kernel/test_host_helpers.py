@@ -1187,6 +1187,7 @@ def test_the_helper_of_these_tests_is_known_as_it_is():
     assert changes_nothing(_consulted(plain), [1], None) is True
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("reached", [False, True], ids=["itself", "reached"])
 @pytest.mark.parametrize("interrupts", [False, True], ids=["counts", "interrupts"])
 @pytest.mark.parametrize("place", list(_PLACES))

@@ -750,11 +750,7 @@ _FIRST_COMPILE = {
     # not traced, so the code that traced it as one loop's body and bound
     # its names after it is gone.
     "cudaq_pulse.kernel._emitter": 31_488,
-    # And 7 nodes (526 -> 533): the import of _errors._hide and the module's
-    # __tracebackhide__, which every module of the package names so that
-    # pytest leaves its lines out of a PulseError's traceback; no function's
-    # bytecode changes.
-    "cudaq_pulse.kernel.bytecode_bridge": 533,
+    "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
     # tests is ("if": operands in the region record, 3 nodes): every if on

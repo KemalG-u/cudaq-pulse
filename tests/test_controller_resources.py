@@ -516,6 +516,7 @@ def _in_flight(calls):
     )
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", _POLICIES)
 @pytest.mark.parametrize("slots", [1, 2, 3])
 @pytest.mark.parametrize(
