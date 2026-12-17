@@ -794,9 +794,9 @@ def _cz(shape: float = 0.0, cycles: int = 24) -> str:
 @pytest.mark.parametrize("policy", ["asap", "rcp"])
 def test_a_reshaped_flux_cz_equals_a_fresh_load(machine, policy, schedules):
     # The CZ's coupler pulse and a phase correction change, then its length.
-    # Without delays a swap of the same timing schedules nothing; where a
-    # line the CZ plays on has a delay, the call runs the passes' copy of the
-    # CZ moved by the delays, and each swap schedules again.
+    # A swap of the same timing schedules nothing, the call placed as its
+    # operations written in place, except on the machine whose drive lines
+    # have delays too, where each swap schedules again.
     from tests import test_load_coupling_definitions as flux
 
     control = flux.control_system(**flux.MACHINES[machine])
@@ -822,7 +822,7 @@ def test_a_reshaped_flux_cz_equals_a_fresh_load(machine, policy, schedules):
     fresh = {shape: load_with(_cz(shape)) for shape in (0.5, 0.75)}
     longer = load_with(_cz(0.5, 32))
     program = load_with(_cz())
-    delayed = machine != "undelayed"
+    delayed = machine == "all_delayed"
     swapped_by(schedules, program, {"cz": _cz(0.25)}, placed=1)
     for shape in (0.5, 0.75):
         swapped = swapped_by(schedules, program, {"cz": _cz(shape)}, placed=int(delayed))
