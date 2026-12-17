@@ -277,7 +277,6 @@ def test_a_program_that_calls_a_flux_cz_is_the_kernel_with_it_in_place(policy, m
     assert seen(loaded(control, policy)) == seen(compiled(control, policy))
 
 
-@pytest.mark.each_value
 @pytest.mark.parametrize("machine", MACHINES)
 def test_a_flux_cz_as_written_is_the_kernel_with_it_in_place(machine):
     """Each call states its start, the call of cz at the end of the x before
