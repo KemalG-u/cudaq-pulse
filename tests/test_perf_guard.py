@@ -1904,14 +1904,19 @@ def test_phase_changes_beside_a_coupling_line_compile_in_linear_time(pumped):
 @pytest.mark.scaling
 def test_a_pump_tone_compiles_in_the_time_of_a_baseband_coupling_line():
     # The checks of a drive at a coupling line's tone find where its line
-    # and tone were acquired: walked back once for each value, 1,600 rounds
+    # and tone were acquired: walked back once for each value, the rounds
     # compile in about the time of the same rounds at baseband; walked back
-    # from each pulse, in twice it, and in four times the time for twice
-    # the rounds.
-    seconds = cpu_seconds_each(
-        {pumped: _coupled_rounds(pumped)(1600) for pumped in (False, True)}, run_s=0.25
-    )
-    assert seconds[True] < 1.3 * seconds[False], seconds
+    # from each pulse, in twice it at 1,600 rounds and three times it at
+    # 3,200, the walks growing with the square of the rounds. They are native
+    # code: the Python work is counted, the CPU time the best of several,
+    # the two programs taken in turn. At 1,600 rounds and under 1.3 times,
+    # a shared macOS runner once measured 1.39.
+    runs = {pumped: _coupled_rounds(pumped)(3200) for pumped in (False, True)}
+    work = {pumped: python_work(runs[pumped]) for pumped in runs}
+    for count in work[False]:
+        assert work[True][count] <= work[False][count] * 1.5, (count, work)
+    seconds = cpu_seconds_each(runs, run_s=0.25)
+    assert seconds[True] < 2 * seconds[False], seconds
 
 
 def _pumped_kept_loops(synced: bool, loops: int, inner: int = 0):
@@ -2417,7 +2422,6 @@ def test_changes_of_a_tone_no_drive_plays_with_are_scheduled_in_linear_time(prog
 
 
 _MANY_CHANGES = """
-import json, sys, time
 import cudaq_pulse as pulse
 from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
 
@@ -2451,16 +2455,17 @@ def own_tone(s, b, n: int):
     drive(ds, square(16, 0.1))
 
 
-kernel = {"line_tone": line_tone, "own_tone": own_tone}[sys.argv[1]]
-seconds = {}
-for n in json.loads(sys.argv[2]):
-    start = time.process_time()
-    text = pulse.compile(kernel, quantum_system=system).lower(
+def changes(kernel, n):
+    return pulse.compile(kernel, quantum_system=system).lower(
         system.qudits[0], system.qudits[1], n
     ).mlir()
-    seconds[n] = time.process_time() - start
-    assert text.count("pulse.shift_phase") == n, n
-print(json.dumps(seconds))
+"""
+
+_MANY_CHANGES_ONCE = """
+import sys
+
+n = int(sys.argv[2])
+assert changes(globals()[sys.argv[1]], n).count("pulse.shift_phase") == n, n
 """
 
 
@@ -2478,7 +2483,7 @@ def test_a_tone_changed_200000_times_compiles_on_the_default_stack_in_linear_tim
     import resource
 
     script = tmp_path / "many_changes.py"
-    script.write_text(_MANY_CHANGES)
+    script.write_text(_MANY_CHANGES + _MANY_CHANGES_ONCE)
     eight_mb = 8 * 2**20
 
     def default_stack():
@@ -2487,16 +2492,25 @@ def test_a_tone_changed_200000_times_compiles_on_the_default_stack_in_linear_tim
             resource.setrlimit(resource.RLIMIT_STACK, (eight_mb, hard))
 
     out = subprocess.run(
-        [sys.executable, str(script), program, json.dumps([25_000, 200_000])],
+        [sys.executable, str(script), program, "200000"],
         capture_output=True,
         text=True,
         timeout=1800,
         preexec_fn=default_stack,
     )
     assert out.returncode == 0, (out.returncode, out.stderr[-2000:])
-    seconds = {int(n): s for n, s in json.loads(out.stdout).items()}
-    # Eight times the changes: about 8x the time when linear, 64x when not.
-    assert seconds[200_000] < seconds[25_000] * 16, seconds
+
+    # Eight times the changes: at most eight times the Python work, and
+    # about 8x the CPU time when linear, 64x when not. The sizes are timed
+    # in turn, the best of several each (_assert_linear). One timing of each
+    # size at 25,000 and 200,000 changes, the larger after the smaller, was
+    # 7.7 to 9.3 times on a macOS runner, and once 19 times (0.21 s and
+    # 4.07 s, each beyond the range of the runs that measured it).
+    scope: dict[str, Any] = {}
+    exec(_MANY_CHANGES, scope)
+    kernel, changes = scope[program], scope["changes"]
+    runs = {n: (lambda n=n: changes(kernel, n)) for n in (2_500, 20_000)}
+    _assert_linear("tone changes", runs, 16)
 
 
 _TIMED = "attributes {pulse.schedule_state = #pulse.schedule_state<timed>}"

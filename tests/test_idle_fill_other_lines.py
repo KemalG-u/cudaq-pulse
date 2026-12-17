@@ -621,6 +621,7 @@ def held_and_busy_after_rounds(a, b, c, d, n: int, at: int, how: int):
     drive(db, square(8, 0.1))
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("schedule", ["asap", "rcp"])
 @pytest.mark.parametrize("n", [4, 1000])
 @pytest.mark.parametrize("align", ["center", "start", "end"])

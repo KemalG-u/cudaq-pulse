@@ -714,6 +714,7 @@ def _two_module(gate: str, kept: bool, where: str) -> str:
     )
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("where", ("before", "after", "loop"))
 @pytest.mark.parametrize("gate", sorted(_TWO_GATES))

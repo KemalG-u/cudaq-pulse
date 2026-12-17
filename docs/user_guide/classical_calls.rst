@@ -388,13 +388,26 @@ it.
   in time, with the probability of the latency model; with ``shots_count`` that
   outcome is sampled.
 - ``readout="model"`` reports outcomes through each qudit's confusion
-  matrix, and ``"model_with_decay"`` adds relaxation during the readout.
+  matrix; ``"model_with_decay"`` reports the same, and differs in the IQ
+  points below.
   Calls and branches see the reported outcome; the state is projected on the
   true one, which ``result.true_records`` holds for each shot.
 - A function that takes IQ points (``complex`` or ``list[complex]``) gets
   them synthesized per shot from a
-  dispersive readout model, at the true level of each readout, from the
-  frequency of its tone and the amplitude of its pulse. It needs ``shots_count``.
+  dispersive readout model, from the frequency of each readout's tone and
+  the amplitude of its pulse. The true level is taken at the end of the
+  readout, after any relaxation in it; a point is drawn at the level the
+  readout starts at, inferred from the populations of all simulated levels
+  at its end (a qutrit that ends at ``|0>`` may have started at ``|2>``),
+  with the default ``readout="ideal"`` as with the others. With
+  ``"model_with_decay"`` a qubit that relaxed during the readout integrates
+  each level's point for the time it held it. A point holds each level at
+  most once in the readout: exact without thermal population, and with one
+  it misses a qubit that was excited and relaxed again during the readout,
+  which matters only for a readout long against T1 (off by 0.095 of the
+  separation of ``|0>`` and ``|1>`` for a 2 us readout at T1 = 0.3 us and
+  thermal population 0.15, by 0.005 at T1 = 3 us). It needs
+  ``shots_count``.
   The model reads each qubit's ``DispersiveReadout`` and its ``READOUT``
   calibration (a ``ReadoutPulse``): it puts the resonator at the readout's
   ``frequency_hz`` and scales the points by the pulse's amplitude over the

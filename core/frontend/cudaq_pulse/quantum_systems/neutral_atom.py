@@ -262,8 +262,9 @@ class FluorescenceReadout(Readout):
     overlap of the bright and dark counts. Imaging leaves the atom in its
     level: an atom lost or pumped out of its state while it is imaged is not
     modelled yet. ``readout="model"`` reports levels 0 and 1 through them,
-    as for a ``DispersiveReadout``, and a higher level as itself;
-    ``"model_with_decay"`` adds relaxation during the readout window.
+    as for a ``DispersiveReadout``, and a higher level as itself, and so
+    does ``"model_with_decay"``: the simulation takes the level at the
+    readout's end, relaxation during it included.
 
     There is no resonator: a call that takes the readout's IQ points is
     refused, and so is a ``readout_crosstalk`` entry that shifts another
@@ -368,16 +369,3 @@ def _described_atom_array(atom_count: int, *, topology: str = "linear") -> _Desc
         clock_ghz=1.0,
     )
     return sited(described, sites, None)
-
-
-# atom_array moved to pulse.systems; a name looked up here says where it went.
-# Called only for a name the module does not have; type checkers do not see it.
-if not TYPE_CHECKING:
-
-    def __getattr__(name: str) -> object:
-        if name == "atom_array":
-            raise AttributeError(
-                f"module {__name__!r} has no attribute {name!r}: use "
-                'pulse.systems.atom_array(N) or pulse.quantum_system("atom_array:N")'
-            )
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

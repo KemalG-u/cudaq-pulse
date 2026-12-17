@@ -174,25 +174,34 @@ def test_a_matrix_given_to_simulate_is_checked_by_name(readout, error, match):
         pulse.simulate(low, readout=readout, levels=2)
 
 
-def test_decay_during_the_window_turns_part_of_row_one_into_a_certain_zero():
-    window = {pulse.gates.READOUT: pulse.quantum_systems.ReadoutPulse(duration_ns=500.0)}
+def test_records_count_the_relaxation_in_the_window_once():
+    # The state is taken at the readout's end, relaxation in it included;
+    # "model_with_decay" adds no second relaxation to what is reported.
     qudit = PhysicalQudit(
         index=0,
         frequency_hz=5e9,
         anharmonicity_hz=-2e8,
-        t1_us=10.0,
+        t1_us=1.0,
         t2_star_us=0.0,
         readout=DispersiveReadout(confusion=[[1.0, 0.0], [0.05, 0.95]]),
-        calibrations=window,
     )
     qs = pulse.quantum_system(name="decay", qudits={0: qudit})
     low = pulse.compile(measure, quantum_system=qs).lower(qs.qudits[0])
-    plain = _by_levels(pulse.simulate(low, initial_state=[0, 1], readout="model", levels=2))
-    decayed = _by_levels(
-        pulse.simulate(low, initial_state=[0, 1], readout="model_with_decay", levels=2)
+    window = 1000 / qs.clock_ghz
+    lost = 1 - math.exp(-window / 1e3)
+    expected = {(0,): lost + (1 - lost) * 0.05, (1,): (1 - lost) * 0.95}
+    for mode in ("model", "model_with_decay"):
+        reported = _by_levels(pulse.simulate(low, initial_state=[0, 1], readout=mode, levels=2))
+        assert reported == pytest.approx(expected, abs=1e-6), mode
+    # Per shot: the records, through the true levels at the window's end.
+    result = pulse.simulate(
+        low, initial_state=[0, 1], readout="model_with_decay", levels=2, shots_count=20000, seed=5
     )
-    lost = 1 - math.exp(-500 / (2 * 10e3))
-    assert decayed[(0,)] - plain[(0,)] == pytest.approx(plain[(1,)] * lost, rel=1e-9)
+    true_zero = float(np.mean(np.asarray(result.true_records)[:, 0] == 0))
+    assert true_zero == pytest.approx(lost, abs=4 * math.sqrt(lost * (1 - lost) / 20000))
+    reported_zero = float(np.mean(np.asarray(result.records)[:, 0] == 0))
+    e = expected[(0,)]
+    assert reported_zero == pytest.approx(e, abs=4 * math.sqrt(e * (1 - e) / 20000))
 
 
 def number(a):

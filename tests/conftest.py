@@ -10,7 +10,7 @@ from cudaq_pulse.quantum_systems._registry import ENV_VAR, register_quantum_syst
 from cudaq_pulse.runtime.gpu import GpuRuntimeError, require_gpu_runtime
 
 import tests.property_settings  # noqa: F401  (loads the hypothesis profile)
-from tests import _levels, _quarantine, _shard
+from tests import _levels, _pairwise, _quarantine, _shard
 from tests._handles import ladder_target
 from tests._quarantine import pytest_terminal_summary  # noqa: F401  (a hook)
 
@@ -72,12 +72,16 @@ def pytest_addoption(parser):
         help="rewrite benchmarks/baselines/frontend_perf.json from this run",
     )
     _levels.add_options(parser)
+    _pairwise.add_options(parser)
     _shard.add_options(parser)
 
 
 def pytest_configure(config):
     # Test levels and ``--level`` (tests/_levels.py, tests/levels.toml).
     _levels.register(config)
+    # All-pairs combinations of the tests marked ``pairwise``
+    # (tests/_pairwise.py).
+    _pairwise.register(config)
     # --shard and --durations-log (tests/_shard.py).
     _shard.register(config)
 

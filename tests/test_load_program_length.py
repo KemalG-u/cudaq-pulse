@@ -242,6 +242,7 @@ def test_each_controllers_longest_program_bounds_its_own_lines_on_load(waits, po
         assert (compiled[0] == "loaded") == fits
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("machine", (_one, _delayed), ids=("undelayed", "delayed"))
 @pytest.mark.parametrize("unrolled", (True, False), ids=("unrolled", "kept_loop"))
@@ -441,6 +442,7 @@ def _with_limit(machine: ControlSystem, ns: float) -> ControlSystem:
     return ControlSystem(controllers=controllers, reference_clock_ghz=machine.reference_clock_ghz)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", ("asap", "alap_rcp"))
 @pytest.mark.parametrize("machine", ("undelayed", "both_delayed", "two_controllers"))
 @pytest.mark.parametrize("kernel", ("in_place", "measured_if", "kept_loop"))

@@ -20,12 +20,33 @@ import pytest
 from cudaq_pulse import ControlSystem
 from cudaq_pulse.classical import Link
 
+from tests import _pairwise
 from tests._handles import Q
 from tests.classical import _schedule_matrix as matrix
 
 
+def _factors(case):
+    """The factors of a case, for its all-pairs combinations
+    (tests/_pairwise.py), and two the compiler reads together from them:
+    whether a called kernel keeps its own schedule, and which refusal the
+    case must meet. Each of those meets every value of the others."""
+    error = matrix.expected_error(case)
+    refusal = None if error is None else error[1]
+    return (*dataclasses.astuple(case), case.blocks, refusal)
+
+
+# Cases beside the pairs, each of which catches a fault the pairs miss.
+_KEEP = {
+    "default-asap-callee-controller-timeout",
+    "default-asap-callee_float-controller-result",
+    "default-inline-callee_variable-controller-result",
+    "asap-inline-both_waits-controller-blocking",
+}
+
+
 def _params(cases):
-    return [pytest.param(c, id=c.id) for c in cases]
+    keep = [c for c in cases if c.id in _KEEP]
+    return [pytest.param(c, id=c.id) for c in _pairwise.select(cases, _factors, keep)]
 
 
 CASES = matrix.all_cases()
@@ -146,10 +167,15 @@ def _nested(outer, middle, inner, link, take):
 
 
 @pytest.mark.parametrize(
-    "nested",
-    [pytest.param(n, id="-".join(str(x) for x in n)) for n in _NESTED],
+    ("nested", "policy"),
+    [
+        pytest.param(n, policy, id="-".join(str(x) for x in (policy, *n)))
+        for policy, n in _pairwise.select(
+            [(policy, n) for policy in ("asap", "alap") for n in _NESTED],
+            lambda row: (row[0], *row[1]),
+        )
+    ],
 )
-@pytest.mark.parametrize("policy", ["asap", "alap"])
 def test_three_kernels_deep_with_mixed_schedules(nested, policy):
     outer, middle, inner, link, take = nested
     program, measure = _nested(*nested)
@@ -217,6 +243,7 @@ def _in_flight(n, slots, schedule, callee):
     return pulse.compile(k, schedule=schedule, control_system=machine).lower(Q[0])
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("callee", matrix.CALLEES)
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])
 @pytest.mark.parametrize("over", [0, 1, 3])

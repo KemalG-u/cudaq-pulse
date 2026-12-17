@@ -244,6 +244,7 @@ def _system(limits: Controller) -> Any:
     )
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("trips", [65, 300])
 @pytest.mark.parametrize("name", ["groups", "late_readout", "slower_arms", "in_an_arm"])
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])
@@ -269,6 +270,7 @@ def _on_system(kernel: Any, schedule: str, limits: Controller) -> str:
     return "fits"
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("name", ["groups", "slower_arms", "in_an_arm"])
 @pytest.mark.parametrize("schedule", ["asap", "alap"])
 @pytest.mark.parametrize("limits", LIMITS[:2])

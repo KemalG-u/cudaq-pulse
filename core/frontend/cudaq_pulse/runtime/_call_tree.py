@@ -18,8 +18,9 @@ carry a weight instead of copying it.
 
 A call that takes IQ points needs shots: each shot on the path from that
 call on is its own trajectory, with IQ points drawn for it from the
-``IQModel`` at the true level of each readout (the state stays shared until
-the answers differ).
+``IQModel`` at the level each readout's window started at, inferred from
+the true level at its end (the state stays shared until the answers
+differ).
 """
 
 from __future__ import annotations
@@ -27,7 +28,6 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -55,7 +55,9 @@ _NEGLIGIBLE = 1e-14
 class _Leaf:
     """One branch of the call tree: its state, path (the reported level of
     each measurement), shots and calls, and the true level of each
-    measurement (``truth``, by the path's keys)."""
+    measurement (``truth``, by the path's keys), with the probabilities
+    that the measured qudit started the readout's window at each level
+    (``IQModel.window_starts``; none without IQ points)."""
 
     state: Any
     path: list[tuple[tuple[int, tuple[int, ...]], int]]
@@ -63,7 +65,7 @@ class _Leaf:
     weight: float
     calls: list[CallRecord]
     end: float = 0.0
-    truth: Mapping[tuple[int, tuple[int, ...]], int] | None = None
+    truth: Mapping[tuple[int, tuple[int, ...]], tuple[int, Sequence[float]]] | None = None
 
 
 class ReadoutModel:
@@ -77,10 +79,9 @@ class ReadoutModel:
     (``simulate(..., readout={q: matrix})``, checked there); without a
     readout, or a matrix, it is ideal, and another readout is
     ``UnsupportedError``. A level past the matrix's last row is reported as
-    itself. With ``decay=True`` relaxation during the readout window (the
-    ``duration_ns`` of its ``READOUT`` calibration) reports a ``|1>`` that
-    decays, with probability 1 - exp(-t / (2 T1)), as 0: row 1 becomes that
-    mixture of itself and a certain 0.
+    itself. Relaxation during the readout window is in the true level
+    already, which the simulation takes at the window's end, so the
+    matrices add none.
     """
 
     def __init__(
@@ -88,7 +89,6 @@ class ReadoutModel:
         target: Any,
         qudits: Sequence[int],
         dims: Sequence[int],
-        decay: bool,
         matrices: Mapping[int, Any] | None = None,
     ) -> None:
         from cudaq_pulse.quantum_systems.base import DispersiveReadout, _two_state_confusion
@@ -118,22 +118,6 @@ class ReadoutModel:
             else:
                 confusion = given
             rows = [list(row) for row in confusion] if confusion is not None else []
-            pulse = q._calibrations.get("readout") if r is not None else None
-            window = None if pulse is None else pulse.duration_ns
-            if decay and window is not None and d >= 2:
-                t1 = q.t1_us
-                if t1.__class__ is MappingProxyType:
-                    # Stated per transition: a 1 is read as 0 by its decay 1 -> 0.
-                    t1 = t1.get((1, 0), 0.0)
-                if t1 > 0:
-                    lost = 1 - math.exp(-float(window) / (2e3 * t1))
-                    while len(rows) < 2:
-                        k = len(rows)
-                        rows.append([1.0 if r_ == k else 0.0 for r_ in range(max(2, k + 1))])
-                    row = rows[1]
-                    rows[1] = [
-                        (1 - lost) * p + (lost if r_ == 0 else 0.0) for r_, p in enumerate(row)
-                    ]
             self.columns[position] = [
                 [(r_, float(p)) for r_, p in enumerate(rows[k]) if p > 0]
                 if k < len(rows)
@@ -233,7 +217,7 @@ def simulate_tree(
         current: Any,
         entries: list[list[int]],
         path: list[tuple[tuple[int, tuple[int, ...]], int]],
-        truth: dict[tuple[int, tuple[int, ...]], int],
+        truth: dict[tuple[int, tuple[int, ...]], tuple[int, Sequence[float]]],
         state: Any,
         t: float,
         count: int,
@@ -345,7 +329,7 @@ def simulate_tree(
     def run(
         current: Any,
         path: list[tuple[tuple[int, tuple[int, ...]], int]],
-        truth: dict[tuple[int, tuple[int, ...]], int],
+        truth: dict[tuple[int, tuple[int, ...]], tuple[int, Sequence[float]]],
         state: Any,
         t: float,
         count: int,
@@ -515,6 +499,13 @@ def simulate_tree(
             if count and total > 0
             else np.zeros(len(branches), dtype=np.int64)
         )
+        # The state was taken at the window's end, relaxation in it included:
+        # IQ points need the level the window started at.
+        starts: Sequence[Sequence[float]] = (
+            iq_model.window_starts(qudit, norms, end - start)
+            if iq_model is not None
+            else [()] * dims[m]
+        )
         followed = []
         for (r, k, branch, p), n in zip(branches, counts, strict=False):
             if sampled:
@@ -523,7 +514,9 @@ def simulate_tree(
                 # A path of many measurements is improbable as a whole;
                 # each followed outcome is kept at unit weight instead.
                 branch = branch / norms[k]
-            followed.append(([*path, (key, r)], {**truth, key: k}, branch, int(n), weight * p))
+            followed.append(
+                ([*path, (key, r)], {**truth, key: (k, starts[k])}, branch, int(n), weight * p)
+            )
         t = max(end, t)
         if not engine.batches:
             for child_path, child_truth, branch, n, child_weight in followed:
