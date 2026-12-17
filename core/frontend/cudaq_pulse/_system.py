@@ -133,6 +133,47 @@ _ONE_TONE = 1
 _NEEDS = MappingProxyType(
     {"drive": "play", "readout": "readout", "probe": "readout", "wait": "wait"}
 )
+# What a pulse whose tone has a frequency or a phase known only while the QPU
+# runs (None in its event) needs of its controller, by the event's field.
+_RUNTIME_TONE = (("frequency_hz", "runtime_frequency"), ("phase_rad", "runtime_phase"))
+# Capabilities a controller held before, by the ones that replace them.
+_REPLACED_CAPABILITIES = MappingProxyType(
+    {"runtime_frame_update": ("runtime_frequency", "runtime_phase")}
+)
+# The controller exports (/1 and /2) are frozen: they list the two run-time
+# tone capabilities as the one word they had.
+_EXPORT_WORD = "runtime_frame_update"
+_EXPORT_HALVES = ("runtime_frequency", "runtime_phase")
+
+
+def _export_limits(controller: Any) -> dict[str, Any]:
+    """``controller._as_limits()`` as a controller export lists it: its
+    ``supports`` in the export's words, the two run-time tone capabilities
+    as the one they were when the format was frozen. A controller that
+    supports one of the two and not the other is refused, as the export
+    cannot say so."""
+    data: dict[str, Any] = controller._as_limits()
+    supports = data.get("supports")
+    if supports is None:
+        return data
+    frequency, phase = _EXPORT_HALVES
+    has_frequency = frequency in supports
+    if has_frequency is (phase in supports):
+        if has_frequency:
+            first = min(supports.index(frequency), supports.index(phase))
+            words = [c for c in supports if c != frequency and c != phase]
+            words.insert(first, _EXPORT_WORD)
+            data["supports"] = words
+        return data
+    from ._errors import UnsupportedError
+
+    have, lacks = (frequency, phase) if has_frequency else (phase, frequency)
+    named = f"the controller {controller.model!r}" if controller.model else "the controller"
+    raise UnsupportedError(
+        f"{named} supports {have!r} but not {lacks!r}, which a controller export cannot "
+        f"say: it lists the two as one capability, {_EXPORT_WORD!r}; support both or neither "
+        "to export the program"
+    )
 
 
 class _Line(tuple[Any, ...]):
@@ -243,12 +284,6 @@ class _Line(tuple[Any, ...]):
         def amplitude_scale_rad_per_ns(self) -> float | None:
             """The Rabi rate in rad/ns of its transition for a pulse of
             amplitude 1; ``None``: each qudit's ``Drive`` gives it."""
-            ...
-
-        @property
-        def calibrations(self) -> Mapping[Any, Any]:
-            """The calibrated pulses it holds, by gate (or by ``(gate,
-            transition)``): read-only, empty on a line given none."""
             ...
 
         def __new__(
@@ -365,12 +400,6 @@ class _Line(tuple[Any, ...]):
             """The Rabi rate in rad/ns of its transition for a pulse of
             amplitude 1; ``None``: each qudit's ``Drive`` gives it."""
             return None
-
-        @property
-        def calibrations(self):
-            """The calibrated pulses it holds, by gate (or by ``(gate,
-            transition)``): read-only, empty on a line given none."""
-            return MappingProxyType({})
 
         def __new__(
             cls,
@@ -1708,6 +1737,14 @@ class Controller:
                 try:
                     supported.append(Capability(given))
                 except ValueError:
+                    replaced = _REPLACED_CAPABILITIES.get(str(given))
+                    if replaced is not None:
+                        raise InvalidValueError(
+                            f"Controller.supports has {given!r}, which is two capabilities "
+                            f"now: {replaced[0]!r} (a tone's frequency set from a value "
+                            f"computed while the QPU runs) and {replaced[1]!r} (its phase "
+                            "likewise); list the ones the controller has"
+                        ) from None
                     hint = _closest(str(given), [c.value for c in Capability])
                     raise InvalidValueError(
                         f"Controller.supports has an unknown capability {given!r}"
@@ -3389,11 +3426,16 @@ class ControlSystem:
                     continue
                 need(index, _NEEDS[kind], event)
                 if kind in _OWNED and (event["frequency_hz"] is None or event["phase_rad"] is None):
-                    # Without a call's values, the tone may be a parameter's.
-                    if unresolved is None:
-                        need(index, "runtime_frame_update", event)
-                    elif "runtime_frame_update" not in (self.controllers[index].supports or ()):
-                        unresolved.append(f"line {event['line']}: frame")
+                    # A tone's frequency, its phase or both known only while
+                    # the QPU runs. Without a call's values, it may be a
+                    # parameter's.
+                    for field, capability in _RUNTIME_TONE:
+                        if event[field] is not None:
+                            continue
+                        if unresolved is None:
+                            need(index, capability, event)
+                        elif capability not in (self.controllers[index].supports or ()):
+                            unresolved.append(f"line {event['line']}: {capability}")
                 if event["conditions"]:
                     need(index, "branch", event)
                 for condition in event["conditions"]:

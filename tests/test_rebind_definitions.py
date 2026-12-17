@@ -1034,3 +1034,21 @@ def test_the_swaps_hold_where_a_context_keeps_few_modules():
     )
     assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-2000:]
     assert re.search(r"\b10 passed\b", run.stdout), run.stdout[-2000:]
+
+
+@pytest.mark.parametrize("form", ["custom", "generic"])
+def test_a_definition_with_a_sync_of_one_line_loads_as_the_one_without(plain, system, form):
+    # A system file's definitions are read as pulse.load reads a program: a
+    # sync of one line, in either form, is erased as it is read.
+    one = {
+        "custom": "%ds = pulse.sync %d : !pulse.drive_line -> !pulse.drive_line",
+        "generic": '%ds = "pulse.sync"(%d) : (!pulse.drive_line) -> !pulse.drive_line',
+    }[form]
+    synced = (
+        gate("x", 40)
+        .replace("    %w = pulse.square", f"    {one}\n    %w = pulse.square", 1)
+        .replace("pulse.drive %d, %w", "pulse.drive %ds, %w", 1)
+    )
+    with_sync = with_block(plain, {"x": synced, "y": gate("y", 16)})
+    for policy in POLICIES:
+        assert_same(load(with_sync, shot(), policy), load(system, shot(), policy))

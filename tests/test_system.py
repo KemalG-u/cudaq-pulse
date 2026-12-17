@@ -821,6 +821,18 @@ def turns_by_an_outcome(q):
 
 
 @pulse.kernel
+def retunes_by_an_outcome(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(100, 0.05))
+    step = 1.0e6
+    if m:
+        step = 2.0e6
+    shift_frequency(d.tone, step)
+    drive(d, square(20, 0.1))
+
+
+@pulse.kernel
 def turns_by_a_parameter(q, phase: float):
     d = get_drive_line(q)
     shift_phase(d.tone, phase)
@@ -844,7 +856,8 @@ _NEEDING = {
     pulse.Capability.CALL: (corrected, (0, 1)),
     pulse.Capability.ANSWER: (corrected, (0, 1)),
     pulse.Capability.BRANCH: (drive_and_branch, (0, 1)),
-    pulse.Capability.RUNTIME_FRAME_UPDATE: (turns_by_an_outcome, (0,)),
+    pulse.Capability.RUNTIME_FREQUENCY: (retunes_by_an_outcome, (0,)),
+    pulse.Capability.RUNTIME_PHASE: (turns_by_an_outcome, (0,)),
     pulse.Capability.FORWARD_OUTCOME: (drive_and_branch, (0, 2)),
     pulse.Capability.LOOP: (loops, (0,)),
 }
@@ -875,13 +888,133 @@ def test_a_controller_lacking_only_one_capability_rejects_what_needs_it(capabili
         pulse.compile(kernel, quantum_system=qpu).lower(*qudits)
 
 
-def test_a_tone_a_parameter_sets_needs_no_runtime_frame_update():
-    others = [c for c in pulse.Capability if c != pulse.Capability.RUNTIME_FRAME_UPDATE]
+def test_a_tone_an_outcome_chooses_needs_both_run_time_tone_capabilities():
+    # Two arms that leave a tone apart leave its frequency and phase unknown
+    # in the program's events, so a phase an outcome chooses needs both.
+    for kernel in (turns_by_an_outcome, retunes_by_an_outcome):
+        for lacking in (pulse.Capability.RUNTIME_FREQUENCY, pulse.Capability.RUNTIME_PHASE):
+            others = [c for c in pulse.Capability if c != lacking]
+            qpu = _qpu(pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], supports=others))
+            with pytest.raises(ControllerLimitError, match=f"needs '{lacking}'"):
+                pulse.compile(kernel, quantum_system=qpu).lower(qpu.qudits[0])
+
+
+def test_the_old_run_time_tone_capability_is_refused_naming_its_two_replacements():
+    message = (
+        "Controller.supports has 'runtime_frame_update', which is two capabilities now: "
+        "'runtime_frequency' (a tone's frequency set from a value computed while the QPU runs) "
+        "and 'runtime_phase' (its phase likewise); list the ones the controller has"
+    )
+    with pytest.raises(pulse.InvalidValueError) as info:
+        pulse.Controller(drive_lines=[0], readout_lines=[0], supports=["runtime_frame_update"])
+    assert str(info.value) == message
+    assert not hasattr(pulse.Capability, "RUNTIME_FRAME_UPDATE")
+    # A system file that holds it is refused with the same message.
+    data = _qpu(pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], supports=[])).as_dict()
+    data["control_system"]["controllers"][0]["supports"] = ["runtime_frame_update"]
+    with pytest.raises(pulse.PulseError, match=re.escape(message)):
+        pulse.QuantumSystem.from_dict(data)
+
+
+def test_a_tone_a_parameter_sets_needs_no_runtime_frequency_or_phase():
+    others = [
+        c
+        for c in pulse.Capability
+        if c not in (pulse.Capability.RUNTIME_FREQUENCY, pulse.Capability.RUNTIME_PHASE)
+    ]
     qpu = _qpu(pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], supports=others))
     compiled = pulse.compile(turns_by_a_parameter, quantum_system=qpu)
     assert (
         compiled.lower(qpu.qudits[0], 0.3).export_to_controller()["events"][0]["phase_rad"] == 0.3
     )
+
+
+# The capabilities in the order the frozen controller exports listed them,
+# before the run-time tone capability became two.
+_EXPORTED_BEFORE = (
+    "play",
+    "readout",
+    "wait",
+    "sync",
+    "call",
+    "answer",
+    "branch",
+    "runtime_frame_update",
+    "forward_outcome",
+    "loop",
+)
+_HALVES = (pulse.Capability.RUNTIME_FREQUENCY, pulse.Capability.RUNTIME_PHASE)
+
+
+def _exports(controller):
+    """The controller as /2 and /1 export it, as bytes, for a program on it."""
+    qpu = _qpu(dataclasses.replace(controller, drive_lines=[0, 1], readout_lines=[0, 1]))
+    lowered = pulse.compile(plays, quantum_system=qpu).lower(qpu.qudits[0])
+    two = lowered.export_to_controller(version=2)["controller"]
+    one = lowered.export_to_controller(version=1)["limits"]
+    return json.dumps(two, sort_keys=False), json.dumps(one, sort_keys=False), two, one
+
+
+def test_the_reference_controller_exports_the_capabilities_it_always_did():
+    box = pulse.controller("reference.controller")
+    assert [str(c) for c in box.supports][7:9] == ["runtime_frequency", "runtime_phase"]
+    # A system file holds the two words; the exports hold the one, in its place.
+    assert box.as_dict()["supports"][7:9] == ["runtime_frequency", "runtime_phase"]
+    two_bytes, one_bytes, two, one = _exports(box)
+    assert two["supports"] == one["supports"] == list(_EXPORTED_BEFORE)
+    for exported, text in ((two, two_bytes), (one, one_bytes)):
+        before = {**exported, "supports": list(_EXPORTED_BEFORE)}
+        assert text == json.dumps(before)
+
+
+@pytest.mark.parametrize("seed", range(2))
+def test_every_supports_list_exports_the_bytes_it_did_before_the_split(seed):
+    # Each list a controller of the tests gives: every capability but some,
+    # in the enum's order or shuffled, with both run-time tone halves or
+    # neither. Its exports are the lists the frozen format had: the halves
+    # as the one word, where the first of them is.
+    rng = np.random.default_rng(seed)
+    capabilities = list(pulse.Capability)
+    for _ in range(25):
+        # play stays: the program the exports are of drives a pulse.
+        kept = [
+            c
+            for c in capabilities
+            if c not in _HALVES and (c == pulse.Capability.PLAY or rng.random() < 0.7)
+        ]
+        if rng.random() < 0.5:
+            at = int(rng.integers(0, len(kept) + 1))
+            kept[at:at] = list(_HALVES) if rng.random() < 0.5 else list(_HALVES[::-1])
+        if rng.random() < 0.5:
+            rng.shuffle(kept)
+        before = []
+        for c in kept:
+            if c in _HALVES:
+                if "runtime_frame_update" not in before:
+                    before.append("runtime_frame_update")
+            else:
+                before.append(str(c))
+        two_bytes, one_bytes, two, one = _exports(pulse.Controller(supports=kept))
+        assert two["supports"] == one["supports"] == before
+        assert two_bytes == json.dumps({**two, "supports": before})
+        assert one_bytes == json.dumps({**one, "supports": before})
+
+
+@pytest.mark.parametrize("half", _HALVES)
+def test_a_controller_with_one_run_time_tone_half_is_refused_for_export(half):
+    other = next(c for c in _HALVES if c != half)
+    others = [c for c in pulse.Capability if c != other]
+    qpu = _qpu(pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], supports=others))
+    lowered = pulse.compile(plays, quantum_system=qpu).lower(qpu.qudits[0])
+    message = (
+        f"the controller supports '{half}' but not '{other}', which a controller export cannot "
+        "say: it lists the two as one capability, 'runtime_frame_update'; support both or "
+        "neither to export the program"
+    )
+    for version in (1, 2):
+        with pytest.raises(pulse.UnsupportedError) as info:
+            lowered.export_to_controller(version=version)
+        assert str(info.value) == message
 
 
 @pulse.kernel(unroll_threshold=0)

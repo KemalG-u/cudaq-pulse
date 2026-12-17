@@ -769,8 +769,18 @@ class QuantumSystem:
                     f"{handle!r}"
                 )
             if handle.quantum_system is not self and handle.quantum_system != self:
+                if handle.quantum_system.name != self.name:
+                    raise QuantumSystemMismatchError(
+                        f"{handle!r} is a qudit of {handle.quantum_system.name!r}, "
+                        f"not of {self.name!r}"
+                    )
+                from .kernel._kernel import _differences
+
+                differences = _differences(self, handle.quantum_system, "this one", "the qudit's")
                 raise QuantumSystemMismatchError(
-                    f"{handle!r} is a qudit of {handle.quantum_system.name!r}, not of {self.name!r}"
+                    f"{handle!r} is a qudit of another quantum system named {self.name!r}: "
+                    f"{'; '.join(differences)}; take the qudits from this quantum system "
+                    "(its qudits[i])"
                 )
         return self._description.coupling(a.index, b.index)
 

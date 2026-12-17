@@ -1608,13 +1608,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   The default, `None`, is no limit, it may not be below `min_pulse_cycles`,
   and the export lists it among the limits only when it is set, so existing
   programs and exports are unchanged.
-- **Reading calibrations.** `PhysicalQudit.calibrations` and
-  `Coupling.calibrations` give the calibrations a qudit or coupling
-  publishes, read-only and keyed as `calibrations=` takes them (by
-  `pulse.gates.Gate`, or `(gate, transition)`), so a calibration step can
-  change one and keep the rest: `q.replace(calibrations={**q.calibrations,
-  pulse.gates.X: tuned})`. `get_calibration` still derives what is not
-  published.
 - **Conventions page.** The user guide's Conventions page states the
   units, time bases and signs a program depends on: bare numbers are clock
   cycles and frequencies Hz, the drive axis of a complex amplitude,
@@ -2117,6 +2110,61 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Two capabilities for tones set while the QPU runs: `RUNTIME_FREQUENCY`
+  and `RUNTIME_PHASE`.** `Capability.RUNTIME_FREQUENCY`
+  (`"runtime_frequency"`) is a tone's frequency set from a value computed
+  while the QPU runs, and `Capability.RUNTIME_PHASE` (`"runtime_phase"`)
+  its phase likewise; they replace the one capability that covered both. A
+  pulse whose tone's frequency is known only at run time needs the first,
+  one whose phase is, the second. A tone that two arms of a branch leave
+  apart has neither known after the branch, so a frequency or a phase that
+  an outcome chooses needs both. The shipped reference controller
+  supports both. A controller or a system file that lists the old
+  `"runtime_frame_update"` is refused with a message naming the two new
+  values. The controller exports (`/1` and `cudaq-pulse.controller/2`) do
+  not change: a controller that supports both lists them as the one word
+  `"runtime_frame_update"`, in the place of the first, and one that supports
+  only one of them is refused for export with an `UnsupportedError`, as the
+  frozen formats cannot say so.
+
+- **`QuantumSystemMismatchError` between two quantum systems of one name says
+  what differs.** A kernel compiled for `transmon_surface17` with a control
+  system and called with qudits of a `transmon_surface17` without one said
+  "compiled for quantum system 'transmon_surface17' and got qudits of
+  'transmon_surface17'". It now names the difference (their layouts, their
+  qudits, couplings or calibration, or their control systems, down to the
+  first field that differs) and the fix: take the qudits from the quantum
+  system the kernel is compiled for. `QuantumSystem.coupling` says the same
+  of a qudit of another system of its name. The check is as strict as before.
+
+- **`get_calibration(gate)` is the one way to read a calibration, and
+  `replace(calibrations=...)` changes only the gates it names.** A qudit,
+  a coupling and a drive line have no `calibrations` view: read a qudit's
+  or a coupling's with `get_calibration(gate)`, which gives what is
+  published and derives the rest (on `transmon_surface17` an `X` published
+  without an amplitude reads with the pi amplitude its drive gives), and a
+  line's in a kernel with `line.get_calibration(gate)`.
+  `q.replace(calibrations={pulse.gates.READOUT: r})` changes the readout
+  and keeps every other calibration exactly as stored (an unpublished
+  amplitude stays derived); a gate mapped to `None` is dropped, and
+  dropping one that is not published changes nothing. `Coupling.replace`
+  does the same. `replace(calibrations={})` therefore now changes nothing;
+  to clear a set, map each of its gates to `None`. A gate dropped and set
+  again goes back to its place, and what a calibration made of a qudit or
+  coupling (its tuning, its charge coupling) stays with the changed set.
+  The constructors' `calibrations=` is still the whole set, and system
+  files hold calibrations as before.
+
+- **`sync()` of one line does nothing.** A line is already in step with
+  itself, so `sync(d)`, `sync([d])` and generic code such as
+  `sync(*[get_drive_line(q) for q in qudits])` given one qudit compile and
+  emit no `pulse.sync`; before, they were a `CompilationError`. `sync()`
+  with no lines is still an error, and so is a line passed twice
+  (`sync(d, d)`). The `pulse.sync` verifier accepts one line too and
+  refuses only a sync of none; MLIR read from text or bytecode
+  (`pulse.load`, calibration definitions of a system file) has each
+  one-line sync erased as it is read, so it schedules and exports as the kernel does, with no
+  sync record.
 - **Trajectories on a small coupled register take one dense product per
   step.** On a register of at most 128 levels whose mode-by-mode products
   take at least `dim * dim` multiplications per column (two modes with a

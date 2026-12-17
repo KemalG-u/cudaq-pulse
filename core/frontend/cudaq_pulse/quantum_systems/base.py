@@ -696,6 +696,81 @@ def _calibrations(given: Any, owner: str, allowed: Sequence[str]) -> Mapping[Any
     return _Calibrations(checked)
 
 
+# What ``replace(calibrations=changes)`` gives of *current*: the gates
+# *changes* names changed, a gate it maps to ``None`` dropped (a gate not
+# published is left so: dropping it changes nothing), every other gate kept
+# as it was, in its place. Unchanged, *current* itself, so that a copy keeps
+# what a calibration made of them.
+def _merged_calibrations(
+    current: Mapping[Any, Any], changes: Any, owner: str, allowed: Sequence[str]
+) -> Mapping[Any, Any]:
+    if isinstance(changes, _Calibrations) or not isinstance(changes, Mapping):
+        # A checked set is the package's own, made whole (a calibration
+        # applied to a system): it replaces them all.
+        return _calibrations(changes, owner, allowed)
+    dropped = set()
+    for key, value in changes.items():
+        if value is None:
+            gate, transition = key if key.__class__ is tuple else (key, _DEFAULT_TRANSITION)
+            name = _gate_name(gate, allowed)
+            if name not in allowed:
+                where = "a coupling's" if name in _COUPLING_GATES else "a qudit's"
+                raise InvalidValueError(
+                    f"{_gate_label(name)} is {where} calibration, not one of {owner}; "
+                    f"{owner} has calibrations of {', '.join(map(_gate_label, allowed))}"
+                )
+            dropped.add(_calibration_key(name, _transition(transition)))
+    given = _calibrations(
+        {key: value for key, value in changes.items() if value is not None}, owner, allowed
+    )
+    kept = [(key, given.get(key, value)) for key, value in current.items() if key not in dropped]
+    for key, value in given.items():
+        if key not in current:
+            # A gate new to the set goes where gate order puts it, so one
+            # dropped and set again is back in its place.
+            rank = _gate_rank(key)
+            at = next((i for i, (k, _) in enumerate(kept) if _gate_rank(k) > rank), len(kept))
+            kept.insert(at, (key, value))
+    merged = dict(kept)
+    if len(merged) == len(current) and all(
+        current.get(key, merged) is value for key, value in merged.items()
+    ):
+        return current
+    made = _Calibrations(merged)
+    held = getattr(current, "_content", None)
+    if held is not None and held.__class__ is not tuple and hasattr(held, "label"):
+        # What a calibration made of them (the qudit's circuit, the
+        # coupling's charge coupling) stays with the changed set.
+        from ._from_calibration import _marked_content
+
+        made._content = _marked_content(
+            made._content, tuple(held[2:]), held.calibration, held.label, held.value
+        )
+    return made
+
+
+# Where *key*, a gate or ``(gate, transition)``, comes in gate order.
+def _gate_rank(key: Any) -> tuple[int, tuple[int, int]]:
+    name, transition = key if key.__class__ is tuple else (key, _DEFAULT_TRANSITION)
+    return _GATES.index(name), transition
+
+
+# ``replace``'s *values* of *thing*, a qudit or a coupling, after
+# ``values.update(changes)``: its calibrations merged as ``replace`` merges
+# them (``_merged_calibrations``) where *changes* gives some.
+def _replaced_calibrations(thing: Any, values: dict[str, Any], changes: Mapping[str, Any]) -> None:
+    if "calibrations" not in changes:
+        return
+    allowed: Sequence[str]
+    if isinstance(thing, PhysicalQudit):
+        owner, allowed = f"qudit {thing.index}", _QUDIT_GATES
+    else:
+        owner, allowed = f"the coupling of qudits {values['qudits']}", _COUPLING_GATES
+    values["calibrations"] = _merged_calibrations(
+        thing._calibrations, changes["calibrations"], owner, allowed
+    )
+
+
 def _json_value(value: Any) -> bool:
     if value is None or value.__class__ in (str, int, float, bool):
         return True
@@ -935,9 +1010,9 @@ class PhysicalQudit(_QuditFields):
     ``DispersiveReadout``), or ``None`` when not given. ``calibrations=``
     gives the pulses it is tuned for, by gate: ``{pulse.gates.X:
     DragPulse(...), pulse.gates.READOUT: ReadoutPulse(...)}`` (a key
-    ``(gate, (lower, upper))`` for a transition other than (0, 1)),
-    ``calibrations`` gives them as published, and ``get_calibration`` reads
-    them, deriving what is not given. ``metadata`` is the user's own data
+    ``(gate, (lower, upper))`` for a transition other than (0, 1)), and
+    ``get_calibration`` reads them, deriving what is not given; it is the
+    one way to read a calibration. ``metadata`` is the user's own data
     (JSON values), which the library never reads, and which does not make
     a quantum system differ; values the library knows are fields, never metadata.
     ``tuning`` says how a pulse on the qudit's coupling line moves its
@@ -1080,10 +1155,15 @@ class PhysicalQudit(_QuditFields):
         self.__class__ = cls
 
     def replace(self, **changes: Any) -> Self:
-        """A copy with the fields *changes* names set to their values."""
+        """A copy with the fields *changes* names set to their values.
+        ``calibrations=`` changes only the gates it names and keeps the
+        rest: ``q.replace(calibrations={pulse.gates.READOUT: r})`` changes
+        the readout, and a gate mapped to ``None`` is dropped (one the qudit
+        does not publish stays so)."""
         values = {n: getattr(self, n) for n in _QuditFields.__slots__}
         values["calibrations"] = values.pop("_calibrations")
         values.update(changes)
+        _replaced_calibrations(self, values, changes)
         return type(self)(**values)
 
     __replace__ = replace
@@ -1097,18 +1177,6 @@ class PhysicalQudit(_QuditFields):
         """
         readout = self.readout
         return 0.0 if readout is None else readout._depletion_ns()
-
-    @property
-    def calibrations(
-        self,
-    ) -> Mapping[Gate | tuple[Gate, tuple[int, int]], DragPulse | ReadoutPulse]:
-        """The calibrations the qudit publishes, as ``calibrations=`` gives
-        them: by ``pulse.gates.Gate``, or by ``(gate, (lower, upper))`` for a
-        transition other than (0, 1); read-only. Only what is published:
-        ``get_calibration`` also derives the rest (``X90`` from ``X``, an
-        unpublished amplitude). ``replace(calibrations={**q.calibrations,
-        pulse.gates.X: pulse})`` changes one."""
-        return _by_gate(self._calibrations)
 
     if TYPE_CHECKING:
 
@@ -1295,6 +1363,7 @@ class _HeldQudit(PhysicalQudit):
         values = {n: getattr(self, n) for n in _QuditFields.__slots__}
         values["calibrations"] = values.pop("_calibrations")
         values.update(changes)
+        _replaced_calibrations(self, values, changes)
         return PhysicalQudit(**values)
 
     __replace__ = replace  # type: ignore[assignment]
@@ -1322,11 +1391,11 @@ class Coupling:
     ``strength_hz`` of ``None`` is one not measured yet: the system
     compiles, schedules and exports, and ``simulate`` refuses it.
     ``calibrations=`` gives the gates it is tuned for, ``{pulse.gates.CZ:
-    FluxCZ(...)}``, which ``calibrations`` gives back and ``get_calibration``
-    reads. ``control`` is what a pulse on the coupling's own coupling line
-    does: any callable of the amplitude (an offset from the idle point) that
-    gives the exchange in Hz, such as an ``ExchangeControl``, a ``Table`` or
-    a function; at amplitude 0 it gives ``strength_hz``.
+    FluxCZ(...)}``, which ``get_calibration`` reads. ``control`` is what a
+    pulse on the coupling's own coupling line does: any callable of the
+    amplitude (an offset from the idle point) that gives the exchange in Hz,
+    such as an ``ExchangeControl``, a ``Table`` or a function; at amplitude
+    0 it gives ``strength_hz``.
     ``charge_coupling_hz`` is the charge coupling g_c of a pair coupled
     through charge, whose exchange the two qudits' tunings make (their
     coupling lines reach it). A coupling has one of them, or neither. By
@@ -1454,23 +1523,20 @@ class Coupling:
         return _calibrated_charge_coupling(self)
 
     def replace(self, **changes: Any) -> Self:
-        """A copy with the fields *changes* names set to their values."""
+        """A copy with the fields *changes* names set to their values.
+        ``calibrations=`` changes only the gates it names and keeps the
+        rest; a gate mapped to ``None`` is dropped (one the coupling does
+        not publish stays so)."""
         values: dict[str, Any] = {
             "qudits": self.qudits,
             "strength_hz": self.strength_hz,
             "calibrations": self._calibrations,
         }
         values.update(changes)
+        _replaced_calibrations(self, values, changes)
         return type(self)(**values)
 
     __replace__ = replace
-
-    @property
-    def calibrations(self) -> Mapping[Gate | tuple[Gate, tuple[int, int]], FluxCZ]:
-        """The calibrations the coupling publishes, as ``calibrations=`` gives
-        them: by ``pulse.gates.Gate`` (``CZ``), or by ``(gate, (lower,
-        upper))`` for a transition other than (0, 1); read-only."""
-        return _by_gate(self._calibrations)
 
     def get_calibration(self, gate: Any, transition: tuple[int, int] = (0, 1)) -> FluxCZ:
         """The calibration of *gate* (``pulse.gates.CZ``) on the coupling; a

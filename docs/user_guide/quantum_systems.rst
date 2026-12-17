@@ -331,7 +331,9 @@ A ``Qudit`` names a carrier of one quantum system; it is identity, not location.
 kernel called with handles runs on their quantum system. Passing handles of two
 quantum systems to one call, or handles of another quantum system to a kernel compiled for
 one, raises ``QuantumSystemMismatchError``, and passing the same qudit twice raises
-``TypeError``.
+``TypeError``. When the two quantum systems share a name, the error says what
+differs between them, such as their layouts or their control systems: take
+the qudits from the quantum system the kernel is compiled for.
 
 Quantum systems compare by content: two quantum systems built from the same values are
 equal and share compiled kernels, but each is its own quantum system, so their
@@ -394,15 +396,20 @@ return a qubit from ``|2>`` to ``|1>`` before a herald or a reset:
        d = get_drive_line(q)
        drive(d, d.get_calibration(pulse.gates.X, transition=(1, 2)), tone=d.tones[(1, 2)])
 
-``calibrations`` of a ``PhysicalQudit`` or ``Coupling`` gives what it
-publishes and nothing derived, read-only and keyed as ``calibrations=``
-takes them, so a calibration step can change one and keep the rest:
+``get_calibration`` is the one way to read a calibration of a
+``PhysicalQudit`` or ``Coupling``: it gives what is published and derives
+the rest, so an ``X`` published without an amplitude reads with the pi
+amplitude its drive gives. ``replace(calibrations=...)`` changes only the
+gates it names and keeps every other calibration exactly as stored; a gate
+mapped to ``None`` is dropped, and dropping one that is not published
+changes nothing. The constructors' ``calibrations=`` is the whole set. A
+calibration step changes one and keeps the rest:
 
 .. code-block:: python
 
    q = qs.physical_qudits[4]
-   x = q.calibrations[pulse.gates.X]                          # a DragPulse, as published
-   tuned = q.replace(calibrations={**q.calibrations, pulse.gates.X: x.replace(amplitude=0.13)})
+   x = q.get_calibration(pulse.gates.X)                       # a DragPulse
+   tuned = q.replace(calibrations={pulse.gates.X: x.replace(amplitude=0.13)})
    qs = qs.replace(qudits={**qs.physical_qudits, 4: tuned})
 
 Tuning and coupling controls

@@ -657,9 +657,9 @@ def _probe_turned_by_an_outcome(q0, q1, q2):
 
 
 def test_a_probe_on_a_tone_an_outcome_turns_needs_runtime_tone_updates():
-    others = [c for c in pulse.Capability if c != pulse.Capability.RUNTIME_FRAME_UPDATE]
+    others = [c for c in pulse.Capability if c != pulse.Capability.RUNTIME_PHASE]
     lacking = _target(ControlSystem(controllers=[Controller(supports=others)]))
-    with pytest.raises(ControllerLimitError, match="needs 'runtime_frame_update'"):
+    with pytest.raises(ControllerLimitError, match="needs 'runtime_phase'"):
         _lowered(_probe_turned_by_an_outcome, lacking)
     _lowered(_probe_turned_by_an_outcome, _target(ControlSystem(controllers=[Controller()])))
 
