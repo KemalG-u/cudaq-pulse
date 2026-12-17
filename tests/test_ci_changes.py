@@ -237,6 +237,80 @@ def test_a_failed_build_leg_leaves_the_other_legs_tests_running():
     assert condition.startswith("${{ !cancelled() && "), condition
 
 
+def _job_text(workflow, job):
+    text = (_WORKFLOWS / workflow).read_text(encoding="utf-8")
+    start = text.index(f"\n  {job}:\n") + 1
+    end = re.search(r"(?m)^  [A-Za-z][\w-]*:\n", text[start + 1 :])
+    return text[start : start + 1 + end.start()] if end else text[start:]
+
+
+# Each test job's matrix of parts, (first, SHARDS): 0 is the leg's checks,
+# 1 to SHARDS its pytest suite (tests/_shard.py). macOS runners are few and
+# queue, so its leg has fewer parts.
+_SHARDED = {"test": (0, 16), "test-macos": (0, 8), "test-free-threaded": (1, 16)}
+
+
+@pytest.mark.parametrize("job", sorted(_SHARDED))
+def test_each_test_job_runs_every_part_of_its_leg_once(job):
+    text = _job_text("ci.yml", job)
+    first, count = _SHARDED[job]
+    assert re.search(r"(?m)^      SHARDS: (\d+)$", text).group(1) == str(count)
+    shards = re.search(r"(?m)^        shard: \[([\d, ]+)\]$", text).group(1)
+    assert [int(part) for part in shards.split(",")] == list(range(first, count + 1))
+    if first == 0:
+        assert "PART: ${{ matrix.shard == 0 && 'checks' || 'tests' }}" in text
+    # The parts' pytest runs take --shard I/SHARDS, and each part's times
+    # go to an artifact of its own.
+    ci = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    assert ci.count("format('{0}/{1}', matrix.shard, env.SHARDS)") == 2
+    assert ci.count('--shard="$SHARD"') == 2
+    assert ci.count("-${{ matrix.shard || 1 }}\n") == 2
+
+
+def test_a_pull_request_runs_no_macos_job():
+    """macOS runners are few and queue: a pull request runs the Linux legs
+    alone; a push to main, a manual run and the nightly run test macOS."""
+    jobs = _jobs("ci.yml")
+    macos = [job for job in jobs if "macos" in job]
+    assert macos == ["build-macos", "test-macos"]
+    plan = _ok().plan
+    for job in macos:
+        assert "github.event_name != 'pull_request'" in jobs[job][1], job
+        assert not plan(native=True, python=True, docs=True, pull_request=True)[job]
+        assert plan(native=True, python=True, docs=True, pull_request=False)[job]
+    nightly = (_WORKFLOWS / "property-nightly.yml").read_text(encoding="utf-8")
+    assert "  schedule:\n" in nightly
+    assert '{ platform: macos-aarch64, runner: macos-15, python: "3.12" }' in nightly
+
+
+def test_only_a_push_to_main_saves_the_compiler_cache():
+    """Every build restores main's last compiler cache; a pull request or a
+    manual run on a branch writes none (.github/actions/ccache)."""
+    action = (_ROOT / ".github" / "actions" / "ccache" / "action.yml").read_text(encoding="utf-8")
+    saves = action.split("- name: Save the compiler cache\n", 1)[1]
+    condition = " ".join(saves.split("uses:", 1)[0].split())
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in condition
+    assert action.count("actions/cache/save@") == 1
+    assert "actions/cache@" not in action
+    # Each build that compiles the package sets the cache up before it
+    # configures.
+    ci = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    for job in ("build", "build-free-threaded", "old-compilers", "perf-gate", "test-docs"):
+        text = _job_text("ci.yml", job) if job != "build" else ci[ci.index("\n  build:\n") :]
+        setup = text.index("uses: ./.github/actions/ccache\n")
+        assert "step: setup" in text[setup : setup + 120], job
+        build = min(text.index(word) for word in ("cmake", "perf-gate.py --build") if word in text)
+        assert setup < build, job
+    # The jobs that read another job's cache only print its hit rate.
+    for job in ("perf-gate-base", "test-docs"):
+        steps = _job_text("ci.yml", job).split("uses: ./.github/actions/ccache\n")[1:]
+        assert [step.split("\n")[1].strip() for step in steps] == ["step: setup", "step: save"], job
+        assert 'save: "false"' not in steps[0] and 'save: "false"\n' in steps[1], job
+    for job in ("build", "build-free-threaded", "old-compilers", "perf-gate"):
+        text = _job_text("ci.yml", job)
+        assert "step: save\n" in text and 'save: "false"' not in text, job
+
+
 def test_the_editor_types_check_runs_in_one_test_leg_from_a_fresh_environment():
     """It is steps of the legs' jobs (the build job's, which the test job
     runs too), so the summary waits for it with them: on the Linux x86-64,
@@ -465,9 +539,9 @@ def test_a_gpu_only_run_and_a_baseline_run_are_held_to_their_own_plans():
 
 
 def test_a_pull_request_is_held_to_one_job_per_leg():
-    # Its build jobs test the legs; the test jobs are skipped.
+    # Its build jobs test the Linux legs; the test jobs and macOS are skipped.
     python = _answers("python")
-    tests = ("test", "test-macos", "test-free-threaded")
+    tests = ("test", "test-macos", "test-free-threaded", "build-macos")
     legs = _results(tuple(job for job in _PYTHON_JOBS if job not in tests))
     assert _summary(legs, python, PULL_REQUEST="true").returncode == 0
     assert _summary(legs, python, PULL_REQUEST="false").returncode == 1

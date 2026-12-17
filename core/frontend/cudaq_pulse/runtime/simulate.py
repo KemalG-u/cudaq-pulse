@@ -1286,6 +1286,40 @@ def _warn_coarse_step(
     )
 
 
+class _Batch:
+    """Initial density matrices stacked (batch x dim x dim), which
+    ``simulate_map`` passes as ``initial_state`` so that one run of the
+    stepper evolves them all: only a program without measurements, calls
+    or expectations on the CPU backend is run so (``_simulate_compiled``);
+    any other refuses it with ``_UnbatchedError``, and its states run one by
+    one."""
+
+    __slots__ = ("states",)
+
+    def __init__(self, states: npt.NDArray[np.complex128]) -> None:
+        self.states = states
+
+
+class _UnbatchedError(Exception):
+    """A simulation that does not run a ``_Batch`` of states at once."""
+
+
+def _batch_refused(lowered: Any, backend: str) -> bool:
+    """Whether ``simulate_map`` runs the states of *lowered* one at a time
+    without trying a batch: on the GPU, and for a program that calls
+    functions, measures or takes expectations (what ``_simulate_compiled``
+    refuses a ``_Batch`` for), found from its module without a simulation.
+    A module that cannot say is tried; the simulation refuses it."""
+    if backend != "cpu" or bool(getattr(lowered, "classical", None)):
+        return True
+    try:
+        return lowered._module.next_measurement([]) is not None
+    except _ExpectationsHeldError:
+        return True
+    except Exception:
+        return False
+
+
 class _ExpectationsHeldError(Exception):
     """Raised by the walk of a program without expectations when the
     program takes one: ``_simulate_lowered`` then simulates it as
@@ -1553,6 +1587,11 @@ def _simulate_compiled(
             break
     functions = tuple(getattr(compiled, "classical", ()))
     tree = bool(functions) or readout != "ideal"
+    batch = isinstance(initial_state, _Batch)
+    if batch and (tree or backend != "cpu"):
+        # simulate_map's states run one at a time: refused before any module
+        # is made for them.
+        raise _UnbatchedError
     if functions:
         # Calls are bound one execution at a time, on the concrete module
         # with loops that hold calls unrolled.
@@ -1586,6 +1625,16 @@ def _simulate_compiled(
         # measurement, at the time the schedule gave it.
         module = module.resolve_selects()
         lock = threading.RLock()
+    if batch:
+        # A program that takes expectations, or measures before it ends,
+        # runs simulate_map's states one at a time: refused as soon as its
+        # module is chosen.
+        try:
+            found = module.next_measurement([])
+        except _ExpectationsHeldError:
+            raise _UnbatchedError from None
+        if found is not None and (t_end is None or found[4] <= t_end):
+            raise _UnbatchedError
     qudits = compiled.qudits
     if not qudits:
         raise InvalidValueError("the program uses no qudits; there is nothing to simulate")
@@ -1630,6 +1679,20 @@ def _simulate_compiled(
         raise InvalidValueError(f"t_end ({t_end}) must not precede t_start ({t_start})")
 
     dim = math.prod(dims)
+    if isinstance(initial_state, _Batch):
+        return _batched(
+            initial_state,
+            module,
+            dims,
+            qudits,
+            dt_ns,
+            base,
+            lock,
+            arguments,
+            cpu_backend=cpu_backend,
+            t_start=t_start,
+            t_end=t_end,
+        )
     state = _initial_state(initial_state, dim)
     if initial_state is None:
         state = _thermal_state(target, qudits, dims, state)
@@ -1716,6 +1779,41 @@ def _simulate_compiled(
         times_ns=(t_start, t_end),
         true_records=records,
         _states=[leaf for leaf, _, _ in leaves],
+    )
+
+
+def _batched(
+    batch: _Batch,
+    module: Any,
+    dims: tuple[int, ...],
+    qudits: tuple[int, ...],
+    dt_ns: float,
+    base: str,
+    lock: Any,
+    arguments: list[float],
+    *,
+    cpu_backend: Callable[..., _Backend],
+    t_start: float,
+    t_end: float,
+) -> SimulationResult:
+    """The states of *batch* evolved together over the program by the CPU
+    backend: its ``density_matrix`` stacks theirs, in order. A program that
+    measures before it ends, calls functions or takes expectations, and the
+    GPU backend, refused the batch before (``_simulate_compiled``)."""
+    dim = math.prod(dims)
+    if batch.states.shape[1:] != (dim, dim):
+        raise _UnbatchedError
+    engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
+    states = batch.states
+    if t_end > t_start:
+        states = engine.evolve(states, [], t_start, t_end)
+    return SimulationResult(
+        density_matrix=np.asarray(states),
+        dims=dims,
+        qudits=qudits,
+        measurements=[],
+        branches=[],
+        times_ns=(t_start, t_end),
     )
 
 
@@ -2021,6 +2119,8 @@ def _simulate_tree(
 
 
 def _initial_state(state: npt.ArrayLike | None, dim: int) -> npt.NDArray[np.complex128]:
+    if isinstance(state, _Batch):
+        raise _UnbatchedError
     if state is None:
         psi = np.zeros(dim, dtype=np.complex128)
         psi[0] = 1.0
@@ -2100,6 +2200,8 @@ def _bounded(state: Any, start: Any) -> bool:
     """Whether every entry of *state*, evolved from *start*, is finite and
     at most twice what evolution keeps it to: *start*'s trace bounds each
     entry of a density matrix, and its norm each of a vector."""
+    if start.ndim == 3:
+        return all(_bounded(s, s0) for s, s0 in zip(state, start, strict=True))
     if start.ndim == 1:
         bound = math.sqrt(float(np.vdot(start, start).real))
     else:
@@ -2405,12 +2507,35 @@ class _Stepper:
         adjoints = jumps.conj().transpose(0, 2, 1) if jumps is not None else None
         half_decay = 0.5 * self.decay if jumps is not None else None
 
-        def lindblad(r: Any, a: Any, b: Any) -> Any:
-            out = a @ r
-            out += r @ b
-            if jumps is not None:
-                out += (jumps @ r @ adjoints).sum(axis=0)
-            return out
+        # The Lindbladian chosen once, before the steps: without jumps; with
+        # them on one state, as one stack; on a batch of states
+        # (simulate_map), one jump at a time, so that no stack of a jump per
+        # state is formed.
+        if jumps is None or adjoints is None:
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                return out
+
+        elif rho.ndim == 2:
+            stacked, stacked_adjoints = jumps, adjoints
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                out += (stacked @ r @ stacked_adjoints).sum(axis=0)
+                return out
+
+        else:
+            pairs = list(zip(jumps, adjoints, strict=True))
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                for c, cd in pairs:
+                    out += c @ r @ cd
+                return out
 
         def sides(hs: Any) -> tuple[Any, Any]:
             if hs.ndim == 3 and hs.strides[0] == 0:
