@@ -326,6 +326,7 @@ def test_a_loop_that_states_its_period_keeps_it_and_the_next_loop_does_not(plain
     )
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("first", [None, 48], ids=["derived", "stated"])
 def test_two_loops_at_one_source_place_are_two_loops(plain, system, policy, first):
@@ -790,6 +791,7 @@ def _cz(shape: float = 0.0, cycles: int = 24) -> str:
     )
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("machine", ["undelayed", "coupler_delayed", "all_delayed", "own_timestep"])
 @pytest.mark.parametrize("policy", ["asap", "rcp"])
 def test_a_reshaped_flux_cz_equals_a_fresh_load(machine, policy, schedules):

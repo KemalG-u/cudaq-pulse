@@ -277,6 +277,7 @@ def with_calls(text: str, timed: bool) -> str:
     return text.replace("  func.func @main(", GATE + "  func.func @main(", 1)
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("machine", MACHINES)
 @pytest.mark.parametrize("policy", POLICIES)
 def test_calls_beside_a_coupling_line_are_written_out_and_delayed(policy, machine):

@@ -330,10 +330,18 @@ LINES = "!pulse.readout_line, !pulse.tone"
 LEVELS = "levels(%z, %z, %thr, %one, %z, %z)\n        : i64 -> !pulse.measurement"
 
 
-def _placed_by_values(offset: str, length: str, other: int) -> str:
+def _placed_by_values(offset: str, length: str, other: int, also_at: str | None = None) -> str:
     """Qudit 0's window at *offset* for *length* cycles (MLIR values, of
-    the constants and the values ``x`` and ``y``), and qudit 1's window of
-    30 cycles *other* cycles into a probe beside it."""
+    the constants and the values ``x`` and ``y``; ``"samples"``: weights
+    of 30 samples), and qudit 1's window of 30 cycles *other* cycles into a
+    probe beside it. With *also_at*, qudit 0's probe has a second window
+    of 30 cycles there."""
+    weights = (
+        f"pulse.custom_samples [{', '.join(['1.0'] * 30)}] : !pulse.waveform"
+        if length == "samples"
+        else f"pulse.square {length}, %one, %z : i64, f64, f64 -> !pulse.waveform"
+    )
+    second = "" if also_at is None else f"\n    %m2 = pulse.acquire %p, {also_at}, %wt, {LEVELS}"
     return f"""module attributes {{pulse.param_names = ["thr", "x", "y"]}} {{
   func.func @main(%thr: f64, %x: f64, %y: f64, %q0: !pulse.qudit, %q1: !pulse.qudit,
       %q2: !pulse.qudit) {{
@@ -342,6 +350,7 @@ def _placed_by_values(offset: str, length: str, other: int) -> str:
     %n = arith.constant 100 : i64
     %c30 = arith.constant 30 : i64
     %c90 = arith.constant 90 : i64
+    %c10 = arith.constant 10 : i64
     %other = arith.constant {other} : i64
     %a = arith.constant 0.1 : f64
     %z = arith.constant 0.0 : f64
@@ -350,9 +359,9 @@ def _placed_by_values(offset: str, length: str, other: int) -> str:
     %yi = arith.fptosi %y : f64 to i64
     %w = pulse.square %n, %a, %z : i64, f64, f64 -> !pulse.waveform
     %wt = pulse.square %c30, %one, %z : i64, f64, f64 -> !pulse.waveform
-    %wl = pulse.square {length}, %one, %z : i64, f64, f64 -> !pulse.waveform
+    %wl = {weights}
     %r1, %rt1, %p = pulse.probe %r, %w, %rt : {PROBED}
-    %m = pulse.acquire %p, {offset}, %wl, {LEVELS}
+    %m = pulse.acquire %p, {offset}, %wl, {LEVELS}{second}
     %s1, %st1, %p1 = pulse.probe %s, %w, %st : {PROBED}
     %m1 = pulse.acquire %p1, %other, %wt, {LEVELS}
     return
@@ -377,6 +386,10 @@ def _load(text: str, qpu: Any, **values: float) -> Any:
         ("%xi", "%c30", 110.0, 0.0, (110, 140)),
         # A length of the value y = 30 at offset 90: it spans 90 to 120.
         ("%c90", "%yi", 0.0, 30.0, (90, 120)),
+        # Weights of 30 samples at the offset x = 110.
+        ("%xi", "samples", 110.0, 0.0, (110, 140)),
+        # At x = 90 the window ends at 120, past its probe's end at 100.
+        ("%xi", "%c30", 90.0, 0.0, (90, 120)),
     ],
 )
 def test_a_window_placed_by_values_is_checked_at_its_place_once_they_are_bound(
@@ -409,6 +422,72 @@ def test_a_window_placed_by_values_is_checked_at_its_place_once_they_are_bound(
         x=x,
         y=y,
     )
+
+
+def test_a_probe_with_a_window_placed_by_values_holds_from_its_first_window(monkeypatch):
+    # Qudit 0's windows at 10 and, x = 110 placing it, at 110: they hold the
+    # detector from 10 to 140, and qudit 1's window at 120 meets them.
+    text = _placed_by_values("%xi", "%c30", 120, also_at="%c10")
+    lowered = _load(text, QPU, x=110.0, y=0.0)
+    refused = [
+        "detector 0: the acquisition window of qudit 1 at 120 starts before the detector is "
+        "free at 156 (the acquisition windows of qudit 0 at 10)"
+    ]
+    assert _walked(monkeypatch, lowered, SHARED, True) == refused
+    assert _detector(controller._native_check(lowered, SHARED)) == refused
+    with pytest.raises(ControllerLimitError) as error:
+        _load(text, _target(ControlSystem(controllers=[SHARED])), x=110.0, y=0.0)
+    assert _detector(error.value.violations) == refused
+
+
+def test_the_program_tree_places_a_window_as_detail_does():
+    from cudaq_pulse.backends import _program_tree
+
+    class Backend:
+        coupling_lines = False
+
+    lowered = _load(_placed_by_values("%xi", "%c30", 300, also_at="%c10"), QPU, x=110.0, y=0.0)
+    placed = sorted(
+        (w.window_start_cycles, w.window_cycles)
+        for w in lowered.detail().acquisitions
+        if w.probe.qudit == 0
+    )
+    assert placed == [(10, 30), (110, 30)]
+    nodes = _program_tree(Backend(), lowered)[1]
+    windows = {tuple(n[4:6]) for n in nodes if n[0] == "acquire" and n[2] == 0}
+    assert windows == set(placed)
+
+
+def test_a_rebind_moves_a_window_into_and_out_of_a_detector_s_hold():
+    # Qudit 1's window spans 120 to 150 and frees the detector at 166.
+    qpu = _target(ControlSystem(controllers=[SHARED]))
+    program = _load(_placed_by_values("%xi", "%c30", 120), qpu, x=200.0, y=0.0)
+    with pytest.raises(ControllerLimitError) as error:
+        program.rebind({"x": 110.0})
+    assert _detector(error.value.violations) == [
+        "detector 0: the acquisition window of qudit 1 at 120 starts before the detector is "
+        "free at 156 (the acquisition window of qudit 0 at 110)"
+    ]
+    moved = program.rebind({"x": 170.0})
+    assert moved.detail().acquisitions[0].window_start_cycles == 170
+
+
+@pytest.mark.parametrize("limits", [Controller(), SHARED])
+def test_a_window_placed_by_values_before_the_first_cycle_is_refused(limits):
+    # The scheduler places a probe for the offsets that are constants; x =
+    # -20 puts qudit 0's window 20 cycles before its probe at 0.
+    early = (
+        "the acquisition window of qudit 0 at -20 starts before the program's first cycle: "
+        "its probe starts at 0 and the offset is -20"
+    )
+    text = _placed_by_values("%xi", "%c30", 300)
+    lowered = _load(text, QPU, x=-20.0, y=0.0)
+    assert early in controller._native_check(lowered, limits)
+    assert early in check(lowered, limits)
+    with pytest.raises(ControllerLimitError) as error:
+        _load(text, _target(ControlSystem(controllers=[limits])), x=-20.0, y=0.0)
+    assert early in error.value.violations
+    _load(text, _target(ControlSystem(controllers=[limits])), x=0.0, y=0.0)
 
 
 READ = (

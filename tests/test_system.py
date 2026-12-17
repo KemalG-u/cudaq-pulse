@@ -217,6 +217,7 @@ def test_a_control_system_keeps_a_positive_finite_reference_clock(value):
 _CYCLE_COUNTS = ["instruction_cycles", "min_idle_cycles", "detector_recovery_cycles"]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("name", _CYCLE_COUNTS)
 @pytest.mark.parametrize(
     ("wrong", "error"),
@@ -1078,6 +1079,7 @@ def test_the_exports_of_a_programs_parts_scan_for_the_takers_of_its_answers_once
     assert len(scanned_lists) == 3 and scanned_lists[2] is events
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
 @pytest.mark.parametrize("kernel", [answered_before_a_loop, answered_in_each_iteration])
 def test_a_rolled_loop_on_two_controllers_that_branches_on_an_answer_schedules_as_unrolled(

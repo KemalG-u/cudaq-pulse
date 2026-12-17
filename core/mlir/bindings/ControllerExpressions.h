@@ -45,6 +45,14 @@ struct ControllerExpressions {
     return grid.plus(after, grid.times(grid.minus(after, before), times));
   }
 
+  /// Whether `op` is a pulse op that makes a waveform from operands, its
+  /// first one its duration or the waveform it follows.
+  static bool isWaveformOp(mlir::Operation *op) {
+    return op->getName().getDialectNamespace() == "pulse" &&
+           op->getNumOperands() > 0 && op->getNumResults() == 1 &&
+           mlir::isa<pulse::WaveformType>(op->getResult(0).getType());
+  }
+
   /// The cycles from its probe's start to the start and to the end of the
   /// window of `acquire`, as the program's numbers say once its values are
   /// bound: the op's own constants, else the arithmetic on constants its
@@ -65,14 +73,18 @@ struct ControllerExpressions {
       return {from, to};
     if (!from)
       from = whole(acquire.getOffset());
+    // The weights' length: samples' own, else a shape's duration as the
+    // program's values give it, through the waveform algebra; anything
+    // that is not a pulse waveform op says nothing.
     std::optional<int64_t> length;
-    for (mlir::Operation *op = acquire.getWeights().getDefiningOp();
-         op && op->getNumOperands() > 0;
+    for (mlir::Operation *op = acquire.getWeights().getDefiningOp(); op;
          op = op->getOperand(0).getDefiningOp()) {
       if (auto samples = mlir::dyn_cast<pulse::CustomSamplesOp>(op)) {
         length = samples.getDurationCycles();
         break;
       }
+      if (!isWaveformOp(op))
+        break;
       if (!mlir::isa<pulse::WaveformType>(op->getOperand(0).getType())) {
         length = whole(op->getOperand(0));
         break;

@@ -1228,7 +1228,8 @@ class Controller:
     offset or length the kernel's arguments give is checked at its place
     once they are bound, when the program loads; one placed only when the
     program runs (by a measurement's outcome) on a qudit with a detector is
-    refused, since its hold is not known. The check refuses
+    refused, since its hold is not known, and one the values place before
+    the program's first cycle is refused on any controller. The check refuses
     a readout or acquisition that starts while an earlier one on the same
     detector holds it on a path of the program they share (the two arms of
     one measured ``if`` share none). In rolled loops readouts and

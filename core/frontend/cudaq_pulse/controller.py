@@ -2881,7 +2881,9 @@ def _native_check(
             unresolved is not None,
         )
     if maybe and unresolved is not None:
-        unresolved.append("tone frequencies or waveform memory")
+        # Each under its own label: "tone frequencies or waveform memory",
+        # "acquisition windows".
+        unresolved.extend(maybe)
     # Any found sends the check to its walk, which counts the amplitudes too.
     if limits.max_amplitude is not None and not found:
         found.extend(_amplitude_violations(lowered, module, limits.max_amplitude, unresolved))
@@ -3042,6 +3044,40 @@ def _unknown_window(detector: int, event: Mapping[str, Any]) -> str:
         f"detector {detector}: the acquisition window of qudit {event['qudit']} anchored at "
         f"{event['start_cycles']}{_UNKNOWN_WINDOW}"
     )
+
+
+def _early_windows(
+    events: Sequence[Mapping[str, Any]],
+    unresolved: list[str] | None,
+    mine: Callable[[int], bool] | None = None,
+) -> list[str]:
+    """The acquisition windows of the timed probes of *events* (those
+    *mine* gives, when given) that start before the program's first cycle,
+    as the program's values place them: the scheduler and pulse-verify see
+    offsets that are constants only. With *unresolved*, a window whose
+    offset is not known yet is noted there instead; when one is not known
+    once the values are bound, the program places it when it runs, and the
+    detector check alone reads it."""
+    found: list[str] = []
+    for k, probe in enumerate(getattr(events, "raw", events)):
+        if probe["kind"] != "probe" or (mine is not None and not mine(k)):
+            continue
+        event = events[k]
+        start = event["start_cycles"]
+        if start is None or event["end_cycles"] is None:
+            continue
+        for w in event.get("acquisitions", ()):
+            offset = w["offset_cycles"]
+            if offset is None:
+                if unresolved is not None and "acquisition windows" not in unresolved:
+                    unresolved.append("acquisition windows")
+            elif start + offset < 0:
+                found.append(
+                    f"the acquisition window of qudit {event['qudit']} at {start + offset} "
+                    f"starts before the program's first cycle: its probe starts at {start} "
+                    f"and the offset is {offset}"
+                )
+    return found
 
 
 def _pairs(
@@ -3243,6 +3279,8 @@ def _violations(
             )
         elif unresolved is not None and used + unknown_stored > limits.waveform_memory_samples:
             unresolved.append("waveform memory")
+    if lowered._module.holds_probes():
+        found.extend(_early_windows(events, unresolved))
     if limits.detectors:
         by_acquirer: dict[int, list[Mapping[str, Any]]] = {}
         held_by: Iterable[Mapping[str, Any]] = timed

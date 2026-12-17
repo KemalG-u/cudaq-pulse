@@ -261,6 +261,7 @@ def test_export_samples_envelopes_at_a_multiple_of_the_clock():
         _program(sample_rate_ghz=1.5 * pulse.quantum_system().clock_ghz)
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize(
     ("rate", "error"),
@@ -910,6 +911,7 @@ def test_a_sample_rate_is_a_positive_number(rate):
 _COUNT_LIMITS = ["waveform_memory_samples", "max_frequencies_per_line", "max_pulses"]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("name", _COUNT_LIMITS)
 @pytest.mark.parametrize("wrong", [0, -1, 1.5, math.nan, math.inf, True, "2", 2 * pulse.ns])
 def test_a_count_limit_is_a_positive_int(name, wrong):

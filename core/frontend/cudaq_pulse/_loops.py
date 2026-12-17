@@ -24,6 +24,7 @@ from .controller import (
     _UNKNOWN_WINDOW,
     WaveformMemoryScope,
     _checks_pulse_lengths,
+    _early_windows,
     _exclusive,
     _holder,
     _lease,
@@ -1442,6 +1443,10 @@ def parts(
             )
         elif unresolved is not None and used + unknown_stored > limits.waveform_memory_samples:
             unresolved.append("waveform memory")
+    if lowered._module.holds_probes():
+        # A later copy of a probe starts later: its first copy's windows
+        # are the earliest.
+        found.extend(_early_windows(events, unresolved, mine))
     if limits.detectors:
         detectors = limits.detectors
         hold = limits.detector_recovery_cycles

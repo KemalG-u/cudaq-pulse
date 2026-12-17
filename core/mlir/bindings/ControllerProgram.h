@@ -2657,6 +2657,8 @@ struct ControllerLimitSpec {
   int64_t feedbackLatency = 0;
   bool answerTimeouts = true;
   std::set<std::string> timeoutFunctions;
+  /// Whether the program holds a pulse.probe: its windows are checked.
+  bool probes = false;
 };
 
 /// The key of `shape_key` in cudaq_pulse.controller: equal for waveforms
@@ -2778,7 +2780,7 @@ inline std::optional<WindowSpan> windowSpan(const ControllerRecord &r) {
       if (!span)
         span = WindowSpan{INT64_MAX, INT64_MIN, 0, true};
       ++span->windows;
-      if (!from || !to) {
+      if (!from || !to) [[unlikely]] {
         span->known = false;
         continue;
       }
@@ -2798,6 +2800,45 @@ inline std::string unknownWindow(int64_t detector, int64_t qudit,
          " has an offset or a length known only when the program runs; the "
          "controller holds a detector only for windows whose place the "
          "program's values give";
+}
+
+/// The violation of a window of a probe of qudit `qudit` at `probe` that
+/// starts `offset` cycles from it, before the program's first cycle.
+inline std::string earlyWindow(int64_t qudit, int64_t probe, int64_t offset) {
+  return "the acquisition window of qudit " + std::to_string(qudit) + " at " +
+         std::to_string(probe + offset) +
+         " starts before the program's first cycle: its probe starts at " +
+         std::to_string(probe) + " and the offset is " + std::to_string(offset);
+}
+
+/// The windows of the probes of `timed` among `records` that start before
+/// the program's first cycle, once the program's values place them (the
+/// scheduler and pulse-verify see offsets that are constants only),
+/// appended to `found`. With `unresolved`, a window whose offset the values
+/// give sets it instead; one placed only when the program runs says
+/// nothing here.
+[[gnu::noinline]] inline void
+earlyWindows(const std::vector<ControllerRecord> &records,
+             const std::vector<size_t> &timed, bool *unresolved,
+             std::vector<std::string> &found) {
+  for (size_t i : timed) {
+    const ControllerRecord &r = records[i];
+    auto probe = mlir::dyn_cast_if_present<pulse::ProbeOp>(r.op);
+    if (!probe)
+      continue;
+    for (mlir::Operation *user : probe.getProbe().getUsers())
+      if (auto acquire = mlir::dyn_cast<pulse::AcquireOp>(user)) {
+        std::optional<int64_t> from =
+            ControllerExpressions::windowCycles(acquire).first;
+        if (!from) {
+          if (unresolved && !ControllerWalk::fromRunTime(acquire.getOffset()))
+            *unresolved = true;
+          continue;
+        }
+        if (*r.start + *from < 0)
+          found.push_back(earlyWindow(r.qudit, *r.start, *from));
+      }
+  }
 }
 
 /// The readouts and acquisition windows of `timed` among `records` that
@@ -2877,7 +2918,8 @@ inline std::vector<std::string> checkControllerLimits(
     const std::vector<ControllerRecord> &records,
     const ControllerLimitSpec &limits, bool *unresolved = nullptr,
     const llvm::DenseMap<int64_t, llvm::SmallVector<mlir::Operation *, 2>>
-        *acquisitionsOfBranch = nullptr) {
+        *acquisitionsOfBranch = nullptr,
+    bool *windowsUnresolved = nullptr) {
   std::vector<std::string> found;
   std::vector<size_t> timed;
   int64_t played = 0;
@@ -3036,8 +3078,10 @@ inline std::vector<std::string> checkControllerLimits(
         *unresolved = true;
     }
   }
+  if (limits.probes) [[unlikely]]
+    earlyWindows(records, timed, windowsUnresolved, found);
   if (!limits.detectors.empty())
-    heldDetectors(records, timed, limits, unresolved, found);
+    heldDetectors(records, timed, limits, windowsUnresolved, found);
   if (limits.feedbackLatency)
     for (size_t i : timed) {
       const ControllerRecord &event = records[i];

@@ -8290,17 +8290,21 @@ public:
   /// two iterations and its last. `memory` is (samples, granule, shared,
   /// scaling, synthesized shapes, hold). With `resolve`, a value not known
   /// counts only where every value exceeds the limit, and the second result
-  /// says whether some value might; else it is false. A long loop whose
+  /// names what some value might exceed ("tone frequencies or waveform
+  /// memory", "acquisition windows"); else it is empty. A long loop whose
   /// iterations repeat out of step is left to the summarizing walk
   /// (ControllerWalk::declined): the messages are then one saying so.
-  std::pair<std::vector<std::string>, bool> controller_check(
-      int64_t issue, int64_t gap, int64_t samplesNum, int64_t samplesDen,
-      const std::tuple<int64_t, int64_t, bool, bool, std::vector<std::string>,
-                       bool> &memory,
-      int64_t maxFrequenciesPerLine, int64_t maxEvents,
-      const std::map<int64_t, int64_t> &detectors, int64_t detectorRecovery,
-      int64_t feedbackLatency, bool answerTimeouts,
-      const std::vector<std::string> &timeoutFunctions, bool resolve) {
+  std::pair<std::vector<std::string>, std::vector<std::string>>
+  controller_check(int64_t issue, int64_t gap, int64_t samplesNum,
+                   int64_t samplesDen,
+                   const std::tuple<int64_t, int64_t, bool, bool,
+                                    std::vector<std::string>, bool> &memory,
+                   int64_t maxFrequenciesPerLine, int64_t maxEvents,
+                   const std::map<int64_t, int64_t> &detectors,
+                   int64_t detectorRecovery, int64_t feedbackLatency,
+                   bool answerTimeouts,
+                   const std::vector<std::string> &timeoutFunctions,
+                   bool resolve) {
     ControllerWalk walk(*module_, ControllerWalk::Walk::Sampled);
     // A branch on a window waits for the window it reads (holdsProbe notes
     // which).
@@ -8310,8 +8314,9 @@ public:
     if (walk.declined)
       return {{"a long loop whose iterations repeat out of step is checked "
                "from its summarizing walk"},
-              false};
+              {}};
     ControllerLimitSpec limits;
+    limits.probes = walk.holdsProbe;
     limits.issue = issue;
     limits.gap = gap;
     limits.samplesNum = samplesNum;
@@ -8332,12 +8337,19 @@ public:
     limits.timeoutFunctions = {timeoutFunctions.begin(),
                                timeoutFunctions.end()};
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    bool unresolved = false;
+    bool unresolved = false, windows = false;
     auto found = checkControllerLimits(
         walk.result, limits, resolve ? &unresolved : nullptr,
         walk.acquisitionsOfBranch.empty() ? nullptr
-                                          : &walk.acquisitionsOfBranch);
-    return {std::move(found), unresolved};
+                                          : &walk.acquisitionsOfBranch,
+        resolve ? &windows : nullptr);
+    // What only some values would exceed, each under its own label.
+    std::vector<std::string> maybe;
+    if (unresolved)
+      maybe.push_back("tone frequencies or waveform memory");
+    if (windows)
+      maybe.push_back("acquisition windows");
+    return {std::move(found), std::move(maybe)};
   }
 
   /// What each float argument of `main` reaches, in argument order: a

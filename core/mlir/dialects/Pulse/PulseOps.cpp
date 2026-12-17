@@ -84,12 +84,17 @@ LogicalResult PulseDerivativeOp::verify() {
 // ===----------------------------------------------------------------------===//
 
 /// The length of `waveform` in cycles when its ops say: a shape's constant
-/// duration, or samples' own, through the waveform algebra.
+/// duration, or samples' own, through the waveform algebra. Anything that is
+/// not a pulse op making a waveform from operands says nothing.
 static std::optional<int64_t> cyclesOf(Value waveform) {
   for (Operation *op = waveform.getDefiningOp(); op;
        op = op->getOperand(0).getDefiningOp()) {
     if (auto samples = dyn_cast<CustomSamplesOp>(op))
       return samples.getDurationCycles();
+    if (op->getName().getDialectNamespace() != "pulse" ||
+        op->getNumOperands() == 0 || op->getNumResults() != 1 ||
+        !isa<WaveformType>(op->getResult(0).getType()))
+      return std::nullopt;
     if (!isa<WaveformType>(op->getOperand(0).getType())) {
       APInt cycles;
       if (matchPattern(op->getOperand(0), m_ConstantInt(&cycles)))

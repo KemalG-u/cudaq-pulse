@@ -64,7 +64,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   same detector, naming both, and checks a window the kernel's arguments
   place at its place once they are bound; a window on a qudit with a
   detector whose offset or length only a measurement's outcome gives is
-  refused. On a control system of several controllers,
+  refused. A window the values place before the program's first cycle is
+  refused too, naming its probe's start and the offset (the scheduler and
+  `pulse-verify` see offsets that are constants only). A probe plays its
+  qudit's tone on a shared readout line as a readout does, so it counts
+  against the line's `max_concurrent_tones`. On a control system of several controllers,
   a probe is its readout line's controller's, as a readout is: only that
   controller's program and detector check hold it.
 - **An Example for `classical.random_index`.** Its docstring shows a kernel
@@ -2113,6 +2117,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Trajectories on a small coupled register take one dense product per
+  step.** On a register of at most 128 levels whose mode-by-mode products
+  take at least `dim * dim` multiplications per column (two modes with a
+  coupling, such as a storage and a buffer), the trajectory stepper also
+  holds `H_eff` as dense matrices, forms it once per coefficient set of an
+  RK4 step and applies it in one matrix product wherever that, the forming
+  included, takes no more multiplications than the products mode by mode.
+  A detuned two-photon exchange of 8 x 3 levels takes one matrix product
+  per slope in place of nine; the results agree to rounding.
 - **`pulse.simulate_map` evolves its states together.** The L**2 states a
   map is built from run through one run of the CPU stepper, stacked along a
   batch axis, instead of one `simulate` each: the program is lowered and its
@@ -3192,6 +3205,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `blocks_on_calls`. On a control system of several controllers a probe
   counts on its readout line's controller only. Its windows, not its
   pulse, still hold the detector.
+- **A call in a loop in an arm of a branch on another controller's readout
+  waits for the outcome on the controllers it plays on.** Under `alap`, a
+  loaded function whose calls of a definition on lines of two controllers
+  sat in loops in such an arm fell back to the `asap` schedule: the loop's
+  rounds told the branch the call's start, not where it first needs each
+  controller's line. A readout after the branch then started where the
+  outcome arrived (66) instead of at the end of the program (244). A call
+  in an arm that changes a tone (an `rz` as a tone change alone, or a phase
+  shift before the pulse it turns) also changed the tone before the outcome
+  reached that tone's controller, in a loop or not; it now waits, as the
+  same change written in place does.
+
 - **A simulated readout counts the relaxation in its window once.** A
   simulation takes a readout's true level at the end of its window,
   relaxation in it included, and IQ points were drawn at that level: under

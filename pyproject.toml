@@ -360,5 +360,6 @@ markers = [
     "level2: exhaustive test: a sweep, a property test or a large program (--level 2)",
     "level3: fine detail or a long case (--level 3); not the nightly marker",
     "pairwise: run the all-pairs combinations of the stacked parametrize decorators (tests/_pairwise.py)",
+    "each_value: run combinations of the stacked parametrize decorators that hold each value of each (tests/_pairwise.py)",
     "quarantine: brittle test that runs and is reported but never fails the run (tests/_run.py)",
 ]
