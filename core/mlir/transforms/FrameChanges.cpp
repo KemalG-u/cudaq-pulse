@@ -4001,7 +4001,7 @@ struct PulseFrameChangesPass
           continue;
         llvm::SmallVector<mlir::Operation *> placed, own;
         copy.walk([&](mlir::Operation *op) {
-          if (isFrameChange(op) && !op->hasAttr("pulse.call_part"))
+          if (isFrameChange(op) && !op->getDiscardableAttr("pulse.call_part"))
             placed.push_back(op);
         });
         function.walk([&](mlir::Operation *op) {

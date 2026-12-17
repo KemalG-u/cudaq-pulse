@@ -173,8 +173,11 @@ static mlir::LogicalResult expandCall(pulse::CallOp call,
   }
   // Written out for the pass that places tone changes, each copy of a
   // placed operation says whose and which it is.
-  auto ordinal = mlir::dyn_cast_or_null<mlir::IntegerAttr>(
-      call->getDiscardableAttr("pulse.call_ordinal"));
+  mlir::IntegerAttr ordinal;
+  if (mlir::DictionaryAttr own = call->getDiscardableAttrDictionary();
+      !own.empty()) [[unlikely]]
+    ordinal = mlir::dyn_cast_or_null<mlir::IntegerAttr>(
+        own.get("pulse.call_ordinal"));
   int64_t nth = 0;
   mlir::IRMapping mapping;
   mapping.map(body.getArguments(), call.getArgs());
@@ -289,7 +292,8 @@ static mlir::LogicalResult expandAllCalls(
         for (pulse::CallOp call : calls) {
           // A call the pass that places tone changes stands in for, on its
           // copy of the module, stays a call there.
-          if (call->hasAttr("pulse.call_whole")) [[unlikely]] {
+          // Not an inherent attribute of the op: only its own are read.
+          if (call->getDiscardableAttr("pulse.call_whole")) [[unlikely]] {
             stay.insert(call.getCalleeAttr().getAttr());
             continue;
           }
