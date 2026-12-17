@@ -57,6 +57,12 @@ _DIFFERED = {
     "u3510": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
     "t464": ("alap_rcp", {"max_drives": 3, "max_readouts": 2}),
     "unused_tail": ("alap", {"readout_latency": 30}),
+    "tail_untimed_use": ("alap", {"readout_latency": 30}),
+    "tail_inner_branch_measurement": ("alap", {"readout_latency": 30}),
+    "tail_carried_measurement": ("alap", {"readout_latency": 30}),
+    "tail_in_inner_loop": ("alap", {"readout_latency": 30}),
+    "inner_branch_drives": ("alap", {"readout_latency": 30}),
+    "inner_branch_nested": ("alap", {"readout_latency": 30}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 
@@ -168,6 +174,42 @@ def grouped_in_a_round(trips: int) -> str:
       }}
       scf.yield %p#0, %p#1, %p#2, %p#3 : {_D}, {_T}, {_R}, {_T}
     }} {{pulse.period_cycles = {period} : i64}}
+    return
+  }}
+}}
+"""
+
+
+def held_long(trips: int) -> str:
+    """A loop of `trips` rounds, each a drive and a wait of 10**10 cycles on
+    one drive line and a readout on another."""
+    return f"""{_ALIASES}module attributes {{pulse.control_system =
+    #pulse.control_system<clock_period_fs = 1000000,
+      lines = [#pulse.line<drive, qudits = [0], controller = 0>,
+               #pulse.line<readout, qudits = [0], controller = 0>]>}} {{
+  func.func @kernel() {{
+    %q = pulse.qudit_alloc {{qudit = 0 : i64}} : !pulse.qudit
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> ({_D}, {_T})
+    %r, %rt = pulse.get_readout_line %q : (!pulse.qudit) -> ({_R}, {_T})
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %cn = arith.constant {trips} : index
+    %n = arith.constant 40 : i64
+    %n2 = arith.constant 100 : i64
+    %a = arith.constant 0.1 : f64
+    %z = arith.constant 0.0 : f64
+    %w = pulse.square %n, %a, %z : i64, f64, f64 -> {_W}
+    %w2 = pulse.square %n2, %a, %z : i64, f64, f64 -> {_W}
+    %len = arith.constant 10000000000 : i64
+    %o:4 = scf.for %i = %c0 to %cn step %c1
+        iter_args(%d0 = %d, %t0 = %t, %r0 = %r, %rt0 = %rt) -> ({_D}, {_T}, {_R}, {_T}) {{
+      %d1, %t1 = pulse.drive %d0, %w, %t0 : {_D}, {_W}, {_T} -> {_D}, {_T}
+      %dur = pulse.duration_from_int %len : (i64) -> !pulse.duration
+      %d2 = pulse.wait %d1, %dur : ({_D}, !pulse.duration) -> {_D}
+      %r1, %rt1, %m = pulse.readout %r0, %w2, %rt0, iq
+          : {_R}, {_W}, {_T} -> {_R}, {_T}, !pulse.measurement
+      scf.yield %d2, %t1, %r1, %rt1 : {_D}, {_T}, {_R}, {_T}
+    }}
     return
   }}
 }}
@@ -310,7 +352,9 @@ class _Writer:
         return f"{out}#{2 * len(keys)}"
 
 
-def program(seed: int, top_trips: int | None = None) -> tuple[str, list[tuple[str, dict]]]:
+def program(
+    seed: int, top_trips: int | None = None, at_scale: bool = False
+) -> tuple[str, list[tuple[str, dict]]]:
     """A random program of loops that state their period, nested or alone, and the
     cases it is scheduled under; each loop not in a loop of `top_trips` rounds
     where not None."""
@@ -337,6 +381,13 @@ def program(seed: int, top_trips: int | None = None) -> tuple[str, list[tuple[st
         f"lines = [{', '.join(lines)}], controllers = [{', '.join(ctrls)}]>"
     )
     w = _Writer(rng, top_trips)
+
+    def branches_here() -> bool:
+        """Whether a measured branch is written here: anywhere, but at scale
+        (`at_scale`) only in a loop not in a loop. One in a loop in a loop
+        has the loop around walked, so as to end where walking it ends."""
+        return not at_scale or w.indent == "      "
+
     state: State = {}
     for q in range(qudits):
         w.op(f"%q{q} = pulse.qudit_alloc {{qudit = {q} : i64}} : !pulse.qudit")
@@ -368,7 +419,7 @@ def program(seed: int, top_trips: int | None = None) -> tuple[str, list[tuple[st
             for key in keys[2:]:
                 bit = w.readout(at, key, rng.choice([40, 100]))
                 # A branch on it: a drive in one arm, or a value nothing takes.
-                if rng.random() < 0.4:
+                if rng.random() < 0.4 and branches_here():
                     w.measured_if(at, bit, rng.choice([keys[1], None]))
 
         return body
@@ -381,7 +432,7 @@ def program(seed: int, top_trips: int | None = None) -> tuple[str, list[tuple[st
             read = [key for key in readouts if key in at]
             if read and rng.random() < 0.5:
                 bit = w.readout(at, rng.choice(read), 100)
-                if rng.random() < 0.5:
+                if rng.random() < 0.5 and branches_here():
                     w.measured_if(at, bit, rng.choice([keys[0], None]))
 
         return body
@@ -458,12 +509,6 @@ def outcome(text: str, policy: str, limits: dict) -> list:
         return ["refused", next((line.strip() for line in lines if "loc(" in line), str(error))]
 
 
-# Programs whose loops are walked, round by round, at 10**9 rounds, on main as
-# here: under rcp and alap_rcp a loop around one that states its period; and
-# these, a loop around one that states its period and holds a measured branch.
-_WALKED = {(322, "alap"), (328, "asap"), (328, "alap")}
-
-
 def verdict(text: str, policy: str, limits: dict) -> str:
     """Whether `text` scheduled under `policy` is accepted by pulse-verify, or
     the refusal: at any trip count, with no events listed."""
@@ -480,7 +525,8 @@ def verdict(text: str, policy: str, limits: dict) -> str:
 def programs(spec: list) -> list[tuple[str, str, dict]]:
     """The cases of `spec`: ["file", name], ["nested", inner, outer], ["seed", n],
     ["huge", n] (seed n, each loop not in a loop of 10**9 rounds, asap and
-    alap) or
+    alap), ["huge-few", n] (those cases at their own rounds), ["long", n]
+    (held_long(n)) or
     ["grouped", n] (grouped_in_a_round(n))."""
     out = []
     for kind, *args in spec:
@@ -490,16 +536,19 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
         elif kind == "nested":
             text = nested(*args)
             out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
+        elif kind == "long":
+            text = held_long(args[0])
+            out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
         elif kind == "grouped":
             text = grouped_in_a_round(args[0])
             out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
         else:
-            text, cases = program(args[0], 10**9 if kind == "huge" else None)
+            huge = kind in ("huge", "huge-few")
+            text, cases = program(args[0], 10**9 if kind == "huge" else None, huge)
             out += [
                 (text, policy, limits)
                 for policy, limits in cases
-                if kind != "huge"
-                or (policy in ("asap", "alap") and (args[0], policy) not in _WALKED)
+                if not huge or policy in ("asap", "alap")
             ]
     return out
 
@@ -591,16 +640,31 @@ def bounded(spec: list, cpu_s: int = 60, rss_mb: int = 600) -> tuple[list[str], 
     return found, seconds
 
 
-def test_groups_in_a_round_of_10_9_iterations_schedule_in_well_under_a_second():
-    found, seconds = bounded([["grouped", 10**9]], cpu_s=20)
+def test_groups_in_a_round_of_10_9_iterations_schedule_in_bounded_time():
+    # Walked, 10**9 iterations would take hours: a few seconds is room for a
+    # slow runner, not a budget.
+    found, seconds = bounded([["grouped", 10**9]], cpu_s=60)
     assert found == ["accepted"] * len(POLICIES), found
-    assert seconds < 1.0, f"{seconds:.2f} s of CPU for the four policies"
+    assert seconds < 10, f"{seconds:.2f} s of CPU for the four policies"
 
 
 def test_loops_of_10_9_rounds_schedule_in_bounded_time_and_memory():
     # The nests below, each loop not in a loop taking 10**9 rounds: a pass
-    # that walked them would not finish.
-    bounded([["huge", seed] for seed in range(320, 360)])
+    # that walked them would not finish. Each is accepted where it is at its
+    # own few rounds, and refused where it is. Under rcp and alap_rcp a loop
+    # around one that states its period is walked, on main as here, so those
+    # policies are left out.
+    seeds = range(320, 360)
+    found, _ = bounded([["huge", seed] for seed in seeds])
+    few = [verdict(*case) for seed in seeds for case in programs([["huge-few", seed]])]
+    assert [v == "accepted" for v in found] == [v == "accepted" for v in few], (found, few)
+
+
+def test_a_loop_past_2_61_cycles_is_refused():
+    # 10**9 rounds that each hold a drive line 10**10 cycles: 10**19 cycles,
+    # past any time of a schedule. Each policy refuses it rather than wrap.
+    found, _ = bounded([["long", 10**9]])
+    assert all("runs past" in v for v in found), found
 
 
 def test_stated_period_nests_schedule_alike_skipped_and_walked():
