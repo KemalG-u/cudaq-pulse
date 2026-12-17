@@ -157,7 +157,7 @@ def held_back_in_some_rounds(q, r):
 @pytest.mark.parametrize(
     "body",
     [
-        pytest.param(shift_wait_drive_shift_back, marks=ON_MAIN),
+        shift_wait_drive_shift_back,
         pytest.param(sync_with_a_line_late_from_the_round_before, marks=ON_MAIN),
         held_back_beside_two_rounds,
         held_back_in_an_inner_loop,
@@ -169,12 +169,12 @@ def test_a_kept_retune_plays_as_written_out(body, policy):
     _assert_as_written_out(body, policy)
 
 
-@pytest.mark.parametrize("policy", _on_main(POLICIES, ("alap", "alap_rcp")))
+@pytest.mark.parametrize("policy", POLICIES)
 def test_a_stated_period_retune_plays_as_its_rounds_written_out(policy):
     _assert_as_written_out(held_back_beside_a_stated_period, policy, beside_a_period_written_out)
 
 
-@pytest.mark.parametrize("policy", _on_main(POLICIES, ("asap", "rcp", "alap_rcp")))
+@pytest.mark.parametrize("policy", _on_main(POLICIES, ("rcp", "alap_rcp")))
 def test_a_retune_held_back_in_some_rounds_only_plays_as_written_out_or_is_refused(policy):
     # Written out, the first changes wait for the tone and the later ones do
     # not: no one time in a round places them all. The kept loop either
@@ -213,7 +213,6 @@ def branch_then_early_retune(a, b, c):
     sync(da, db, dc, rb)
 
 
-@ON_MAIN
 def test_every_cut_after_a_branch_then_a_retuning_loop_keeps_the_phases():
     lowered = pulse.compile(
         branch_then_early_retune, quantum_system=LADDER, control_system=THREE, schedule="asap"
