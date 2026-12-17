@@ -26,7 +26,7 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 from cudaq_pulse import InvalidValueError
-from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, square, sync
+from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, square, sync, wait
 
 from tests import _print_cases as cases
 from tests.test_api_docs import PUBLIC_MODULES
@@ -60,6 +60,26 @@ def test_a_program_prints_one_line_for_repr_and_a_timeline_for_print():
     assert "D1 drive   L0" in text and "D1 readout L1" in text
     assert "1 pulse, 500 ns busy" in text
     assert str(program) == format(program, "")
+
+
+@pulse.kernel
+def _settle(q, t: float):
+    d = get_drive_line(q)
+    drive(d, square(40, 0.2))
+    wait(d, t)
+    drive(d, square(40, 0.2))
+
+
+def test_a_program_checked_per_call_keeps_its_kernel_name():
+    # A float wait under a control system: each call is checked by the
+    # controller (_CheckedPerCall), a program object made after the compile.
+    qs = cases.system_with_control()
+    lowered = pulse.compile(_settle, quantum_system=qs).lower(qs.qudits[0], 100.0)
+    assert type(lowered.generic).__name__ == "_CheckedPerCall"
+    assert repr(lowered.generic) == (
+        "<ScheduledKernel _settle on transmon_surface17: 1 qudit, 6 ops, parameters t>"
+    )
+    assert repr(lowered) == "<ScheduledKernel _settle on transmon_surface17: 1 qudit, 6 ops>"
 
 
 def test_every_public_type_has_its_own_repr_and_str():
@@ -354,6 +374,8 @@ def test_a_million_shots_print_from_a_bounded_number_of_them():
     assert _Branches.reads == [slice(None, _text._SHOTS)], _Branches.reads
     assert "  7 " not in text and "(5," not in text
     assert f"of the first {_text._SHOTS:,}" in text and "1,000,000" in text
+    assert f"(the likeliest of the first {_text._SHOTS:,} of 1,000,000)" in text
+    assert "more of those read" in text
     assert took < 2.0, f"{took:.2f} s"
 
     # An emulation's calls: those of the first _CALLS shots are read.

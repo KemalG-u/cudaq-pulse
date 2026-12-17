@@ -1039,10 +1039,6 @@ class ScheduledKernel(_Printable):
         # their ``_load._Read`` with the state its rebinds share); unset for
         # a compiled one.
         "_loaded_from",
-        # The name of the kernel it was compiled from (or the function it
-        # was loaded as), for its repr; unset on a call's view, which reads
-        # its generic module's.
-        "_name",
     )
 
     # Its controllers' clocks, when one is not the program clock or they
@@ -1065,7 +1061,6 @@ class ScheduledKernel(_Printable):
     _export_parts: _Parts
     _programs: tuple[tuple[ScheduledKernel, ...], tuple[int, ...]]
     _loaded_from: Any
-    _name: str
     # Whether its calls take the module kept for their lengths
     # (``_kept_lengths``).
     _takes_kept: ClassVar[bool] = False
@@ -2105,6 +2100,9 @@ def _build(
 
     metrics = CompileMetrics(quantum_system=target.name)
     name = getattr(fn, "__name__", "kernel")
+    # For the program's repr: every program made from this one shares its
+    # metrics, or copies this with op_count.
+    metrics._name = name  # type: ignore[attr-defined]
     t0 = time.perf_counter()
     machine = options.machine
     builder = PackedIRBuilder(
@@ -2422,7 +2420,6 @@ def _build(
         lowered.classical = called = _ClassicalFunctions(calls)
         called.routes = builder.routes  # type: ignore[assignment]
     lowered.runtime_selects = runtime_selects
-    lowered._name = name
     if role is not None:
         role.slots = slots
         role.lines = builder.used_slots
@@ -3104,6 +3101,7 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
     old = lowered.metrics
     metrics = CompileMetrics(quantum_system=old.quantum_system)
     metrics.op_count = old.op_count
+    metrics._name = getattr(old, "_name", "program")  # type: ignore[attr-defined]
     metrics.schedule_ms = (time.perf_counter() - t0) * 1000
     metrics.total_ms = metrics.schedule_ms
     from ._programs import _ClockedLowered

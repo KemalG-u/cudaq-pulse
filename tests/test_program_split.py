@@ -309,6 +309,11 @@ def test_a_program_too_long_for_a_line_is_split_into_programs_that_fit():
     ).lower(Q[0], Q[1], 1000)
     programs = lowered.programs
     assert len(programs) > 1
+    # Each part keeps the kernel's name; the op count is the whole program's.
+    assert repr(lowered) == "<ScheduledKernel rounds_of on ladder:256: 2 qudits, 12 ops>"
+    assert repr(programs[1]) == (
+        "<ScheduledKernel rounds_of on ladder:256: 2 qudits, a part of the split program>"
+    )
     assert lowered.program_starts[0] == 0
     assert list(lowered.program_starts) == sorted(lowered.program_starts)
     # Each fits: compiling it alone for the controller refuses nothing.

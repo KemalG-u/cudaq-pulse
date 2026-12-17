@@ -48,6 +48,7 @@ ends: the tone's phase there depends on the outcomes.
 from __future__ import annotations
 
 import bisect
+import copy
 import math
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
@@ -175,12 +176,16 @@ def window(
         ) from None
     # On the whole program's clocks: a controller's timestep holds for each
     # program, which starts on it (every cut is on it).
+    # The whole program's metrics, marked as a part's: its repr leaves out
+    # the op count, which is the whole program's.
+    metrics = copy.copy(lowered.metrics)
+    metrics._part = True  # type: ignore[attr-defined]
     return _lowered(
         made,
         lowered.clocks,
         None,
         quantum_system=lowered.quantum_system,
-        metrics=lowered.metrics,
+        metrics=metrics,
         parameters=(),
         qudits=lowered.qudits,
         options=lowered.options,

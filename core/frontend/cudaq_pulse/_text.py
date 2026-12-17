@@ -658,14 +658,9 @@ def _brief(names: Sequence[str], most: int = 40, dash: str = "-") -> str:
 
 def kernel_name(program: Any) -> str:
     """The name of the kernel a scheduled program was compiled from (or the
-    function it was loaded as), kept at compile time; a call's view reads
-    its generic module's."""
-    while program is not None:
-        try:
-            return str(program._name)
-        except AttributeError:
-            program = getattr(program, "_generic", None)
-    return "program"
+    function it was loaded as), kept on its metrics at compile time: every
+    program made from it shares them, or copies the name with them."""
+    return str(getattr(getattr(program, "metrics", None), "_name", "program"))
 
 
 # Each program's walk, made by its first print: a program does not change.
@@ -837,8 +832,12 @@ def _short_program(program: Any) -> str:
     system = program.quantum_system
     name = kernel_name(program)
     parts = [count(len(program.qudits), "qudit")]
-    ops = program.metrics.op_count
-    if ops:
+    metrics = program.metrics
+    ops = metrics.op_count
+    if getattr(metrics, "_part", False):
+        # A part of a split program: the count is the whole program's.
+        parts.append("a part of the split program")
+    elif ops:
         parts.append(count(ops, "op"))
     if program.parameters:
         parts.append("parameters " + ", ".join(program.parameters))
@@ -1115,7 +1114,7 @@ def _iq(wave: Mapping[str, Any], cycles: int, s: Style, unit: str = "cycles") ->
         # its whole multiples of n.
         step = 1
         while cycles > step * _SAMPLES:
-            step *= 5 if str(step)[0] == "2" else 2
+            step = step * 5 // 2 if str(step)[0] == "2" else step * 2
         samples = sample_waveform(wave, cycles - cycles % step, 1 / step)
     except Exception:  # noqa: BLE001 - a custom waveform is not sampled here
         return ["  (no samples: the waveform is computed when the program runs)"]
@@ -2005,7 +2004,10 @@ def _draw_result(r: Any, s: Style) -> list[str]:
     every = r.branches
     read = every[:_SHOTS] if len(every) > _SHOTS else every
     if read and (len(every) > 1 or r.measurements):
-        out.append(f"branches ({len(every):,}, by probability)")
+        if read is every:
+            out.append(f"branches ({len(every):,}, by probability)")
+        else:
+            out.append(f"branches (the likeliest of the first {len(read):,} of {len(every):,})")
         limit = len(read) if s.full else 8
         top = heapq.nlargest(
             limit,
@@ -2015,10 +2017,12 @@ def _draw_result(r: Any, s: Style) -> list[str]:
         for b in top:
             out.append("  " + _branch_text(b, g))
         if len(read) > len(top):
-            rest = math.fsum(b.probability for b in read) - math.fsum(b.probability for b in top)
-            out.append(f"  {g['ell']} {len(read) - len(top):,} more, probability {rest:.5f}")
-        if read is not every:
-            out.append(f"  {g['ell']} the first {_SHOTS:,} branches read of {len(every):,}")
+            rest = max(
+                0.0,
+                math.fsum(b.probability for b in read) - math.fsum(b.probability for b in top),
+            )
+            more = "more" if read is every else "more of those read"
+            out.append(f"  {g['ell']} {len(read) - len(top):,} {more}, probability {rest:.5f}")
     return out
 
 

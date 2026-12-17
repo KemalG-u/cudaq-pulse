@@ -583,6 +583,8 @@ def load(
         # module: the export gives each as a frame update.
         bound.mark_frame_updates()
         metrics = CompileMetrics(quantum_system=target.name)
+        # The name its repr gives: the function it was loaded as.
+        metrics._name = entry  # type: ignore[attr-defined]
         # The values that set no length stay the function's float arguments.
         kept: tuple[str, ...] = tuple(bound.param_names()) if numbers else ()
         program = _lowered(
@@ -595,7 +597,6 @@ def load(
             qudits=tuple(sorted(carriers)),
             options=options,
         )
-        program._name = entry
         if stated:
             called = _ClassicalFunctions(stated)
             called.routes = routes
