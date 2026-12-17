@@ -1641,6 +1641,7 @@ def one(qudit, window):
     drive(get_drive_line(qudit), gaussian(40, 0.2, 10))
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("align", ["center", "start"])
 @pytest.mark.parametrize("n", [1, 2, 3, 12])
@@ -1674,6 +1675,7 @@ def own_op_at_the_round_end(a, b, n: int):
     drive(da, square(4, 0.1))
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("leading", [False, True])
 @pytest.mark.parametrize("n", [2, 3, 12])

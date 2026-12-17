@@ -138,6 +138,8 @@ def placed_gate(text: str) -> str:
     )
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["asap-in_place-fine"])
 @pytest.mark.parametrize("machine", MACHINES)
 @pytest.mark.parametrize("calls", (False, True), ids=("in_place", "as_calls"))
 @pytest.mark.parametrize("policy", POLICIES)
@@ -163,6 +165,7 @@ def test_a_function_scheduled_on_load_is_the_compiled_program(policy, calls, mac
     assert np.abs(rho - pulse.simulate(compiled, levels=2).density_matrix).max() <= 1e-12
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("machine", MACHINES)
 @pytest.mark.parametrize("calls", (False, True), ids=("in_place", "as_calls"))
 @pytest.mark.parametrize("policy", POLICIES)

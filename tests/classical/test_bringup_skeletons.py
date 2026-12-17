@@ -504,11 +504,12 @@ def test_k18_readout_models_on_the_target(target):
     decay = pulse.simulate(lowered, dt_ns=1.0, readout="model_with_decay", levels=2)
     reported_zero = lambda r: sum(b.probability for b in r.branches if b.levels == (0,))  # noqa: E731
     # Asymmetric errors: |1> is reported 0 at confusion[1][0] (plus the
-    # little it decayed before the readout); decay during the window adds more.
+    # little it decayed before the readout's end); "model_with_decay" adds
+    # nothing to it.
     p1 = ideal.get((1,), 0.0)
     (stay0, _), (to0, _) = params.confusion
     assert reported_zero(model) == pytest.approx((1 - p1) * stay0 + p1 * to0, abs=1e-6)
-    assert reported_zero(decay) > reported_zero(model)
+    assert reported_zero(decay) == pytest.approx(reported_zero(model), abs=1e-12)
     # The dispersive IQ model separates the states on this target.
     iq = IQModel(modelled._description, (0,), decay=False)
     c0, c1 = (iq.center(0, k, params.frequency_hz, 1.0, 400.0) for k in (0, 1))

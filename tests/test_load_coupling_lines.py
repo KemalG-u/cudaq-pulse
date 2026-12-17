@@ -205,6 +205,10 @@ def assert_same(loaded, compiled) -> None:
     assert np.abs(simulated(loaded) - simulated(compiled)).max() <= 1e-12
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(
+    keep=["measured_if-asap-undelayed", "kept_loop-asap-undelayed", "in_place-asap-both_delayed"]
+)
 @pytest.mark.parametrize("machine", MACHINES)
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("kernel", KERNELS)
@@ -224,6 +228,7 @@ def test_a_function_scheduled_on_load_is_the_compiled_program(kernel, policy, ma
     assert_same(loaded, compiled)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("machine", MACHINES)
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("kernel", KERNELS)

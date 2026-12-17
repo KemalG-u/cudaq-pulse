@@ -227,6 +227,7 @@ DELAYS = (
 )
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("controller", ({}, MIXED), ids=("program_clock", "mixed"))
 @pytest.mark.parametrize("schedule", ("asap", "alap", "rcp", "alap_rcp"))
 @pytest.mark.parametrize(

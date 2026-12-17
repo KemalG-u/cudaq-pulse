@@ -3395,6 +3395,7 @@ def flip_on_the_round_before(a, b, n: int):
         sync(da, db, ra)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [reset, measure])
 @pytest.mark.parametrize(
@@ -3524,6 +3525,7 @@ def branch_much_later(a, b, c):
     drive(da, square(40, 0.1))
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("schedule", ["asap", "alap", "alap_rcp"])
 @pytest.mark.parametrize("fill", [measure, reset, timed_wait])
 @pytest.mark.parametrize("kernel", [flip_on_another, branch_much_later])

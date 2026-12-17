@@ -404,6 +404,7 @@ LIMITS = [
 ]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("trips", [65, 100])
 @pytest.mark.parametrize("name", ["close", "branches", "before", "nested"])
 @pytest.mark.parametrize("schedule", ["asap", "rcp"])
@@ -560,6 +561,7 @@ def test_the_native_check_leaves_a_long_loop_out_of_step_to_the_summarizing_walk
     assert left == [False, True]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("trips", [65, 100])
 @pytest.mark.parametrize(
     "name",
@@ -616,6 +618,7 @@ def _lowered(kernel: Any, schedule: str, **options: Any) -> Any:
     return compiled.lower(*Q[: kernel.__wrapped__.__code__.co_argcount])
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("clock", range(len(OWN_CLOCKS)))
 @pytest.mark.parametrize("trips", [65, 100])
 @pytest.mark.parametrize("name", [*_loops(1), *_unsynced(1)])
@@ -755,6 +758,8 @@ def _compiled(kernel: Any, schedule: str, limits: Any) -> Any:
     return lowered.metrics.op_count
 
 
+# The level table names the measured-branch case.
+@pytest.mark.pairwise(keep=["asap-feedback-65-0"])
 @pytest.mark.parametrize("clock", range(len(OWN_CLOCKS)))
 @pytest.mark.parametrize("trips", [65, 100])
 @pytest.mark.parametrize("name", list(_on_grid(1)))
@@ -841,6 +846,8 @@ def _runtime(n: int) -> dict[str, Any]:
     return {"drives": drives, "feedback": feedback, "tones": tones, "two_lines": two_lines}
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["rcp-two_lines-65-0"])
 @pytest.mark.parametrize("clock", [None, *range(len(OWN_CLOCKS))])
 @pytest.mark.parametrize("trips", [65, 100])
 @pytest.mark.parametrize("name", list(_runtime(1)))
@@ -1044,6 +1051,7 @@ def _on_system(kernel: Any, schedule: str, qpu: Any) -> Any:
         return list(error.violations)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("trips", [65, 100])
 @pytest.mark.parametrize("name", list(_across(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])

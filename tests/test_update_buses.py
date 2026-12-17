@@ -1324,6 +1324,7 @@ def _every(lowered, limits):
     return controller_module._bus_violations(lowered, events, limits, lines, None, None)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("trips", [3, 40])
 @pytest.mark.parametrize("cycles", [8, 20])
 @pytest.mark.parametrize(

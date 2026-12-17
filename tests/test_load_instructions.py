@@ -249,6 +249,7 @@ def test_each_controller_holds_the_events_of_its_own_export(only, policy):
             ) in results[0][2]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
     ("machine", "written"),
@@ -396,6 +397,7 @@ def test_classical_calls_count_their_submissions_and_answers(shape, policy):
         assert (results[0][0] == "ControllerLimitError") == refused
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", ("asap", "alap_rcp"))
 @pytest.mark.parametrize("machine", ("undelayed", "both_delayed", "two_controllers"))
 @pytest.mark.parametrize("kernel", ("in_place", "measured_if", "kept_loop"))

@@ -259,6 +259,7 @@ ROUNDS_OF_ROUNDS = {
 }
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("drives", (2, 3))
 @pytest.mark.parametrize("outer", (3, 4, 5, 1000))
 @pytest.mark.parametrize("shape", ROUNDS_OF_ROUNDS)

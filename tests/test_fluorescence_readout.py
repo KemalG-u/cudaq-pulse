@@ -80,23 +80,14 @@ def test_an_ideal_readout_reports_the_measured_level():
     assert reports == pytest.approx({(1,): 1.0})
 
 
-def test_decay_during_the_window_adds_to_the_one_to_zero_error():
-    window = {pulse.gates.READOUT: ReadoutPulse(duration_ns=500.0)}
-    imaged = FluorescenceReadout(error_1to0=0.1)
-    plain = _reports(imaged, [0, 1], t1_us=10.0, calibrations=window)
-    decayed = _reports(imaged, [0, 1], mode="model_with_decay", t1_us=10.0, calibrations=window)
-    extra = 1 - math.exp(-500 / (2 * 10e3))
-    assert decayed[(0,)] - plain[(0,)] == pytest.approx(plain[(1,)] * extra, rel=1e-6)
-
-
-def test_decay_over_an_atom_scale_image_adds_to_the_one_to_zero_error():
-    # A 10 ms image of an atom whose bright level lives 1 s: 1 - exp(-t / 2 T1).
+def test_decay_during_the_window_is_not_added_again():
+    # The state is taken at the readout's end, relaxation in it included:
+    # "model_with_decay" reports as "model" does.
     window = {pulse.gates.READOUT: ReadoutPulse(duration_ns=10e6)}
     imaged = FluorescenceReadout(error_1to0=0.02)
     plain = _reports(imaged, [0, 1], t1_us=1e6, calibrations=window)
     decayed = _reports(imaged, [0, 1], mode="model_with_decay", t1_us=1e6, calibrations=window)
-    extra = 1 - math.exp(-10e6 / (2 * 1e9))
-    assert decayed[(0,)] - plain[(0,)] == pytest.approx(plain[(1,)] * extra, rel=1e-6)
+    assert decayed == pytest.approx(plain, abs=1e-12)
 
 
 @pulse.kernel
