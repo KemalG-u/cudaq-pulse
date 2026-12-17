@@ -2030,7 +2030,7 @@ class _SeenBy(Sequence[dict[str, Any]]):
 def _timed_by_controller(
     events: Sequence[dict[str, Any]], owners: Sequence[int | None], count: int
 ) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
-    """For each of *count* controllers, the timed drives, readouts and plays
+    """For each of *count* controllers, the timed drives, readouts, probes and plays
     of *events* it sees (``_SeenBy``), in order; and the answers."""
     from .controller import _PLAYED as TIMED
 
@@ -2041,7 +2041,7 @@ def _timed_by_controller(
         if kind in TIMED:
             if e["end_cycles"] is None:
                 continue
-            if kind in _PLAYED:
+            if kind in _OWNED:
                 owner = owners[e["line"]]
                 if owner is not None:
                     timed[owner].append(e)
@@ -2760,7 +2760,7 @@ class ControlSystem:
         found: list[str] = []
         uncertainty: list[Fraction] | None = None
         for event in events:
-            if event["kind"] not in _PLAYED:
+            if event["kind"] not in _OWNED:
                 continue
             user = owners[event["line"]]
             if user is None or event["start_cycles"] is None:
@@ -2838,7 +2838,7 @@ class ControlSystem:
             return []
         by_line: dict[int, list[Mapping[str, Any]]] = {}
         for event in events:
-            if event["kind"] in _PLAYED and event["start_cycles"] is not None:
+            if event["kind"] in _OWNED and event["start_cycles"] is not None:
                 by_line.setdefault(event["line"], []).append(event)
         for items in by_line.values():
             items.sort(key=lambda e: (e["start_cycles"], e["index"]))

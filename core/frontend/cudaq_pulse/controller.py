@@ -223,7 +223,10 @@ _AMPLITUDES: Mapping[str, tuple[int, ...]] = MappingProxyType(
 _AMPLITUDE_NAMES: Mapping[str, frozenset[str]] = MappingProxyType(
     {shape: frozenset(_PARAMETERS[shape][i] for i in at) for shape, at in _AMPLITUDES.items()}
 )
-_PLAYED = frozenset({"drive", "readout", "play"})
+# The events that play a pulse on a line, as the native check counts them:
+# a probe plays one as a readout does (its windows, not its pulse, hold a
+# detector).
+_PLAYED = frozenset({"drive", "readout", "probe", "play"})
 # The keys a format /2 waveform has beside its expression.
 _IDS = ("id", "shape_id")
 
@@ -3262,7 +3265,7 @@ def _violations(
                         found.append(_unknown_window(limits.detectors[probe["qudit"]], lease))
                     continue
                 leased.append(lease)
-            held_by = [*timed, *leased]
+            held_by = [*(e for e in timed if e["kind"] != "probe"), *leased]
         for event in held_by:
             if event["kind"] in ("readout", "probe") and event["qudit"] in limits.detectors:
                 by_acquirer.setdefault(limits.detectors[event["qudit"]], []).append(event)

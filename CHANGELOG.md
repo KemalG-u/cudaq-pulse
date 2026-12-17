@@ -3181,6 +3181,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The controller check's walk counts probes as the native check does.**
+  A `pulse.probe` plays a pulse on its readout line; the native check
+  counted it among a program's pulses, but the walk that lists violations
+  did not, so a program the native check refused for its pulse count, its
+  waveform memory or an issue gap was listed with no violation and
+  accepted. The walk now counts a probe as a readout against every limit:
+  `max_pulses`, waveform memory, pulse lengths, `instruction_cycles` and
+  `min_idle_cycles`, the sample rate, update buses and
+  `blocks_on_calls`. On a control system of several controllers a probe
+  counts on its readout line's controller only. Its windows, not its
+  pulse, still hold the detector.
 - **A simulated readout counts the relaxation in its window once.** A
   simulation takes a readout's true level at the end of its window,
   relaxation in it included, and IQ points were drawn at that level: under
