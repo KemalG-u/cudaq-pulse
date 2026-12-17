@@ -19,6 +19,7 @@ from tests._handles import Q
 NOT_CALLABLE = object()
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
 @pytest.mark.parametrize(
     ("call", "what"),
@@ -240,6 +241,8 @@ def idle():
     return k.lower(Q[0])
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["emulate-2.5-InvalidTypeError"])
 @pytest.mark.parametrize(
     ("shots_count", "error"),
     [

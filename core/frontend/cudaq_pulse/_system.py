@@ -4015,7 +4015,7 @@ def _model_kinds(load: bool = False) -> dict[str, Any]:
     """The simulation models a system file holds, by the kind it writes;
     with *load*, the neutral-atom one is loaded (else ``None`` until a
     program loads it), and the cat one once a program loads it."""
-    from .quantum_systems.models import SimulationModel, TransmonModel
+    from .quantum_systems.models import OscillatorModel, SimulationModel, TransmonModel
 
     atoms = _atoms(load)
     cats = _cats_module()
@@ -4024,6 +4024,7 @@ def _model_kinds(load: bool = False) -> dict[str, Any]:
         "generic": SimulationModel,
         "neutral_atom": None if atoms is None else atoms.NeutralAtomModel,
         "cat": None if cats is None else cats.CatModel,
+        "oscillator": OscillatorModel,
     }
 
 
@@ -4035,6 +4036,7 @@ _MODEL_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "generic": ("levels",),
         "neutral_atom": ("c6_hz_um6",),
         "cat": ("cats", "photons", "levels", "dense_up_to", "buffer"),
+        "oscillator": ("levels",),
     }
 )
 
@@ -4044,12 +4046,17 @@ def _model_data(model: Any) -> dict[str, Any] | None:
     or the keywords it is made with."""
     if model is None:
         return None
-    from .quantum_systems.models import SimulationModel, TransmonModel
+    from .quantum_systems.models import OscillatorModel, SimulationModel, TransmonModel
 
-    made = type(model)
-    if made is TransmonModel or made is SimulationModel:
+    # By the exact type: a subclass is no plain kind, and is refused below.
+    plain_kind = {
+        TransmonModel: "transmon",
+        SimulationModel: "generic",
+        OscillatorModel: "oscillator",
+    }.get(type(model))
+    if plain_kind is not None:
         # The models every installation has: no other kind is looked up.
-        plain: dict[str, Any] = {"kind": "transmon" if made is TransmonModel else "generic"}
+        plain: dict[str, Any] = {"kind": plain_kind}
         if model._levels:
             plain["levels"] = {str(q): n for q, n in model._levels.items()}
         return plain
@@ -4522,11 +4529,11 @@ class _Reader:
             return None
         kind = data.get("kind")
         cls: Any
-        if kind == "transmon" or kind == "generic":
+        if kind == "transmon" or kind == "generic" or kind == "oscillator":
             # The models every installation has: no other kind is looked up.
-            from .quantum_systems.models import SimulationModel, TransmonModel
+            from .quantum_systems.models import OscillatorModel, SimulationModel, TransmonModel
 
-            cls = TransmonModel if kind == "transmon" else SimulationModel
+            cls = {"transmon": TransmonModel, "generic": SimulationModel}.get(kind, OscillatorModel)
         else:
             kinds = _model_kinds(load=kind == "neutral_atom")
             cls = kinds.get(kind) if isinstance(kind, str) else None

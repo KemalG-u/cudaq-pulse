@@ -170,6 +170,7 @@ def test_arithmetic_that_is_not_a_time_is_an_error(expression, message):
         expression(20 * ns)
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize(
     "compare",
     [
@@ -205,6 +206,7 @@ def test_a_numpy_number_on_the_left_follows_the_same_rules(number):
         _ = ns * np.array([number])
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize(
     ("expression", "message"),
     [

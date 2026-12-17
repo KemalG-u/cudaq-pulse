@@ -107,6 +107,8 @@ def compiled_and_text(case, policy):
     return compiled, text, [qpu.qudits[i] for i in indices], machine, controllers
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["shared_link-asap"])
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.__name__.strip("_"))
 def test_a_module_scheduled_on_load_is_the_compiled_program(case, policy):
@@ -183,6 +185,7 @@ def with_drives(text: str) -> str:
     return text[: head.end()] + shape + text[head.end() :]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
     "case",
@@ -347,6 +350,7 @@ def _a_drive_and_its_sync_as_one_call(text: str) -> str:
     return text.replace("  func.func @main(", DRIVE_THEN_SYNC + "  func.func @main(", 1)
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("form", [_syncs_as_calls, _a_drive_and_its_sync_as_one_call])
 def test_a_sync_a_call_runs_after_an_answer_waited_for_is_listed_as_the_sync_in_place(form, policy):
@@ -490,6 +494,7 @@ def test_calls_on_a_grid_keep_the_switch_penalty_as_their_drives_do(drives, pena
         )
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("outer", (3, 4, 40))
 def test_calls_in_rounds_of_rounds_load_under_resource_limits(outer, policy):

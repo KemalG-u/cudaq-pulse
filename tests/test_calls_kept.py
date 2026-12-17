@@ -89,6 +89,7 @@ def compare(program: Program, policy: str, system) -> str:
     return "kept whole"
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("part", range(6))
 def test_a_program_schedules_as_its_gates_written_out(policy, part, system):
@@ -322,6 +323,7 @@ def _three_controllers():
     )
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
     "kernel, machine, late",
@@ -363,6 +365,7 @@ def rounds_of_rounds_in_a_measured_arm(q0, q1, q2, q3):
             wait(c, 4)
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
     "machine",

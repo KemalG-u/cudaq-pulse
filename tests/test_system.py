@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import io
@@ -17,6 +18,7 @@ import types
 import warnings
 from collections.abc import Mapping
 from fractions import Fraction
+from pathlib import Path
 
 import cudaq_pulse as pulse
 import numpy as np
@@ -38,7 +40,7 @@ from cudaq_pulse.quantum_systems.base import (
     MicrowaveDrive,
     PhysicalQudit,
 )
-from cudaq_pulse.quantum_systems.models import SimulationModel
+from cudaq_pulse.quantum_systems.models import OscillatorModel, SimulationModel
 
 from tests._work import native_seconds_each
 
@@ -215,6 +217,7 @@ def test_a_control_system_keeps_a_positive_finite_reference_clock(value):
 _CYCLE_COUNTS = ["instruction_cycles", "min_idle_cycles", "detector_recovery_cycles"]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("name", _CYCLE_COUNTS)
 @pytest.mark.parametrize(
     ("wrong", "error"),
@@ -1076,6 +1079,7 @@ def test_the_exports_of_a_programs_parts_scan_for_the_takers_of_its_answers_once
     assert len(scanned_lists) == 3 and scanned_lists[2] is events
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
 @pytest.mark.parametrize("kernel", [answered_before_a_loop, answered_in_each_iteration])
 def test_a_rolled_loop_on_two_controllers_that_branches_on_an_answer_schedules_as_unrolled(
@@ -1599,6 +1603,71 @@ def test_a_system_file_keeps_the_simulation_model():
         match="model.kind: must be one of transmon, generic, neutral_atom",
     ):
         pulse.QuantumSystem.from_dict(data)
+
+
+def test_example_34s_oscillator_system_round_trips_and_simulates_the_same():
+    # The system of examples/34_driven_oscillator_with_loss.py, as it builds it.
+    example = Path(__file__).resolve().parents[1] / "examples" / "34_driven_oscillator_with_loss.py"
+    if not example.is_file():
+        pytest.skip("needs the source tree's examples/")
+    text = example.read_text()
+    code = text.split("# [start oscillator]\n", 1)[1].split("# [end oscillator]", 1)[0]
+    namespace: dict = {}
+    with contextlib.redirect_stdout(io.StringIO()):
+        exec(compile(code, example.name, "exec"), namespace)  # noqa: S102
+    system = namespace["system"]
+    data = json.loads(json.dumps(system.as_dict()))
+    assert data["model"] == {"kind": "oscillator", "levels": {"0": 16}}
+    again = pulse.QuantumSystem.from_dict(data)
+    assert type(again.model) is OscillatorModel and again.model == system.model
+    assert again == system and again.fingerprint == system.fingerprint
+
+    @pulse.kernel
+    def drive_with_loss(mode, duration, amplitude: float):
+        drive(get_drive_line(mode), square(duration, amplitude))
+
+    before, after = (
+        pulse.simulate(drive_with_loss, s.qudit("mode"), 400 * pulse.ns, 0.002, dt_ns=0.5)
+        for s in (system, again)
+    )
+    assert len(after.level_populations()) == 16
+    assert after.level_populations() == before.level_populations()
+
+
+@pytest.mark.parametrize(
+    ("model", "path", "said"),
+    [
+        ({"kind": "oscillator", "levels": {"x": 4}}, "model.levels", "keys must be qudit indices"),
+        (
+            {"kind": "oscillator", "levels": {"0": 4}, "photons": 3},
+            "model.photons",
+            "is not a known key; the keys are kind, levels",
+        ),
+    ],
+)
+def test_a_malformed_oscillator_model_entry_is_refused_by_path(model, path, said):
+    target = pulse.quantum_system(
+        name="mode",
+        qudits={0: PhysicalQudit(0, 4e9, 1.0, 2.0)},
+        model=OscillatorModel(levels={0: 4}),
+    )
+    data = json.loads(json.dumps(target.as_dict()))
+    data["model"] = model
+    with pytest.raises(QuantumSystemDefinitionError) as error:
+        pulse.QuantumSystem.from_dict(data)
+    assert [p.path for p in error.value.problems] == [path]
+    assert f"{path}: {said}" in str(error.value)
+
+
+def test_a_subclass_of_the_oscillator_model_is_not_written_as_one():
+    class Mode(OscillatorModel):
+        pass
+
+    target = pulse.quantum_system(
+        name="sub-mode", qudits={0: PhysicalQudit(0, 4e9, 1.0, 2.0)}, model=Mode()
+    )
+    with pytest.raises(InvalidValueError, match="Mode is none of them"):
+        target.as_dict()
 
 
 def test_a_system_file_names_a_model_it_cannot_hold():

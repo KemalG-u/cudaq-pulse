@@ -196,6 +196,7 @@ def test_sync_rejects_anything_but_lines(body, message):
         python_ir(pulse.kernel(namespace["k"]), Q[0], Q[1])
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize(
     ("body", "places", "line"),
     [

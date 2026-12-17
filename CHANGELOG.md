@@ -1197,9 +1197,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   many levels as the model gives it, where `TransmonModel` refuses it above two
   levels. `OscillatorModel` is immutable, as `SimulationModel` and
   `TransmonModel` are. Systems, programs and results on `TransmonModel` are
-  unchanged. A system file names the models `transmon` and `generic` only, so
-  `QuantumSystem.as_dict()` refuses a system on `OscillatorModel`, as it
-  refuses any other model.
+  unchanged. A system file holds the model as
+  `{"kind": "oscillator", "levels": {...}}`, the form of the `transmon` and
+  `generic` models.
 - **A static pair term between named levels: `ResidualZZ(..., levels=(i, j))`.**
   `ResidualZZ((a, b), rate_hz=V, levels=(2, 2))` adds 2 pi V |2><2| (x)
   |2><2| to the simulated Hamiltonian: the pair state |2, 2> rises by h V
@@ -2142,6 +2142,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   simulator is unchanged.
 
 ### Changed
+
+- **Trajectories on a small coupled register take one dense product per
+  step.** On a register of at most 128 levels whose mode-by-mode products
+  take at least `dim * dim` multiplications per column (two modes with a
+  coupling, such as a storage and a buffer), the trajectory stepper also
+  holds `H_eff` as dense matrices, forms it once per coefficient set of an
+  RK4 step and applies it in one matrix product wherever that, the forming
+  included, takes no more multiplications than the products mode by mode.
+  A detuned two-photon exchange of 8 x 3 levels takes one matrix product
+  per slope in place of nine; the results agree to rounding.
+- **`pulse.simulate_map` evolves its states together.** The L**2 states a
+  map is built from run through one run of the CPU stepper, stacked along a
+  batch axis, instead of one `simulate` each: the program is lowered and its
+  Hamiltonians formed once, and each RK4 step or kept map acts on all the
+  states at once. The map is the same to rounding. A program that measures,
+  calls functions or takes expectations, a model that simulates by
+  trajectories, and the GPU backend still run the states one at a time.
 
 - **RK4 on the density matrix takes fewer array operations a step.** A
   register too large for a kept map (more than 4 levels in all) steps its
@@ -3202,6 +3219,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   unchanged: it still names the frequency as a symbol (#959).
 
 ### Fixed
+
+- **A call in a loop in an arm of a branch on another controller's readout
+  waits for the outcome on the controllers it plays on.** Under `alap`, a
+  loaded function whose calls of a definition on lines of two controllers
+  sat in loops in such an arm fell back to the `asap` schedule: the loop's
+  rounds told the branch the call's start, not where it first needs each
+  controller's line. A readout after the branch then started where the
+  outcome arrived (66) instead of at the end of the program (244). A call
+  in an arm that changes a tone (an `rz` as a tone change alone, or a phase
+  shift before the pulse it turns) also changed the tone before the outcome
+  reached that tone's controller, in a loop or not; it now waits, as the
+  same change written in place does.
 
 - **A simulated readout counts the relaxation in its window once.** A
   simulation takes a readout's true level at the end of its window,

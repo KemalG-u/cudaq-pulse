@@ -241,13 +241,14 @@ test's file, runs that test before it is pushed:
 `pytest <its file> --level 2`.
 
 The push to `main` and a manual run build each leg once and split its
-levels 0 to 2 into 8 jobs (`SHARDS` in `ci.yml`), each in one worker
-process per CPU, an idle worker taking tests from a busy one (pytest-xdist,
-`-n auto --dist worksteal`); a pull request builds and tests each leg in
-one job and one process.
+levels 0 to 2 into 16 jobs (8 on macOS; `SHARDS` in `ci.yml`), each in one
+worker process per CPU, an idle worker taking tests from a busy one
+(pytest-xdist, `-n auto --dist worksteal`); a pull request builds and tests
+each Linux leg in one job and one process, and runs no macOS job (macOS
+runs on `main`, on a manual run and every night).
 `--shard I/N` keeps part I of N of the selected tests, balanced by the times
 in `tests/durations.json` (`tests/_shard.py`); the same locally:
-`pytest tests --level 2 -n auto --dist worksteal -m "not gpu" --shard 1/8`.
+`pytest tests --level 2 -n auto --dist worksteal -m "not gpu" --shard 1/16`.
 Each CI job uploads its tests' times (`--durations-log`), and
 `python tools/ci/test-durations.py <logs>` writes `tests/durations.json`
 from them. A test that starts pytest in a child process drops
