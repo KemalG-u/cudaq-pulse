@@ -24,13 +24,7 @@ from cudaq_pulse.compiler import DEFAULT_PASSES
 
 from tests._handles import ladder_target
 
-# Main places some of these programs otherwise than written out, and lets
-# format /2 grow with the rounds: each test lists every program that fails.
-# The fix that makes them all pass removes the marks.
-pytestmark = [
-    pytest.mark.level2,
-    pytest.mark.xfail(strict=True, reason="programs main places otherwise than written out"),
-]
+pytestmark = pytest.mark.level2
 
 POLICIES = ("asap", "alap", "rcp", "alap_rcp")
 SEEDS = 48
@@ -264,6 +258,11 @@ def _programs(seeds: int = SEEDS, waits_too: bool = True):
             yield f"seed {seed}{', waits' if waits else ''}", _program(seed, waits)
 
 
+# Some nested programs are placed otherwise than written out (a tone
+# driven on another line, two shifts of a tone in an outer loop): the test
+# lists every program that fails, and the fix that makes them all pass
+# removes the mark.
+@pytest.mark.xfail(strict=True, reason="programs placed otherwise than written out")
 @pytest.mark.parametrize("policy", POLICIES)
 def test_held_back_shifts_move_on_as_the_walked_rounds_and_the_unrolled_loop_do(policy):
     # A kept loop ends each tone at the frequency and phase of its unrolled

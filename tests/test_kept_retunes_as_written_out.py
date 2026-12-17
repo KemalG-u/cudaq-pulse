@@ -29,14 +29,6 @@ from tests.test_program_split import THREE, assert_same_phases, pulse_phases
 
 POLICIES = ("asap", "alap", "rcp", "alap_rcp")
 TARGET = ladder_target(2, clock_ghz=1.0)
-# Each case below that main places otherwise than written out is a strict
-# xfail: the fix that places it as written out turns it into a pass and
-# removes the mark.
-ON_MAIN = pytest.mark.xfail(strict=True, reason="placed otherwise than written out on main")
-
-
-def _on_main(values, failing):
-    return [pytest.param(v, marks=ON_MAIN) if v in failing else v for v in values]
 
 
 SYSTEM = ControlSystem(controllers=[Controller(drive_lines=[0, 1], readout_lines=[1])])
@@ -183,7 +175,7 @@ def test_a_stated_period_retune_plays_as_its_rounds_written_out(policy):
     _assert_as_written_out(held_back_beside_a_stated_period, policy, beside_a_period_written_out)
 
 
-@pytest.mark.parametrize("policy", _on_main(POLICIES, ("rcp", "alap_rcp")))
+@pytest.mark.parametrize("policy", POLICIES)
 def test_a_retune_held_back_in_some_rounds_only_plays_as_written_out_or_is_refused(policy):
     # Written out, the first changes wait for the tone and the later ones do
     # not: no one time in a round places them all. The kept loop either
