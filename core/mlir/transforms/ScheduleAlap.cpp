@@ -9240,6 +9240,139 @@ static void unrollFully(mlir::scf::ForOp loop) {
   }
 }
 
+/// Where `value` is free once scheduled, from the drive, readout or wait
+/// that made it, or the kept loop that yields one: its time in each round
+/// of the loops around it (base and a period for each); none for another.
+static std::optional<std::pair<int64_t, llvm::SmallVector<int64_t, 2>>>
+scheduledEnd(mlir::Value value) {
+  mlir::Operation *def = value.getDefiningOp();
+  if (!def)
+    return std::nullopt;
+  if (pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                     pulse::WaitOp>(def)) {
+    std::optional<int64_t> start = pulse::startCycles(def);
+    if (!start)
+      return std::nullopt;
+    llvm::ArrayRef<int64_t> periods = pulse::periodCycles(def);
+    return std::make_pair(*start + pulse::scheduledDuration(def).value_or(0),
+                          llvm::SmallVector<int64_t, 2>(periods));
+  }
+  auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def);
+  std::optional<int64_t> trips =
+      loop ? pulse::constantTripCount(loop) : std::nullopt;
+  if (!trips || *trips == 0)
+    return std::nullopt;
+  unsigned index = mlir::cast<mlir::OpResult>(value).getResultNumber();
+  mlir::Value yielded = loop.getBody()->getTerminator()->getOperand(index);
+  if (yielded == loop.getRegionIterArg(index))
+    return std::nullopt;
+  auto end = scheduledEnd(yielded);
+  size_t depth = pulse::enclosingLoops(loop).size();
+  if (!end || end->second.size() != depth + 1)
+    return std::nullopt;
+  std::optional<int64_t> more =
+      llvm::checkedMul(*trips - 1, end->second.back());
+  std::optional<int64_t> base =
+      more ? llvm::checkedAdd(end->first, *more) : std::nullopt;
+  if (!base)
+    return std::nullopt;
+  end->first = *base;
+  end->second.pop_back();
+  return end;
+}
+
+/// Whether `region` changes a tone's frequency inside a loop.
+LLVM_ATTRIBUTE_NOINLINE static bool retunedInLoops(mlir::Region &region) {
+  return region
+      .walk([](mlir::Operation *op) {
+        return mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op) &&
+                       op->getParentOfType<mlir::scf::ForOp>()
+                   ? mlir::WalkResult::interrupt()
+                   : mlir::WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+/// A kept loop whose rounds change a tone's frequency before they drive or
+/// read out with it, where the tone or its line is free as a round begins
+/// one pattern from the second round on, a period after the round before
+/// left it, but not in the first: there the loop is given them at another
+/// time. Such a change is made where they are free (FrameChanges.cpp), as
+/// with the loop written out, which is one pattern once the first round is
+/// peeled off. Each loop is peeled so once (`peeled`).
+LLVM_ATTRIBUTE_NOINLINE static std::optional<NotAffine>
+toneRoundMismatch(mlir::Region &region,
+                  llvm::DenseSet<mlir::Operation *> &peeled) {
+  std::optional<NotAffine> problem;
+  pulse::AllocationTracer trace;
+  region.walk([&](mlir::scf::ForOp loop) {
+    // A loop that states its period keeps its rounds.
+    if (problem || peeled.contains(loop) || loop->hasAttr(kStatedPeriodAttr))
+      return;
+    std::optional<int64_t> trips = pulse::constantTripCount(loop);
+    if (!trips || *trips < 3)
+      return;
+    // The qudits whose tone a round changes in frequency before it pulses.
+    llvm::SmallPtrSet<mlir::Operation *, 4> changed;
+    for (mlir::Operation &op : loop.getBody()->without_terminator()) {
+      if (!mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op))
+        continue;
+      mlir::Value tone = op.getOperand(0);
+      while (mlir::Operation *def = tone.getDefiningOp()) {
+        if (!mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                       pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(def))
+          break;
+        tone = def->getOperand(0);
+      }
+      auto argument = mlir::dyn_cast<mlir::BlockArgument>(tone);
+      if (argument && argument.getOwner() == loop.getBody())
+        if (mlir::Operation *allocation = trace(tone))
+          changed.insert(allocation);
+    }
+    if (changed.empty())
+      return;
+    size_t depth = pulse::enclosingLoops(loop).size();
+    for (auto [index, argument] : llvm::enumerate(loop.getRegionIterArgs())) {
+      if (!isTimedType(argument.getType()) ||
+          !changed.contains(trace(argument)))
+        continue;
+      auto left =
+          scheduledEnd(loop.getBody()->getTerminator()->getOperand(index));
+      mlir::Value init = loop.getInitArgs()[index];
+      auto given = scheduledEnd(init);
+      // Given by the loop around it: in that loop's first round, where
+      // that loop is given it. Peeling that round first leaves this loop
+      // one it is given at a known time, which is peeled in turn.
+      mlir::scf::ForOp first = loop;
+      auto outerArgument = mlir::dyn_cast<mlir::BlockArgument>(init);
+      if (!given && outerArgument && outerArgument.getArgNumber() > 0)
+        if (auto outer = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+                outerArgument.getOwner()->getParentOp());
+            outer && !peeled.contains(outer) &&
+            !outer->hasAttr(kStatedPeriodAttr) &&
+            pulse::constantTripCount(outer).value_or(0) >= 2) {
+          given = scheduledEnd(
+              outer.getInitArgs()[outerArgument.getArgNumber() - 1]);
+          first = outer;
+        }
+      if (!left || !given || left->second.size() != depth + 1)
+        continue;
+      // The periods of the loops around both; not that of `first` when it
+      // is the loop around, whose first round is compared.
+      size_t shared = first == loop ? depth : depth - 1;
+      given->second.resize(depth, 0);
+      if (left->first - left->second.back() == given->first &&
+          std::equal(given->second.begin(), given->second.begin() + shared,
+                     left->second.begin()))
+        continue;
+      peeled.insert(first);
+      problem = NotAffine{first, 1, 0};
+      return;
+    }
+  });
+  return problem;
+}
+
 /// A loop in which two ops on one physical line move by different periods
 /// per iteration. Each op's timing is affine, but the line's timeline is not
 /// one pattern repeated, which happens when the first iteration differs.
@@ -10214,6 +10347,11 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // a loop, (a bounded number of times) regroups one, or schedules the same
   // round once more without the alap last end, so this terminates.
   int64_t widePeels = 0, regroups = 0, headPeels = 0;
+  // The loops peeled once for a tone's first round (toneRoundMismatch),
+  // and whether the region changes a tone's frequency in a loop at all,
+  // found once: most programs do not, and look for nothing more.
+  llvm::DenseSet<mlir::Operation *> tonePeeled;
+  std::optional<bool> retunesInLoops;
   llvm::DenseMap<mlir::Operation *, int64_t> regroupedBy;
   // Loops regrouped on shifts of their own grids alone (regroupsOwned); of
   // those no forward pass skipped yet, each as it was before, to put back
@@ -10488,6 +10626,13 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     if (problems.empty())
       if (auto problem = periodMismatch(region, root))
         problems.push_back(*problem);
+    if (problems.empty()) {
+      if (!retunesInLoops)
+        retunesInLoops = retunedInLoops(region);
+      if (*retunesInLoops)
+        if (auto problem = toneRoundMismatch(region, tonePeeled))
+          problems.push_back(*problem);
+    }
     if (problems.empty()) {
       // The schedule that stands starts no operation before time zero: a
       // backward round that would gave way to the forward schedule above

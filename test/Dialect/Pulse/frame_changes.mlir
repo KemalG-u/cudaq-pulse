@@ -140,6 +140,36 @@ func.func @idle() {
 
 // -----
 
+// A frequency change there is where its tone is free (the end of its last
+// drive, at 64) in every round, as with the loop written out: the tone's
+// phase moves with the time a frequency holds.
+
+// CHECK-LABEL: func.func @idle_frequency
+func.func @idle_frequency() {
+  %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
+  %r = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit
+  %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+  %e, %u = pulse.get_drive_line %r : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+  %df = arith.constant 1.000000e+06 : f64
+  %duration = arith.constant 16 : i64
+  %amplitude = arith.constant 1.000000e-01 : f64
+  %wf = pulse.gaussian %duration, %amplitude, %amplitude : i64, f64, f64 -> !pulse.waveform
+  %d1, %t1 = pulse.drive %d, %wf, %t <{duration_cycles = 16 : i64, start_cycles = 48 : i64}> : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %res:3 = scf.for %i = %c0 to %c4 step %c1 iter_args(%tone = %t1, %l = %e, %v = %u) -> (!pulse.tone, !pulse.drive_line, !pulse.tone) {
+    %l1, %v1 = pulse.drive %l, %wf, %v <{duration_cycles = 16 : i64, period_cycles = array<i64: 16>, start_cycles = 0 : i64}> : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+    // CHECK: pulse.shift_frequency
+    // CHECK-SAME: <{duration_cycles = 0 : i64, period_cycles = array<i64: 0>, start_cycles = 64 : i64}> {pulse.unconsumed}
+    %t2 = pulse.shift_frequency %tone, %df : !pulse.tone, f64 -> !pulse.tone
+    scf.yield %t2, %l1, %v1 : !pulse.tone, !pulse.drive_line, !pulse.tone
+  }
+  return
+}
+
+// -----
+
 // A change made after a wait on its tone's line is at the wait's end: a
 // frequency shifted before the wait and back after it runs shifted through
 // the wait.

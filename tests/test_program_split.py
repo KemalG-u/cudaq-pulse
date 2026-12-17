@@ -1203,6 +1203,7 @@ def branch_then_early_retune(a, b, c):
     does not depend on whether the branch ran."""
     da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
     rb = get_readout_line(b)
+    shift_frequency(db.tone, -1.0e6)
     sync(db, rb)
     m = readout(rb, square(60, 0.05))
     sync(db, rb)
@@ -1210,9 +1211,8 @@ def branch_then_early_retune(a, b, c):
         drive(db, square(16, 0.07))
     for _ in range(2):
         drive(da, square(20, 0.05))
-        shift_phase(db.tone, 2.8236)
+        set_phase(db.tone, 2.8236)
         drive(da, square(48, 0.03))
-        shift_frequency(db.tone, -1.0e6)
         sync(db, da)
     drive(db, square(24, 0.02))
     sync(da, db, dc, rb)
@@ -1329,14 +1329,12 @@ def test_a_retune_after_measured_arms_starts_after_them(kernel):
     ).lower(Q[0], Q[1], Q[2])
     events = lowered.export_to_controller()["events"]
     arms_end = max(e["end_cycles"] for e in events if e.get("conditions"))
+    whole = pulse_phases(lowered.export_to_controller())
     after = [p for p in legal_cuts(events, True)[0] if p >= arms_end]
     assert after
-    whole = pulse_phases(lowered.export_to_controller())
     for place in after:
-        pieces = programs_at(lowered, [place], 0.0)
-        stitched = []
-        for piece, start in zip(pieces, [0, place], strict=True):
-            stitched += pulse_phases(piece.export_to_controller(), start)
+        stitched = cut_or_refused(lowered, [place])
+        assert stitched is not None, place
         assert_same_phases(stitched, whole, place)
 
 

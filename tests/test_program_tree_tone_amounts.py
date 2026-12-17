@@ -507,6 +507,8 @@ def shifted_after_a_sync_in_rounds(a, b, df: float):
     drive(d0, square(16, 0.1))
 
 
+# A change written after a wait or a sync on its tone's line takes effect
+# once its line gets there, as the export and the simulator apply it.
 @pytest.mark.parametrize(
     "kernel",
     (
