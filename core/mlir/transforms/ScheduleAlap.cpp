@@ -6966,6 +6966,12 @@ private:
   /// outcomes of a branch reach that controller.
   void recordCall(pulse::ScheduleBlockOp block, int64_t start,
                   const CallStarts &starts) {
+    // An operation of a call placed as a node starts where the call says,
+    // as record() takes it: no track or sample of its own.
+    if (placing) [[unlikely]] {
+      record(block, start);
+      return;
+    }
     if constexpr (Gridded)
       if (several() && !tracks.empty()) [[unlikely]] {
         samples[block].push_back({iteration, start});
