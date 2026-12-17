@@ -461,15 +461,12 @@ def wait(
 
 
 def sync(*targets: Line) -> None:
-    """Synchronize lines to a common time point.
+    """Synchronize multiple lines to a common time point.
 
     All lines are padded to the latest time among them before
     subsequent operations proceed. When their controllers start operations
     only every few program cycles, they meet at the next time that is a
-    whole number of every line's timesteps. A sync of one line does
-    nothing, not even that alignment to a timestep, so code written for
-    any number of qudits, such as
-    ``sync(*[get_drive_line(q) for q in qudits])``, also runs for one.
+    whole number of every line's timesteps.
 
     Example::
 
@@ -482,8 +479,7 @@ def sync(*targets: Line) -> None:
             return readout(readout_line, square(400 * pulse.ns, 0.05))
 
     Args:
-        targets: One or more drive, readout or coupling lines to
-            synchronize, or lists and tuples of them; none is an error.
+        targets: Two or more drive, readout or coupling lines to synchronize.
     """
     _require_context("sync")
 
