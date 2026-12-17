@@ -52,6 +52,14 @@ def test_the_control_electronics_programs_load_as_they_were_compiled():
         assert restored.qudits == program.qudits
         assert restored.schedule == program.schedule
         assert restored.duration == program.duration
+    # A program that moves qudits has no export, loaded as compiled.
+    program = example["park_and_drive"].lower(*system.qudits[0:4])
+    restored = _saved_and_loaded(program, system)
+    with pytest.raises(pulse.UnsupportedError, match="it moves qudits") as compiled:
+        program.export_to_controller()
+    with pytest.raises(pulse.UnsupportedError, match="it moves qudits") as loaded:
+        restored.export_to_controller()
+    assert str(loaded.value) == str(compiled.value)
     exported = example["exported"]
     program = example["spots_then_laser"].lower(*system.qudits[0:4])
     restored = _saved_and_loaded(program, system)

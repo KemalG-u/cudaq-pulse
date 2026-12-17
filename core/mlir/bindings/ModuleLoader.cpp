@@ -199,14 +199,17 @@ public:
   static constexpr size_t kMostCallDepth = 256;
   /// An entry that allocates its qudits, made to take them: `main` takes
   /// one slot per carrier, in their order, and each qudit it allocates is
-  /// the slot of its carrier, as an entry that takes its qudits is. A qudit
-  /// that is not among the carriers is refused, and so is a drive line of
-  /// several qudits where the control system has no `broadcast` line. Run
-  /// once `main` is verified: a drive line of several qudits names
-  /// allocations until the slots are bound (place_carriers).
+  /// the slot of its carrier, as an entry that takes its qudits is. The
+  /// carriers are exactly the qudits it allocates, as an entry that takes
+  /// its qudits takes one per carrier; a drive line of several qudits is
+  /// refused unless the caller gives the lines from the control system
+  /// (`linesListed`). Run once `main` is verified: the dialect's verifier
+  /// wants a drive line of several qudits to name allocations, and nothing
+  /// verifies `main` again until place_carriers() has bound its slots back
+  /// to allocations (bindSlots).
   static void takeAllocated(mlir::func::FuncOp main,
                             const std::vector<int64_t> &carriers,
-                            bool broadcast, const std::string &entry) {
+                            bool linesListed, const std::string &entry) {
     llvm::SmallVector<pulse::QuditAllocOp> allocations;
     main.walk([&](pulse::QuditAllocOp alloc) { allocations.push_back(alloc); });
     mlir::Block &body = main.getBody().front();
@@ -215,6 +218,7 @@ public:
     unsigned first = body.getNumArguments();
     for (size_t i = 0; i < carriers.size(); ++i)
       body.addArgument(type, main.getLoc());
+    std::vector<bool> allocated(carriers.size(), false);
     for (pulse::QuditAllocOp alloc : allocations) {
       int64_t index = alloc.getQuditAttr().getInt();
       auto at = std::find(carriers.begin(), carriers.end(), index);
@@ -223,7 +227,8 @@ public:
             "load: " + entry + " allocates qudit " + std::to_string(index) +
             ", which load(qudits=) does not give; give every qudit the "
             "function allocates");
-      if (!broadcast)
+      allocated[static_cast<size_t>(at - carriers.begin())] = true;
+      if (!linesListed)
         for (mlir::Operation *user : alloc->getUsers())
           if (auto line = mlir::dyn_cast<pulse::GetDriveLineOp>(user);
               line && !line.getOthers().empty())
@@ -236,11 +241,36 @@ public:
           first + static_cast<unsigned>(at - carriers.begin())));
       alloc.erase();
     }
+    for (size_t i = 0; i < carriers.size(); ++i)
+      if (!allocated[i])
+        throw std::invalid_argument(
+            "load: load(qudits=) gives qudit " + std::to_string(carriers[i]) +
+            ", which " + entry +
+            " does not allocate; give exactly the qudits it allocates");
     main.setType(mlir::FunctionType::get(ctx, body.getArgumentTypes(), {}));
     mlir::Builder builder(ctx);
     for (size_t i = 0; i < carriers.size(); ++i)
       main.setArgAttr(first + static_cast<unsigned>(i), "pulse.slot",
                       builder.getI64IntegerAttr(static_cast<int64_t>(i)));
+  }
+
+  /// Whether an acquisition keeps its `line`, the place of the line it
+  /// takes among its qudit's lines of the role: where the caller gives the
+  /// lines from the control system (`linesListed`, pulse-loaded-lines checks
+  /// the number there). Elsewhere every qudit has one line of a role: a
+  /// `line` past the first is refused, and a 0 says nothing.
+  static bool keptLine(mlir::Operation *op, mlir::NamedAttribute attribute,
+                       bool linesListed, const std::string &entry) {
+    if (linesListed)
+      return true;
+    auto number = mlir::dyn_cast<mlir::IntegerAttr>(attribute.getValue());
+    if (number && number.getInt() == 0)
+      return false;
+    throw std::invalid_argument(
+        "load: " + entry + " takes a " +
+        (mlir::isa<pulse::GetReadoutLineOp>(op) ? "readout" : "drive") +
+        " line by its place among its qudit's lines (line = ...), and the "
+        "control system has one line of each role per qudit");
   }
 
   /// What a function of a loaded module may not hold, whether it is the
@@ -850,7 +880,7 @@ public:
   /// as `entry`: see loader::function().
   mlir::OwningOpRef<mlir::ModuleOp> load_function(
       mlir::OwningOpRef<mlir::ModuleOp> source, const std::string &entry,
-      double clock_ghz, const std::vector<int64_t> &carriers, bool broadcast,
+      double clock_ghz, const std::vector<int64_t> &carriers, bool linesListed,
       const std::map<std::string, std::array<double, 3>> &latencies,
       const std::map<std::string, int64_t> &keys,
       const std::map<int64_t, int64_t> &devices, const std::string &schedule,
@@ -1131,7 +1161,8 @@ public:
             // Which of its qudit's lines of the role an acquisition takes,
             // on a control system that names its lines (LineTrace.h).
             (attribute.getName().getValue() == "line" &&
-             mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op)) ||
+             mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) &&
+             keptLine(op, attribute, linesListed, entry)) ||
             // A statement's qudits and line offsets are the program's.
             (attribute.getName().getValue().starts_with("simulation.") &&
              mlir::isa<simulation::ExpectationOp>(op)))
@@ -1162,8 +1193,10 @@ public:
     }
     if (!joins.empty())
       refuseSwitched(joins, entry);
+    // main is not verified again before place_carriers() binds the slots
+    // takeAllocated() gives it (bindSlots).
     if (allocates)
-      takeAllocated(main, carriers, broadcast, entry);
+      takeAllocated(main, carriers, linesListed, entry);
     return module;
   }
 
@@ -2549,8 +2582,9 @@ std::string entryOf(PyObject *entry, std::string &schedule, GivenValues &given,
 
 mlir::OwningOpRef<mlir::ModuleOp>
 function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
-         double clockGHz, const std::vector<int64_t> &carriers, bool broadcast,
-         PyObject *latencies, PyObject *keys, PyObject *devices) {
+         double clockGHz, const std::vector<int64_t> &carriers,
+         bool linesListed, PyObject *latencies, PyObject *keys,
+         PyObject *devices) {
   std::string schedule;
   GivenValues given;
   bool copies = false;
@@ -2577,8 +2611,8 @@ function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
   Released released;
   mlir::MLIRContext *ctx = module->getContext();
   return Loader(ctx).load_function(std::move(module), name, clockGHz, carriers,
-                                   broadcast, stated, dispatch, links, schedule,
-                                   given, copies);
+                                   linesListed, stated, dispatch, links,
+                                   schedule, given, copies);
 }
 
 bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module) {

@@ -14736,17 +14736,17 @@ public:
                             double clock_ghz,
                             const std::vector<int64_t> &qudits,
                             nb::handle latencies, nb::handle keys,
-                            nb::handle devices, bool broadcast) {
+                            nb::handle devices, bool lines_listed) {
     heldModule(held);
     return loadFunction(held, std::move(held.module_), entry, clock_ghz, qudits,
-                        latencies, keys, devices, broadcast);
+                        latencies, keys, devices, lines_listed);
   }
   /// load_function() of a copy of `held`, which it keeps.
   PulseModule load_function_from(PulseModule &held, nb::handle entry,
                                  double clock_ghz,
                                  const std::vector<int64_t> &qudits,
                                  nb::handle latencies, nb::handle keys,
-                                 nb::handle devices, bool broadcast) {
+                                 nb::handle devices, bool lines_listed) {
     heldModule(held);
     mlir::OwningOpRef<mlir::ModuleOp> copy;
     {
@@ -14757,7 +14757,7 @@ public:
       copy = mlir::OwningOpRef<mlir::ModuleOp>(held.module_->clone());
     }
     return loadFunction(held, std::move(copy), entry, clock_ghz, qudits,
-                        latencies, keys, devices, broadcast);
+                        latencies, keys, devices, lines_listed);
   }
 
 private:
@@ -14773,12 +14773,12 @@ private:
                                   nb::handle entry, double clock_ghz,
                                   const std::vector<int64_t> &qudits,
                                   nb::handle latencies, nb::handle keys,
-                                  nb::handle devices, bool broadcast) {
+                                  nb::handle devices, bool lines_listed) {
     SharedContextPool::charge(held.ctx_.get(),
                               static_cast<int64_t>(held.readBytes_ / 8));
     PulseModule loaded(held.ctx_, cudaq_pulse::loader::function(
                                       std::move(module), entry.ptr(), clock_ghz,
-                                      qudits, broadcast, latencies.ptr(),
+                                      qudits, lines_listed, latencies.ptr(),
                                       keys.ptr(), devices.ptr()));
     loaded.noteCalls();
     return loaded;
@@ -16500,17 +16500,18 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("load_function", &PulseModuleBuilder::load_function,
            "The scheduled function `entry` of a module read_module read, which "
            "it takes, as a module whose main takes the function's qudits as "
-           "slots; qudits are the carriers it plays on, and broadcast whether "
-           "the control system has a broadcast drive line",
+           "slots; qudits are the carriers it plays on, and lines_listed "
+           "whether "
+           "pulse-loaded-lines gives its lines (a broadcast or a named line)",
            nb::arg("held"), nb::arg("entry"), nb::arg("clock_ghz"),
            nb::arg("qudits"), nb::arg("latencies"), nb::arg("keys"),
-           nb::arg("devices"), nb::arg("broadcast") = false)
+           nb::arg("devices"), nb::arg("lines_listed") = false)
       .def("load_function_from", &PulseModuleBuilder::load_function_from,
            "load_function of a copy of a module read_module read, which it "
            "keeps",
            nb::arg("held"), nb::arg("entry"), nb::arg("clock_ghz"),
            nb::arg("qudits"), nb::arg("latencies"), nb::arg("keys"),
-           nb::arg("devices"), nb::arg("broadcast") = false);
+           nb::arg("devices"), nb::arg("lines_listed") = false);
 
   m.def(
       "build_stamp", [] { return std::string(cudaqPulseBuildStamp); },

@@ -421,10 +421,12 @@ class _Table:
     two lines reach, its lines in order; and the roles that have such
     qudits."""
 
-    __slots__ = ("by_name", "on", "roles", "broadcast")
+    __slots__ = ("by_name", "on", "roles", "broadcast", "specs")
 
     def __init__(self, system: ControlSystem) -> None:
         self.by_name: dict[tuple[str, str], _Spec] = {}
+        # Every line, in order.
+        self.specs: list[_Spec] = []
         # Every broadcast line, in order.
         self.broadcast: list[_Spec] = []
         reach: dict[tuple[str, int], list[_Spec]] = {}
@@ -436,6 +438,7 @@ class _Table:
             ):
                 for position, found in enumerate(lines):
                     spec = _Spec(found, owner, position)
+                    self.specs.append(spec)
                     if spec.broadcast:
                         self.broadcast.append(spec)
                     if spec.name is not None:
@@ -690,6 +693,96 @@ def _broadcast_entries(system: ControlSystem, module: Any, target: Any) -> None:
     if entries:
         module.set_attributes(f"{{pulse.broadcast_lines = [{', '.join(entries)}]}}")
         module.run_passes(["pulse-broadcast-lines"])
+
+
+def loaded_lines(system: ControlSystem, target: Any) -> str:
+    """The ``pulse.loaded_lines`` attribute of a program ``load`` gives
+    *system*'s lines (the ``pulse-loaded-lines`` pass): each line on each
+    qudit it reaches, at its place there, with what a compiled program's
+    acquisition of it gets from the line (``_acquire``): a broadcast line
+    its qudits and its tone's frequency, a line with extras the frequency of
+    its transition, its Rabi scale and its transition; or the error of
+    acquiring it."""
+    found = table(system)
+    one = bool(getattr(target._description.model, "_drives_one_transition", False))
+    entries = []
+    for spec in found.specs:
+        readout = spec.role == "readout"
+        shared: list[str] = []
+        if spec.broadcast:
+            hz, error = _tone_hz(spec, target)
+            lowest = spec.qudits[0]
+            shared.append(f"qudits = [{', '.join(f'{q} : i64' for q in spec.qudits)}]")
+            shared.append(f"lowest_line = {spec.numbers[lowest]} : i64")
+            if error is not None:
+                shared.append(f"refused = {_mlir_string(error)}")
+            elif hz is not None:
+                shared.append(f"frequency_hz = {hz!r} : f64")
+            if not spec.plain_on(lowest):
+                shared.extend(_extras(spec, None, readout, one))
+        for qudit in spec.qudits:
+            fields = [
+                f"readout = {'true' if readout else 'false'}",
+                f"qudit = {qudit} : i64",
+                f"line = {spec.numbers[qudit]} : i64",
+            ]
+            if spec.broadcast:
+                fields.extend(shared)
+            elif not spec.plain_on(qudit):
+                fields.extend(_extras(spec, qudit, readout, one, target))
+            entries.append("{" + ", ".join(fields) + "}")
+    return f"{{pulse.loaded_lines = [{', '.join(entries)}]}}"
+
+
+def _extras(
+    spec: _Spec, qudit: int | None, readout: bool, one: bool, target: Any = None
+) -> list[str]:
+    """The fields of *spec*'s acquisition on *qudit* (``None``: a broadcast
+    line, whose tone the line states), as ``_acquire`` records them."""
+    fields = []
+    transition = spec.transition
+    if transition is not None:
+        fields.append(f"transition = array<i64: {transition[0]}, {transition[1]}>")
+        if not readout and one:
+            fields.append("drives_one_transition")
+        if qudit is not None:
+            if readout:
+                tones = target._line_tones(qudit, False)[1]
+                if transition not in tones:
+                    return [
+                        "refused = "
+                        + _mlir_string(
+                            f"{spec.label} distinguishes transition {transition}, which qudit "
+                            f"{qudit} does not have; it has {', '.join(map(repr, tones))}"
+                        )
+                    ]
+            else:
+                default, tones = target._line_tones(qudit, False)
+                if transition != default:
+                    hz = tones.get(transition)
+                    if hz is None:
+                        return [
+                            "refused = "
+                            + _mlir_string(
+                                f"{spec.label} drives transition {transition}, which qudit "
+                                f"{qudit} does not have; it has {', '.join(map(repr, tones))}"
+                            )
+                        ]
+                    fields.append(f"frequency_hz = {float(hz)!r} : f64")
+    if spec.scale is not None:
+        fields.append(f"drive_scale_rad_per_ns = {float(spec.scale)!r} : f64")
+    return fields
+
+
+def _mlir_string(text: str) -> str:
+    """*text* as an MLIR string literal."""
+    out = []
+    for c in text:
+        if c.isascii() and c.isprintable() and c not in '"\\':
+            out.append(c)
+        else:
+            out.extend(f"\\{b:02X}" for b in c.encode())
+    return '"' + "".join(out) + '"'
 
 
 def _tone_hz(spec: _Spec, target: Any) -> tuple[float | None, str | None]:

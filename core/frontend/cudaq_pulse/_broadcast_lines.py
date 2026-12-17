@@ -331,8 +331,8 @@ def _clocked_builder(self: Any, builder: Any, target: Any) -> Any:
 
     clocks = _MachineModel._clocked_builder(self, builder, target)
     if not hasattr(builder, "_next_id"):
-        # pulse.load: a function that is traced already, and names each
-        # broadcast line by all its qudits or by its lowest (_clocked_module).
+        # pulse.load: a function that is traced already, whose lines
+        # pulse-loaded-lines gives (_load._listed_lines).
         return clocks
     reached: dict[int, _Reached] = {}
     for found in dict.fromkeys(_lines(self._system).values()):

@@ -57,16 +57,3 @@ module attributes {pulse.broadcast_lines = [{qudits = [0, 1]}]} {
     return
   }
 }
-
-// -----
-
-// A drive line named by several qudits is a listed line, all its qudits.
-module attributes {pulse.broadcast_lines = [{qudits = [0, 1, 2], frequency_hz = 5.1e9 : f64}]} {
-  func.func @main() {
-    %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
-    %q1 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit
-    // expected-error @+1 {{a drive line of several qudits names qudits [0, 1], which are not those of a broadcast drive line of the control system, lowest first}}
-    %d, %t = pulse.get_drive_line %q0, %q1 {frequency_hz = 5.000000e+09 : f64} : (!pulse.qudit, !pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
-    return
-  }
-}

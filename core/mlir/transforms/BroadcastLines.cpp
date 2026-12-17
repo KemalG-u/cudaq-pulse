@@ -14,13 +14,9 @@
 // runs it. Where two lines reach one qudit, each entry and each acquisition
 // carries `line = n`, its line's place among the lines of that qudit (none:
 // 0), and an acquisition takes the entry of its own line.
-//
-// A loaded program names a line by all its qudits already, as a compiled
-// one's module writes it: such an acquisition is one of a listed line, the
-// same qudits, and gets the frequency of the line's tone; any other is an
-// error.
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
@@ -29,6 +25,10 @@
 #include "mlir/Pass/Pass.h"
 
 #include "mlir/Pass/PassRegistry.h"
+
+#include <map>
+#include <string>
+#include <tuple>
 
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
@@ -108,40 +108,12 @@ struct BroadcastLinesPass
     }
 
     llvm::SmallVector<pulse::GetDriveLineOp> acquisitions;
-    bool failed = false;
     module.walk([&](pulse::GetDriveLineOp op) {
       auto alloc = op.getQudit().getDefiningOp<pulse::QuditAllocOp>();
       if (alloc && op.getOthers().empty() &&
           lines.count({alloc.getQuditAttr().getInt(), numberOf(op)}))
         acquisitions.push_back(op);
-      if (op.getOthers().empty())
-        return;
-      // Named by all its qudits: those of a listed line, lowest first.
-      llvm::SmallVector<int64_t, 4> named;
-      for (mlir::Value qudit : op->getOperands()) {
-        auto of = qudit.getDefiningOp<pulse::QuditAllocOp>();
-        named.push_back(of ? of.getQuditAttr().getInt() : -1);
-      }
-      auto line = lines.find({named.front(), numberOf(op)});
-      if (line == lines.end() || llvm::ArrayRef<int64_t>(line->second.qudits) !=
-                                     llvm::ArrayRef<int64_t>(named)) {
-        std::string shown;
-        for (int64_t qudit : named)
-          shown += (shown.empty() ? "" : ", ") +
-                   (qudit < 0 ? std::string("?") : std::to_string(qudit));
-        op.emitError("a drive line of several qudits names qudits [")
-            << shown
-            << "], which are not those of a broadcast drive line of the "
-               "control system, lowest first";
-        failed = true;
-        return;
-      }
-      op->setAttr("frequency_hz",
-                  mlir::Builder(op->getContext())
-                      .getF64FloatAttr(line->second.frequencyHz));
     });
-    if (failed)
-      return signalPassFailure();
     for (pulse::GetDriveLineOp op : acquisitions) {
       auto first = op.getQudit().getDefiningOp<pulse::QuditAllocOp>();
       const BroadcastLine &line =
@@ -176,9 +148,174 @@ struct BroadcastLinesPass
   }
 };
 
-// Registered where it is defined, as a source of each binary that runs it:
-// the list of passes the other binaries share (registerPulsePasses) stays as
-// it is.
+// The lines of a loaded program: pulse.load, on a control system with a
+// broadcast line or with named lines, lists every line of each qudit,
+//
+//   pulse.loaded_lines = [{readout = false, qudit = 2 : i64, line = 1 : i64,
+//                          frequency_hz = 4.75e9 : f64, ...}, ...]
+//
+// and this pass gives each acquisition what a compiled program's gets from
+// its line, from the list and not from the module: the frequency of its
+// tone, its Rabi scale (drive_scale_rad_per_ns), its transition
+// (`transition`, `drives_one_transition`); a broadcast line (`qudits`, all
+// its qudits, lowest first, and `lowest_line`, its place on the lowest) is
+// acquired from any of its qudits, as a kernel acquires it, and gets all of
+// them. An entry's `refused` is the error of acquiring it (a tone without a
+// frequency, a transition the qudit does not have). An acquisition of a
+// line the list does not have (`line` past its qudit's lines, several
+// qudits that are not one broadcast line) is an error.
+
+struct LoadedLine {
+  mlir::DictionaryAttr fields;
+  llvm::SmallVector<int64_t, 4> qudits;
+};
+
+struct LoadedLinesPass
+    : public mlir::PassWrapper<LoadedLinesPass,
+                               mlir::OperationPass<mlir::ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LoadedLinesPass)
+
+  llvm::StringRef getArgument() const override { return "pulse-loaded-lines"; }
+  llvm::StringRef getDescription() const override {
+    return "Give each line a loaded program acquires what its control system "
+           "states of it";
+  }
+
+  void runOnOperation() override {
+    mlir::ModuleOp module = getOperation();
+    constexpr llvm::StringLiteral kListed = "pulse.loaded_lines";
+    auto listed = module->getAttrOfType<mlir::ArrayAttr>(kListed);
+    if (!listed) {
+      if (module->hasAttr(kListed)) {
+        module.emitError(kListed) << " is a list of lines";
+        signalPassFailure();
+      }
+      return;
+    }
+    // By (readout, qudit, line), the line.
+    std::map<std::tuple<bool, int64_t, int64_t>, LoadedLine> lines;
+    for (mlir::Attribute entry : listed) {
+      auto fields = mlir::dyn_cast<mlir::DictionaryAttr>(entry);
+      auto readout =
+          fields ? fields.getAs<mlir::BoolAttr>("readout") : mlir::BoolAttr();
+      auto qudit = fields ? fields.getAs<mlir::IntegerAttr>("qudit")
+                          : mlir::IntegerAttr();
+      auto number = fields ? fields.getAs<mlir::IntegerAttr>("line")
+                           : mlir::IntegerAttr();
+      if (!readout || !qudit || !number) {
+        module.emitError(kListed)
+            << " lists lines as {readout = a bool, qudit = an index, line = "
+               "its place among its qudit's lines, ...}";
+        return signalPassFailure();
+      }
+      LoadedLine line{fields, {}};
+      if (auto all = fields.getAs<mlir::ArrayAttr>("qudits"))
+        for (mlir::Attribute each : all)
+          if (auto index = mlir::dyn_cast<mlir::IntegerAttr>(each))
+            line.qudits.push_back(index.getInt());
+      lines[{readout.getValue(), qudit.getInt(), number.getInt()}] =
+          std::move(line);
+    }
+    module->removeAttr(kListed);
+
+    llvm::SmallVector<mlir::Operation *> acquisitions;
+    module.walk([&](mlir::Operation *op) {
+      if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
+        acquisitions.push_back(op);
+    });
+    for (mlir::Operation *op : acquisitions) {
+      bool readout = mlir::isa<pulse::GetReadoutLineOp>(op);
+      llvm::SmallVector<int64_t, 4> named;
+      for (mlir::Value qudit : op->getOperands()) {
+        auto alloc = qudit.getDefiningOp<pulse::QuditAllocOp>();
+        named.push_back(alloc ? alloc.getQuditAttr().getInt() : -1);
+      }
+      auto numbered = op->getAttrOfType<mlir::IntegerAttr>("line");
+      int64_t number = numbered ? numbered.getInt() : 0;
+      auto found = lines.find({readout, named.front(), number});
+      auto several = [&]() {
+        std::string shown;
+        for (int64_t qudit : named)
+          shown += (shown.empty() ? "" : ", ") +
+                   (qudit < 0 ? std::string("?") : std::to_string(qudit));
+        op->emitError("a drive line of several qudits names qudits [")
+            << shown
+            << "], which are not those of a broadcast drive line of the "
+               "control system, lowest first";
+        signalPassFailure();
+      };
+      if (found == lines.end()) {
+        if (named.size() > 1)
+          return several();
+        if (number > 0) {
+          op->emitError("takes line ")
+              << number << " of qudit " << named.front() << "'s "
+              << (readout ? "readout" : "drive") << " lines (line = " << number
+              << "), which the control system does not have";
+          return signalPassFailure();
+        }
+        continue;
+      }
+      const LoadedLine &line = found->second;
+      mlir::DictionaryAttr fields = line.fields;
+      if (auto refused = fields.getAs<mlir::StringAttr>("refused")) {
+        op->emitError(refused.getValue());
+        return signalPassFailure();
+      }
+      mlir::OpBuilder builder(op);
+      if (!line.qudits.empty()) {
+        // A broadcast line: all its qudits, lowest first, its number the
+        // lowest's.
+        if (named.size() > 1 &&
+            llvm::ArrayRef<int64_t>(named) != llvm::ArrayRef(line.qudits))
+          return several();
+        if (named.size() == 1) {
+          mlir::Value given = op->getOperand(0);
+          llvm::SmallVector<mlir::Value, 4> operands;
+          for (int64_t qudit : line.qudits) {
+            if (qudit == named.front()) {
+              operands.push_back(given);
+              continue;
+            }
+            mlir::Value at;
+            for (mlir::Operation &earlier : *op->getBlock()) {
+              if (&earlier == op)
+                break;
+              auto alloc = mlir::dyn_cast<pulse::QuditAllocOp>(earlier);
+              if (alloc && alloc.getQuditAttr().getInt() == qudit) {
+                at = alloc.getResult();
+                break;
+              }
+            }
+            if (!at)
+              at = pulse::QuditAllocOp::create(builder, op->getLoc(),
+                                               given.getType(),
+                                               builder.getI64IntegerAttr(qudit))
+                       .getResult();
+            operands.push_back(at);
+          }
+          op->setOperands(operands);
+        }
+        auto lowest = fields.getAs<mlir::IntegerAttr>("lowest_line");
+        if (lowest && lowest.getInt() > 0)
+          op->setAttr("line", lowest);
+        else
+          op->removeAttr("line");
+      } else if (named.size() > 1) {
+        return several();
+      }
+      for (llvm::StringRef name : {"frequency_hz", "drive_scale_rad_per_ns",
+                                   "transition", "drives_one_transition"})
+        if (mlir::Attribute stated = fields.get(name))
+          op->setAttr(name, stated);
+    }
+  }
+};
+
+// Registered where they are defined, as a source of each binary that runs
+// them: the list of passes the other binaries share (registerPulsePasses)
+// stays as it is.
 mlir::PassRegistration<BroadcastLinesPass> registration;
+mlir::PassRegistration<LoadedLinesPass> loadedRegistration;
 
 } // namespace

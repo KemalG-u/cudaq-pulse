@@ -786,12 +786,42 @@ def test_a_program_on_a_broadcast_line_loads_as_it_was_compiled(beam, step_hz):
         assert line["qudits"] == [0, 1, 2]
 
 
+_DRIVE = "!pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone"
+_TIMED = "attributes {pulse.schedule_state = #pulse.schedule_state<timed>}"
+
+
+def _taking(*qudits, line=""):
+    """A function that takes *qudits* and drives the drive line it gets
+    from them (with attributes *line*) for 40 cycles."""
+    args = ", ".join(f"%{q} : !pulse.qudit" for q in qudits)
+    named = ", ".join(f"%{q}" for q in qudits)
+    types = ", ".join("!pulse.qudit" for _ in qudits)
+    return (
+        f"func.func @round({args}) {_TIMED} {{\n"
+        f"  %d, %t = pulse.get_drive_line {named} {line} : ({types}) -> "
+        "(!pulse.drive_line, !pulse.tone)\n"
+        "  %c40 = arith.constant 40 : i64\n"
+        "  %amp = arith.constant 0.2 : f64\n"
+        "  %zero = arith.constant 0.0 : f64\n"
+        "  %w = pulse.square %c40, %amp, %zero : i64, f64, f64 -> !pulse.waveform\n"
+        "  %d1, %t1 = pulse.drive %d, %w, %t "
+        f"<{{duration_cycles = 40 : i64, start_cycles = 0 : i64}}> : {_DRIVE}\n"
+        "  return\n"
+        "}\n"
+    )
+
+
 def test_a_loaded_function_gets_a_broadcast_line_of_the_control_system():
     qs = _qudits(4)
     box = _box(BEAM, 3, readout_lines=(0, 1, 2, 3))
-    text = _lowered(by_all, qs, box, 0, 1, 2).mlir()
+    program = _lowered(by_all, qs, box, 0, 1, 2)
+    text = program.mlir()
+    # The qudits it allocates, in any order; no fewer, no more.
+    _same(program, pulse.load(text, entry="main", qudits=qs.qudits[2::-1], control_system=box))
     with pytest.raises(pulse.CompilationError, match="allocates qudit 2, which load.qudits="):
         pulse.load(text, entry="main", qudits=qs.qudits[:2], control_system=box)
+    with pytest.raises(pulse.CompilationError, match="gives qudit 3, which main does not"):
+        pulse.load(text, entry="main", qudits=qs.qudits[:4], control_system=box)
     # On a control system without a broadcast line.
     dedicated = _box(0, 1, 2, 3, readout_lines=(0, 1, 2, 3))
     with pytest.raises(pulse.CompilationError, match="has no broadcast drive line"):
@@ -801,33 +831,119 @@ def test_a_loaded_function_gets_a_broadcast_line_of_the_control_system():
     with pytest.raises(pulse.CompilationError, match=r"names qudits \[0, 1, 2\], which are not"):
         pulse.load(text, entry="main", qudits=qs.qudits[:3], control_system=two)
 
-    # A function that takes its qudit plays on a dedicated line beside the
-    # broadcast one; a drive line of several qudits names allocations.
-    line = "!pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone"
-    module = (
-        "func.func @round(%a : !pulse.qudit) attributes "
-        "{pulse.schedule_state = #pulse.schedule_state<timed>} {\n"
-        "  %d, %t = pulse.get_drive_line %a : (!pulse.qudit) -> "
-        "(!pulse.drive_line, !pulse.tone)\n"
-        "  %c40 = arith.constant 40 : i64\n"
-        "  %amp = arith.constant 0.2 : f64\n"
-        "  %zero = arith.constant 0.0 : f64\n"
-        "  %w = pulse.square %c40, %amp, %zero : i64, f64, f64 -> !pulse.waveform\n"
-        "  %d1, %t1 = pulse.drive %d, %w, %t "
-        f"<{{duration_cycles = 40 : i64, start_cycles = 0 : i64}}> : {line}\n"
-        "  return\n"
-        "}\n"
-    )
-    program = pulse.load(module, entry="round", qudits=[qs.qudits[3]], control_system=box)
-    assert program.export_to_controller()["lines"][0]["qudit"] == 3
-    several = module.replace(
-        "(%a : !pulse.qudit)", "(%a : !pulse.qudit, %b : !pulse.qudit)"
-    ).replace(
-        "pulse.get_drive_line %a : (!pulse.qudit)",
-        "pulse.get_drive_line %a, %b : (!pulse.qudit, !pulse.qudit)",
-    )
+    # A function that takes its qudit gets the line of that qudit: its own
+    # line, or the broadcast line it is one of, as a kernel does.
+    for qudit in (3, 1, 2):
+        loaded = pulse.load(
+            _taking("a"), entry="round", qudits=[qs.qudits[qudit]], control_system=box
+        )
+        compiled = _lowered(by_one, qs, box, qudit)
+        assert loaded.export_to_controller() == compiled.export_to_controller()
+    # A drive line of several qudits names allocations.
     with pytest.raises(pulse.CompilationError, match="a drive line of several qudits names"):
-        pulse.load(several, entry="round", qudits=qs.qudits[:2], control_system=box)
+        pulse.load(_taking("a", "b"), entry="round", qudits=qs.qudits[:2], control_system=box)
+
+
+def test_a_broadcast_line_loads_with_the_error_compile_gives_its_tone():
+    # Stated, the tone loads at the line's frequency; left out, the qudits'
+    # frequencies differ and no frequency places it.
+    qs = _qudits(4, 2.0e7)
+    stated = _box(
+        DriveLine([0, 1, 2], broadcast=True, frequency_hz=5.1e9), 3, readout_lines=(0, 1, 2, 3)
+    )
+    text = _lowered(by_all, qs, stated, 0, 1, 2).mlir()
+    box = _box(BEAM, 3, readout_lines=(0, 1, 2, 3))
+    with pytest.raises(pulse.CompilationError, match="state the tone's frequency") as compiled:
+        _lowered(by_all, qs, box, 0, 1, 2)
+    with pytest.raises(pulse.CompilationError, match="state the tone's frequency") as loaded:
+        pulse.load(text, entry="main", qudits=qs.qudits[:3], control_system=box)
+    assert str(compiled.value).splitlines()[0] in str(loaded.value)
+
+
+def test_a_loaded_drive_line_is_one_its_qudit_has():
+    qs = _qudits(4)
+    dedicated = _box(0, 1, 2, 3, readout_lines=(0, 1, 2, 3))
+    with pytest.raises(pulse.CompilationError, match="one line of each role per qudit"):
+        pulse.load(
+            _taking("a", line="{line = 5 : i64}"),
+            entry="round",
+            qudits=[qs.qudits[3]],
+            control_system=dedicated,
+        )
+    box = _box(BEAM, 3, readout_lines=(0, 1, 2, 3))
+    with pytest.raises(pulse.CompilationError, match="takes line 5 of qudit 3's drive lines"):
+        pulse.load(
+            _taking("a", line="{line = 5 : i64}"),
+            entry="round",
+            qudits=[qs.qudits[3]],
+            control_system=box,
+        )
+
+
+def _regions(where):
+    """A function that allocates qudit 1 *where*: before a loop of two
+    trips or in it, or before a branch on a readout of qudit 0 or in its
+    arm; it drives qudit 1 in the loop or the arm."""
+    alloc = "%q1 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit"
+    get = "%b, %bt = pulse.get_drive_line %q1 : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)"
+    square = (
+        "%n = arith.constant 8 : i64\n"
+        "  %amp = arith.constant 0.5 : f64\n"
+        "  %zero = arith.constant 0.0 : f64\n"
+        "  %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform"
+    )
+    if where.startswith("loop"):
+        inside = where == "loop"
+        return f"""func.func @main() {_TIMED} {{
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  {square}
+  {"" if inside else alloc}
+  scf.for %i = %c0 to %c2 step %c1 {{
+    {alloc if inside else ""}
+    {get}
+    %b1, %bt1 = pulse.drive %b, %w, %bt
+        <{{duration_cycles = 8 : i64, start_cycles = 4 : i64, period_cycles = array<i64: 20>}}>
+        : {_DRIVE}
+  }}
+  return
+}}
+"""
+    inside = where == "branch"
+    return f"""func.func @main() {_TIMED} {{
+  {square}
+  %q0 = pulse.qudit_alloc {{qudit = 0 : i64}} : !pulse.qudit
+  {"" if inside else alloc}
+  %r, %rt = pulse.get_readout_line %q0 : (!pulse.qudit) -> (!pulse.readout_line, !pulse.tone)
+  %r1, %rt1, %m = pulse.readout %r, %w, %rt, iq
+      <{{duration_cycles = 8 : i64, start_cycles = 0 : i64}}>
+      : !pulse.readout_line, !pulse.waveform, !pulse.tone
+        -> !pulse.readout_line, !pulse.tone, !pulse.measurement
+  %bit = pulse.is_set %m : !pulse.measurement -> i1
+  scf.if %bit {{
+    {alloc if inside else ""}
+    {get}
+    %b1, %bt1 = pulse.drive %b, %w, %bt
+        <{{duration_cycles = 8 : i64, start_cycles = 400 : i64}}> : {_DRIVE}
+  }}
+  return
+}}
+"""
+
+
+@pytest.mark.parametrize("region", ["loop", "branch"])
+def test_a_qudit_allocated_in_a_loop_or_a_branch_loads_as_one_allocated_before(region):
+    qs = _qudits(4)
+    box = _box(BEAM, 3, readout_lines=(0, 1, 2, 3))
+    used = [qs.qudits[0], qs.qudits[1]] if region == "branch" else [qs.qudits[1]]
+    inside = pulse.load(_regions(region), entry="main", qudits=used, control_system=box)
+    before = pulse.load(_regions(f"{region} before"), entry="main", qudits=used, control_system=box)
+    assert inside.schedule == before.schedule
+    assert inside.export_to_controller() == before.export_to_controller()
+    # Qudit 1's line is the broadcast line.
+    lines = inside.export_to_controller()["lines"]
+    assert [line["qudits"] for line in lines if line.get("broadcast")] == [[0, 1, 2]]
 
 
 def test_unrolling_a_broadcast_line_is_refused():

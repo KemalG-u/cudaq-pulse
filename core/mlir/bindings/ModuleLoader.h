@@ -68,9 +68,10 @@ PyObject *submissions(mlir::MLIRContext *ctx, PyObject *module);
 /// qudit it takes. An entry that takes no qudit may allocate them instead
 /// (pulse.qudit_alloc), as a compiled program's module does: each qudit it
 /// allocates is then one of `carriers`, and `main` takes one slot per
-/// carrier, in their order. Such an entry gets a drive line of several
-/// qudits (a broadcast line) only where `broadcast` says the control system
-/// has one.
+/// carrier, in their order, and each carrier is a qudit it allocates.
+/// `linesListed` says the caller gives the lines of `main` from the control
+/// system (pulse-loaded-lines): only then may an acquisition name several
+/// qudits (a broadcast line) or one of its qudit's lines (`line`).
 /// `latencies`, `keys` and `devices` are dicts that replace what the module
 /// states for its classical functions: (min, nominal, max) latency in ns
 /// and dispatch key by function name, and link id by the module's link id.
@@ -84,8 +85,9 @@ PyObject *submissions(mlir::MLIRContext *ctx, PyObject *module);
 /// arguments of `main`, which its module names in pulse.param_names.
 mlir::OwningOpRef<mlir::ModuleOp>
 function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
-         double clockGHz, const std::vector<int64_t> &carriers, bool broadcast,
-         PyObject *latencies, PyObject *keys, PyObject *devices);
+         double clockGHz, const std::vector<int64_t> &carriers,
+         bool linesListed, PyObject *latencies, PyObject *keys,
+         PyObject *devices);
 
 /// For a `module` whose main function() gave to be scheduled with the
 /// functions its calls run beside it, once it is scheduled: writes every

@@ -3162,17 +3162,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **`pulse.load` loads a program on a broadcast drive line, and a compiled
-  program saved as text.** `load` refused any control system with
-  `DriveLine([...], broadcast=True)`, and an entry that allocates its qudits
-  (`pulse.qudit_alloc`), which is how `program.mlir()` writes a program
-  compiled for its qudits. An entry may now allocate them: `qudits=` gives
-  every qudit it allocates (`program.qudits`), and the program loads again as
-  it was compiled, the same schedule, export and simulated state. A broadcast
-  line is named by its lowest qudit or by all its qudits, lowest first, and
-  gets the control system's line and tone; other qudits, or such a line on a
-  control system without one, are a `CompilationError`. The neutral-atom
-  examples (`examples/neutral_atom/`) round-trip.
+- **`pulse.load` loads a program on a broadcast drive line or a named line,
+  and a compiled program saved as text.** `load` refused any control system
+  with `DriveLine([...], broadcast=True)`, and an entry that allocates its
+  qudits (`pulse.qudit_alloc`), which is how `program.mlir()` writes a
+  program compiled for its qudits. A named line lost its place, its
+  transition, its Rabi scale and its tone's frequency, so a loaded program
+  drove another line at another frequency. An entry may now allocate its
+  qudits: `qudits=` gives exactly those (`program.qudits`), and the program
+  loads again as it was compiled, the same schedule, export and simulated
+  state. Each line the function acquires gets what the control system
+  states of it, as in `compile`: a broadcast line is acquired from any of
+  its qudits, or all of them, and a tone without a frequency is the error
+  `compile` gives; a line the control system does not have is a
+  `CompilationError`. The neutral-atom examples (`examples/neutral_atom/`)
+  round-trip.
 
 - **A simulated readout counts the relaxation in its window once.** A
   simulation takes a readout's true level at the end of its window,
