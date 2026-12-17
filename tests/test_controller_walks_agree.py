@@ -388,6 +388,7 @@ def _small(kernel: Any, **options: Any) -> Any:
     return pulse.compile(kernel, **options).lower(Q[0], Q[1])
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("own", [None, *OWN_CLOCKS], ids=str)
 @pytest.mark.parametrize("unroll_threshold", [0, 10**6], ids=["rolled", "unrolled"])
 @pytest.mark.parametrize("kernel", _SMALL, ids=lambda kernel: kernel.__wrapped__.__name__[1:])

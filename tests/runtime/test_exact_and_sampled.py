@@ -336,6 +336,7 @@ def _two_qudits():
     )
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("stepping", ["exact and maps", "maps", "rk4"])
 @pytest.mark.parametrize("levels", [2, 3])
 @pytest.mark.parametrize("program", ["one line", "two lines"])

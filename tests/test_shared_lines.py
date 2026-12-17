@@ -532,6 +532,8 @@ def _rounds(trips, together=True, beside=False):
     return rounds
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["2-True-False"])
 @pytest.mark.parametrize("together", [True, False])
 @pytest.mark.parametrize("beside", [False, True])
 @pytest.mark.parametrize("tones", [1, 2, 3])
@@ -621,6 +623,8 @@ def _rounds_and_one(trips, before, length, together):
     return rounds
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["across-two-1-False"])
 @pytest.mark.parametrize("together", [True, False])
 @pytest.mark.parametrize("tones", [1, 2])
 @pytest.mark.parametrize(

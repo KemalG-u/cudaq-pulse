@@ -12115,11 +12115,24 @@ public:
     return state().current;
   }
 
-  /// (contexts created, builders on the current one, its packed words).
-  static std::tuple<int64_t, int64_t, int64_t> stats() {
+  /// (contexts created, builders on the current one, its packed words,
+  /// contexts retired: those created but the current one).
+  static std::tuple<int64_t, int64_t, int64_t, int64_t> stats() {
     std::lock_guard<std::mutex> guard(lock());
-    auto &pool = state();
-    return {pool.created, pool.current ? pool.uses : 0, pool.words};
+    return statsOf(state());
+  }
+
+  /// stats() of the contexts loads read their modules into (acquireForLoad).
+  static std::tuple<int64_t, int64_t, int64_t, int64_t> loadStats() {
+    std::lock_guard<std::mutex> guard(lock());
+    return statsOf(loadState());
+  }
+
+  template <typename Pool>
+  static std::tuple<int64_t, int64_t, int64_t, int64_t>
+  statsOf(const Pool &pool) {
+    return {pool.created, pool.current ? pool.uses : 0, pool.words,
+            pool.created - (pool.current ? 1 : 0)};
   }
 
   /// A forked child has only the forking thread. The pool's lock is held
@@ -16507,7 +16520,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
       "CUDAQ_PULSE_CONTEXT_MAX_WORDS");
   m.def("shared_context_stats", &SharedContextPool::stats,
         "(contexts created, builders on the current context, its packed "
-        "words)");
+        "words, contexts retired)");
+  m.def("shared_load_context_stats", &SharedContextPool::loadStats,
+        "shared_context_stats() of the contexts pulse.load reads modules "
+        "into");
   m.def(
       "_compile_threads",
       [] {

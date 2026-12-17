@@ -489,6 +489,7 @@ def _phase_then_branch(policy):
     return phase_then_branch
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("flatten", [False, True])
 @pytest.mark.parametrize("caller", ["asap", "alap", None])
 @pytest.mark.parametrize("callee", ["asap", "alap"])
@@ -528,6 +529,7 @@ def test_a_bit_passed_in_and_branched_on_later_bounds_its_first_use(callee, call
     assert min(drives) >= end
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("flatten", [False, True])
 @pytest.mark.parametrize("caller", ["asap", "alap", None])
 @pytest.mark.parametrize("callee", ["asap", "alap"])
@@ -612,6 +614,7 @@ def _carried(policy, depth):
     return two_deep if depth == 2 else three_deep
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("caller", ["asap", "alap", None])
 @pytest.mark.parametrize("callee", ["asap", "alap"])
 @pytest.mark.parametrize("depth", [2, 3])

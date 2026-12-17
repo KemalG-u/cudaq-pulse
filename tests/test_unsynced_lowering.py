@@ -314,6 +314,7 @@ def _differs(kernel: Any, schedule: str) -> bool:
     )
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("trips", [1, 2, 3, 5, 8, 13, 40, 97])
 @pytest.mark.parametrize("name", NAMES)
 @pytest.mark.parametrize("schedule", ["asap", "alap"])

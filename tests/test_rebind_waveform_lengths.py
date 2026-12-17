@@ -943,6 +943,7 @@ def _fed_back_fixed(wait_length: bool, n: float, w: float):
 _FED_BACK_CALLS = ((40.0, 0.1), (40.0, 0.2), (40.0, 0.3), (40.0, 0.4), (64.0, 0.1), (64.0, 0.2))
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("wait_length", [False, True], ids=["waveform", "wait"])
 @pytest.mark.parametrize("max_amplitude", [None, 0.9])
 @pytest.mark.parametrize("clock_ghz", [0.5, 2.0])
@@ -1048,6 +1049,8 @@ def _outcome_of(call):
         return (type(error).__name__, str(error).split("\n")[0])
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["asap-waveform-slew"])
 @pytest.mark.parametrize("limit", list(_COUPLING_LIMITS))
 @pytest.mark.parametrize("kernel", [_flux_length, _flux_wait], ids=["waveform", "wait"])
 @pytest.mark.parametrize("policy", POLICIES)

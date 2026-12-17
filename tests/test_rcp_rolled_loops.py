@@ -239,6 +239,7 @@ def test_a_nested_loop_of_10_15_iterations_is_scheduled_in_bounded_time_and_memo
     assert found["events"] >= 10**15
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("drives", [9, 16, 32])
 @pytest.mark.parametrize("schedule", ["rcp", "alap_rcp"])
 @pytest.mark.parametrize("shape", ["arm_long", "branch_loop"])

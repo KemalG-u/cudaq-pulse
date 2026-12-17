@@ -446,6 +446,7 @@ def _handed_back(q0, q1, rounds: int):
     decoder.submit([ma]).result()
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("trips", (1, 2, 3, 4))
 @pytest.mark.parametrize("kernel", (_handed_on, _handed_back), ids=("on", "back"))
 @pytest.mark.parametrize("schedule", ("asap", "alap"))

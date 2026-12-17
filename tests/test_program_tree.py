@@ -982,7 +982,9 @@ def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path, 
         "import sys, pytest; from tests import test_program_tree as t; "
         "pytest.main(sys.argv[2:], plugins=[t.Recorder(sys.argv[1])])"
     )
-    options = ["-q", "-p", "no:cacheprovider", "--level", "2", "-m", "not gpu"]
+    # Every combination of the tests cut to all pairs (tests/_pairwise.py):
+    # their programs are the corpus here.
+    options = ["-q", "-p", "no:cacheprovider", "--level", "2", "-m", "not gpu", "--full-products"]
     subprocess.run(
         [sys.executable, "-c", code, str(out), *files, *options],
         cwd=_ROOT,
