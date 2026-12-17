@@ -195,13 +195,13 @@ struct LoadedLinesPass
     if (!function)
       function = op->getParentOp();
     mlir::Block &top = function->getRegion(0).front();
-    auto [known, added] = first.try_emplace(function);
-    if (added)
+    auto inserted = first.try_emplace(function);
+    llvm::DenseMap<int64_t, mlir::Operation *> &known = inserted.first->second;
+    if (inserted.second)
       function->walk([&](pulse::QuditAllocOp alloc) {
-        known->second.try_emplace(alloc.getQuditAttr().getInt(),
-                                  alloc.getOperation());
+        known.try_emplace(alloc.getQuditAttr().getInt(), alloc.getOperation());
       });
-    mlir::Operation *&alloc = known->second[qudit];
+    mlir::Operation *&alloc = known[qudit];
     if (alloc) {
       mlir::Operation *outer = top.findAncestorOpInBlock(*op);
       if (alloc->getBlock() != &top || !alloc->isBeforeInBlock(outer))
