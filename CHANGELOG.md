@@ -3170,6 +3170,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Loops of 10^9 rounds schedule in constant time under `rcp` and
+  `alap_rcp` as well.** A loop around one that states its period, on two
+  controllers, was walked round by round under the rcp policies (41 s at
+  10,000 rounds, with four ops written out per round): lines that move by
+  periods of their own were not grouped under resources on several
+  controllers, and a group that repeats only every few rounds was regrouped
+  by the wrong count. A loop whose lanes settle only after a drive held
+  before it ends is now compared again after 1, 2, 4, ... more rounds,
+  instead of being walked to its end. A measured if in an inner loop next
+  to a classical call now schedules in constant time under `asap` and
+  `rcp`; under `alap` and `alap_rcp` it is still walked.
 - **A loop scheduled by leaving repeating iterations out gets the schedule,
   or the refusal, that walking every iteration gets.** Programs with a loop
   that states its period (`pulse.period_cycles`) could differ: under

@@ -968,8 +968,7 @@ static bool readsAnswerFromBefore(mlir::scf::ForOp loop) {
 /// the loop read in it (other than through what it carries); a schedule
 /// block or another region op; a timed op that reads no carried value; or a
 /// line value that does not reach the loop's yield through timed ops and
-/// syncs. In a body with a loop of its own and a call, a branch joins the
-/// groups it relates.
+/// syncs.
 static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
   unsigned n = loop.getNumRegionIterArgs();
   for (mlir::Value arg : loop.getRegionIterArgs()) {
@@ -1056,22 +1055,10 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
   };
   // What the answers of each wait decide.
   llvm::DenseMap<mlir::Operation *, llvm::SmallBitVector> waitDecides;
-  // A branch holds back what it decides; in a body with a loop of its own
-  // and a call (or a call's wrapper), it joins the groups it relates. A
-  // branch on a measurement in such a body holds back as in one without:
-  // the steady test compares each op of an inner loop at every iteration
-  // of it (Scheduler::innerMoved).
-  bool nested = false, calls = false;
-  loop.getBody()->walk([&](mlir::Operation *op) {
-    if (mlir::isa<mlir::scf::ForOp>(op))
-      nested = true;
-    else if (mlir::isa<classical::SubmitOp, classical::WaitOp>(op) ||
-             op->hasAttr(pulse::kCallProxyAttr))
-      calls = true;
-  });
-  bool directed = !nested || !calls;
-  // In a body without loops of its own an answer does not join what it is
-  // a value of with its call: it holds it back, as a branch's condition
+  // A branch holds back what it decides, in any body: the steady test
+  // compares each op of an inner loop at every iteration of it
+  // (Scheduler::innerMoved).
+  // An answer does not join what it is a value of with its call: it holds it back, as a branch's condition
   // does what it decides. The waits each value is computed from, and what
   // each wait's call reads.
   llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Operation *, 1>> answers;
@@ -1149,27 +1136,23 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
                   readsOf(branch.thenYield().getOperand(index));
               if (!branch.getElseRegion().empty())
                 bits |= readsOf(branch.elseYield().getOperand(index));
-              if (!directed)
-                bits |= condition;
               decided |= bits;
               roots[result] = std::move(bits);
             }
-            if (directed) {
-              for (size_t i = mark; i < related.size(); ++i)
-                decided |= related[i].second;
-              llvm::SmallVector<mlir::Operation *> waits;
-              llvm::DenseSet<mlir::Value> seen;
-              conditionWaits(branch.getCondition(), waits, seen);
-              for (mlir::Operation *wait : waits) {
-                auto [it, inserted] = waitDecides.try_emplace(wait, n);
-                it->second |= decided;
-              }
-              llvm::DenseSet<mlir::Value> read;
-              bool answers = ambient.none() && !waits.empty() &&
-                             !readsMeasurement(branch.getCondition(), read);
-              decides.push_back(
-                  {condition, std::move(decided), answers, lazyOf(waits)});
+            for (size_t i = mark; i < related.size(); ++i)
+              decided |= related[i].second;
+            llvm::SmallVector<mlir::Operation *> waits;
+            llvm::DenseSet<mlir::Value> seen;
+            conditionWaits(branch.getCondition(), waits, seen);
+            for (mlir::Operation *wait : waits) {
+              auto [it, inserted] = waitDecides.try_emplace(wait, n);
+              it->second |= decided;
             }
+            llvm::DenseSet<mlir::Value> read;
+            bool answers = ambient.none() && !waits.empty() &&
+                           !readsMeasurement(branch.getCondition(), read);
+            decides.push_back(
+                {condition, std::move(decided), answers, lazyOf(waits)});
             continue;
           }
           if (op.getNumRegions()) {
@@ -1180,11 +1163,10 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
             // What the function waits for moves with the call; a line or
             // tone it hands on untouched keeps to what it was.
             BlockShape shape = shapeOf(mlir::cast<pulse::ScheduleBlockOp>(op));
-            llvm::SmallBitVector taken =
-                directed ? llvm::SmallBitVector(n) : ambient;
+            llvm::SmallBitVector taken(n);
             for (auto [operand, offset] : llvm::zip(op.getOperands(), shape.in))
               if (offset >= 0)
-                taken |= directed ? rootsOf(operand) : readsOf(operand);
+                taken |= rootsOf(operand);
             for (auto [result, offset, source] :
                  llvm::zip(op.getResults(), shape.out, shape.source))
               roots[result] =
@@ -1196,18 +1178,16 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
               related.emplace_back(&op, std::move(taken));
             continue;
           }
-          llvm::SmallBitVector bits =
-              directed ? llvm::SmallBitVector(n) : ambient;
+          llvm::SmallBitVector bits(n);
           llvm::SmallVector<mlir::Operation *, 1> from;
           for (mlir::Value operand : op.getOperands()) {
-            bits |= directed ? rootsOf(operand) : readsOf(operand);
-            if (auto it = answers.find(operand);
-                directed && it != answers.end())
+            bits |= rootsOf(operand);
+            if (auto it = answers.find(operand); it != answers.end())
               for (mlir::Operation *wait : it->second)
                 if (!llvm::is_contained(from, wait))
                   from.push_back(wait);
           }
-          if (directed && mlir::isa<classical::WaitOp>(op)) {
+          if (mlir::isa<classical::WaitOp>(op)) {
             callOf[&op] = bits;
             for (mlir::Value result : op.getResults())
               answers[result] = {&op};
@@ -3974,6 +3954,13 @@ private:
     /// left without repeating (OwnedCounts).
     bool spentTries() const { return spent; }
 
+    /// Forget the iterations it compared lanes with their owners over, so
+    /// that they do not count against the loop's tries (OwnedCounts): a
+    /// LaneCycle made for the test of a loop whose lines moved by periods of
+    /// their own is dropped once its lines move by one shift, and a fresh
+    /// one is made for that test.
+    void dropCompared() { compared = 0; }
+
     /// Whether the decision on iteration `k` found the loop steady.
     bool found(int64_t k) const { return took && filled > 0 && step(0).k == k; }
 
@@ -4513,11 +4500,11 @@ private:
   // ── Loops whose lines move by periods of their own ────────────────────
 
   /// Whether a loop's carried values may move by a period per group (see
-  /// LoopGroups): without timelines, whose state the groups share, or
-  /// resources on several controllers.
+  /// LoopGroups): without timelines, whose state the groups share. Lanes
+  /// on several controllers move with the groups only where their owners
+  /// stay (groupLanesMoved), as they do for one shift (lanesMoved).
   bool groupsApply() const {
-    return !lanesBound && !isolated() && !(resources.enabled && several()) &&
-           !holding();
+    return !lanesBound && !isolated() && !holding();
   }
 
   /// readsAnswerFromBefore of `loop`, found once.
@@ -4995,14 +4982,39 @@ private:
   /// skipped any sooner, and its regrouped rounds take longer to schedule;
   /// but for one whose lanes may repeat only with their owners
   /// (regroupsOwned), which is skipped only once regrouped.
+  /// Whether each of the last `n` iterations noted in `recent` moved each
+  /// group of `groups` as the iteration `n` before it did. Two runs of `n`
+  /// iterations may move the groups alike in all while the iterations in
+  /// them do not repeat every `n`: a group on a grid of 3 cycles whose
+  /// iterations move it by 519, 519 and 522 moves it by 1041 over two
+  /// iterations again and again, and regrouping by 2 then never repeats.
+  static bool groupsRepeatEvery(const LoopGroups &groups,
+                                const RecentStates &recent, int64_t n,
+                                llvm::ArrayRef<Carried> kinds, int64_t sign) {
+    for (int64_t j = 0; j < n; ++j) {
+      auto later = groupShifts(groups, recent.before(j + 1), recent.before(j),
+                               kinds, sign < 0);
+      auto earlier = groupShifts(groups, recent.before(n + j + 1),
+                                 recent.before(n + j), kinds, sign < 0);
+      if (!later || !earlier || *later != *earlier)
+        return false;
+    }
+    return true;
+  }
+
   void noteRecent(RecentStates &recent, mlir::scf::ForOp loop,
                   llvm::ArrayRef<int64_t> state, llvm::ArrayRef<Carried> kinds,
-                  int64_t left, int64_t sign, RecentLanes *lanes) {
+                  int64_t left, int64_t sign, RecentLanes *lanes,
+                  bool decide = true) {
     if (testWalk()) [[unlikely]]
       return;
     recent.push(state);
     if (lanes && lanes->started)
       noteLanes(loop, sign, *lanes);
+    // Every iteration is noted, so that a run of n states is a run of n
+    // iterations; only one that did not repeat the one before decides.
+    if (!decide)
+      return;
     const LoopGroups *groups = nullptr;
     bool grouped = false;
     int64_t most = mostRegrouped(loop);
@@ -5031,6 +5043,7 @@ private:
       auto later =
           groupShifts(*groups, recent.before(n), state, kinds, sign < 0);
       if (earlier && later && *earlier == *later &&
+          groupsRepeatEvery(*groups, recent, n, kinds, sign) &&
           groupsMove(loop, *groups, *earlier, sign, /*ownGrids=*/false)) {
         regroup = Regroup{loop, n};
         return;
@@ -5631,6 +5644,24 @@ private:
       next = progress + wait;
       wait = wait < (int64_t{1} << 40) ? wait * 2 : wait;
       return false;
+    }
+  };
+
+  /// When a loop whose lanes did not move as its iterations did over its
+  /// tries (laneTriesPerLoop) compares them once more: lanes an op before
+  /// the loop holds for some iterations repeat only once it ends, which may
+  /// take more iterations than the tries. Asked again after 1, 2, 4, ...
+  /// more iterations simulated (`progress`), so a loop whose lanes settle
+  /// after N iterations simulates at most about 2N, and one whose lanes
+  /// never settle compares them about log N times.
+  struct LaneRetry {
+    int64_t next = 0, wait = 1;
+    bool due(int64_t progress) {
+      if (progress < next)
+        return false;
+      next = progress + wait;
+      wait = wait < (int64_t{1} << 40) ? wait * 2 : wait;
+      return true;
     }
   };
 
@@ -6857,7 +6888,9 @@ private:
     iteration.push_back(0);
     std::optional<int64_t> lastShift;
     int64_t laneTries = laneTriesPerLoop();
+    LaneRetry laneRetry;
     std::optional<LaneCycle> cycle;
+    bool cycleForGroups = false;
     const LoopGroups *groups = nullptr;
     bool grouped = false;
     std::optional<Unshifted> unshifted;
@@ -6907,6 +6940,8 @@ private:
       auto linksBefore = linkReady;
       // Only an iteration moving as the one before can be steady.
       LaneState lanesBefore;
+      if (resources.enabled && laneTries <= 0 && laneRetry.due(k))
+        laneTries = 1;
       if (lastShift && laneTries > 0)
         lanesBefore = laneState();
       if (regroupLanes)
@@ -6952,6 +6987,11 @@ private:
       // Past their tries, a LaneCycle stands in for the lanes' part of the
       // test only: it is told the shift only when every other part holds.
       if (resources.enabled && !steady && laneTries <= 0) {
+        if (cycle && cycleForGroups) {
+          cycle->dropCompared();
+          cycle.reset();
+          cycleForGroups = false;
+        }
         if (!cycle)
           cycle.emplace(*this, loop, count, 1);
         bool others = !lanesBound && repeated && shift >= 0 &&
@@ -6997,8 +7037,10 @@ private:
       // for it, too.
       bool cycleMixed = false;
       if (resources.enabled && nowGroups && !mixed && groupsApply()) {
-        if (!cycle)
+        if (!cycle) {
           cycle.emplace(*this, loop, count, 1);
+          cycleForGroups = true;
+        }
         bool others =
             bounded && lastGroups == nowGroups &&
             groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
@@ -7103,11 +7145,12 @@ private:
       // Regrouping is for a loop that repeats only every few iterations:
       // one whose groups or lanes repeat every iteration is left to the
       // checks above.
-      if (k >= 2 && !repeated && !groupsRepeated && mayRegroup) {
+      if (k >= 2 && mayRegroup) {
         if (recent.pushed == 0 && ownedRegroupable(loop, 1))
           recentLanes.emplace().trips = count;
         noteRecent(recent, loop, carried, kinds, count - 1 - k, 1,
-                   recentLanes ? &*recentLanes : nullptr);
+                   recentLanes ? &*recentLanes : nullptr,
+                   !repeated && !groupsRepeated);
         if (regroup)
           break;
       }
@@ -7219,7 +7262,9 @@ private:
     iteration.push_back(0);
     std::optional<int64_t> lastShift;
     int64_t laneTries = laneTriesPerLoop();
+    LaneRetry laneRetry;
     std::optional<LaneCycle> cycle;
+    bool cycleForGroups = false;
     const LoopGroups *groups = nullptr;
     bool grouped = false;
     std::optional<Unshifted> unshifted;
@@ -7258,6 +7303,8 @@ private:
       auto linksBefore = linkReady;
       // Only an iteration moving as the one before can be steady.
       LaneState lanesBefore;
+      if (resources.enabled && laneTries <= 0 && laneRetry.due(k))
+        laneTries = 1;
       if (lastShift && laneTries > 0)
         lanesBefore = laneState();
       if (regroupLanes)
@@ -7322,6 +7369,11 @@ private:
       // Past their tries, a LaneCycle stands in for the lanes' part of the
       // test only: it is told the shift only when every other part holds.
       if (resources.enabled && !steady && laneTries <= 0) {
+        if (cycle && cycleForGroups) {
+          cycle->dropCompared();
+          cycle.reset();
+          cycleForGroups = false;
+        }
         if (!cycle)
           cycle.emplace(*this, loop, count, 1);
         bool others =
@@ -7368,8 +7420,10 @@ private:
       // for it, too.
       bool cycleMixed = false;
       if (resources.enabled && nowGroups && !mixed && groupsApply()) {
-        if (!cycle)
+        if (!cycle) {
           cycle.emplace(*this, loop, count, 1);
+          cycleForGroups = true;
+        }
         bool others =
             bounded && lastGroups == nowGroups &&
             groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
@@ -7495,8 +7549,9 @@ private:
       // Regrouping is for a loop that repeats only every few iterations:
       // one whose groups or lanes repeat every iteration is left to the
       // checks above.
-      if (k >= 2 && !repeated && !groupsRepeated && mayRegroup && !Stated) {
-        noteRecent(recent, loop, carried, kinds, count - 1 - k, 1, nullptr);
+      if (k >= 2 && mayRegroup && !Stated) {
+        noteRecent(recent, loop, carried, kinds, count - 1 - k, 1, nullptr,
+                   !repeated && !groupsRepeated);
         if (regroup)
           break;
       }
@@ -8354,7 +8409,9 @@ private:
     iteration.push_back(0);
     std::optional<int64_t> lastShift;
     int64_t laneTries = laneTriesPerLoop();
+    LaneRetry laneRetry;
     std::optional<LaneCycle> cycle;
+    bool cycleForGroups = false;
     const LoopGroups *groups = nullptr;
     bool grouped = false;
     std::optional<Unshifted> unshifted;
@@ -8397,6 +8454,8 @@ private:
       auto linksBefore = linkLate;
       // Only an iteration moving as the one before can be steady.
       LaneState lanesBefore;
+      if (resources.enabled && laneTries <= 0 && laneRetry.due(count - 1 - k))
+        laneTries = 1;
       if (lastShift && laneTries > 0)
         lanesBefore = laneState();
       if (regroupLanes)
@@ -8463,6 +8522,11 @@ private:
       // Past their tries, a LaneCycle stands in for the lanes' part of the
       // test only: it is told the shift only when every other part holds.
       if (resources.enabled && !steady && laneTries <= 0) {
+        if (cycle && cycleForGroups) {
+          cycle->dropCompared();
+          cycle.reset();
+          cycleForGroups = false;
+        }
         if (!cycle)
           cycle.emplace(*this, loop, count, -1);
         bool others = !lanesBound && repeated && shift <= 0 &&
@@ -8532,8 +8596,10 @@ private:
       // for it, too.
       bool cycleMixed = false;
       if (resources.enabled && nowGroups && !mixed && groupsApply()) {
-        if (!cycle)
+        if (!cycle) {
           cycle.emplace(*this, loop, count, -1);
+          cycleForGroups = true;
+        }
         cycleMixed = mixed = cycle->steadyGroups(
             k, *groups, others ? &*nowGroups : nullptr, true);
       }
@@ -8687,12 +8753,12 @@ private:
       }
       if (regroup || headPeel)
         break;
-      if (count - 1 - k >= 2 && !repeated && !groupsRepeated && mayRegroup &&
-          !stated) {
+      if (count - 1 - k >= 2 && mayRegroup && !stated) {
         if (recent.pushed == 0 && ownedRegroupable(loop, -1))
           recentLanes.emplace().trips = count;
         noteRecent(recent, loop, carried, kinds, k, -1,
-                   recentLanes ? &*recentLanes : nullptr);
+                   recentLanes ? &*recentLanes : nullptr,
+                   !repeated && !groupsRepeated);
         if (regroup)
           break;
       }
