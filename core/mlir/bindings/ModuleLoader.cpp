@@ -258,19 +258,32 @@ public:
   /// takes among its qudit's lines of the role: where the caller gives the
   /// lines from the control system (`linesListed`, pulse-loaded-lines checks
   /// the number there). Elsewhere every qudit has one line of a role: a
-  /// `line` past the first is refused, and a 0 says nothing.
+  /// `line` past the first is refused. A 0 says nothing, and is dropped, as
+  /// a compiled program states none; a `line` that is not an i64 is refused.
   static bool keptLine(mlir::Operation *op, mlir::NamedAttribute attribute,
                        bool linesListed, const std::string &entry) {
-    if (linesListed)
-      return true;
+    std::string role =
+        mlir::isa<pulse::GetReadoutLineOp>(op) ? "readout" : "drive";
     auto number = mlir::dyn_cast<mlir::IntegerAttr>(attribute.getValue());
-    if (number && number.getInt() == 0)
+    if (!number || !number.getType().isSignlessInteger(64)) {
+      std::string shown;
+      llvm::raw_string_ostream os(shown);
+      attribute.getValue().print(os);
+      throw std::invalid_argument(
+          "load: " + entry + " takes a " + role +
+          " line with line = " + os.str() +
+          "; a line's `line` is its place among its qudit's lines of its "
+          "role, an i64");
+    }
+    if (linesListed)
+      return number.getInt() != 0;
+    if (number.getInt() == 0)
       return false;
     throw std::invalid_argument(
-        "load: " + entry + " takes a " +
-        (mlir::isa<pulse::GetReadoutLineOp>(op) ? "readout" : "drive") +
-        " line by its place among its qudit's lines (line = ...), and the "
-        "control system has one line of each role per qudit");
+        "load: " + entry + " takes a " + role +
+        " line by its place among its qudit's lines (line = " +
+        std::to_string(number.getInt()) +
+        "), and the control system has one line of each role per qudit");
   }
 
   /// What a function of a loaded module may not hold, whether it is the

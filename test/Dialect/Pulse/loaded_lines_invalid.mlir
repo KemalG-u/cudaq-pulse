@@ -3,7 +3,7 @@
 
 // A loaded program's acquisition of a line its control system does not
 // have, or of a line whose list entry says why it is refused, is an error;
-// so is a list of another shape.
+// so is a list of another shape, or a list that is not one.
 // RUN: cudaq-pulse-opt --split-input-file --verify-diagnostics --pulse-loaded-lines %s
 
 module attributes {pulse.loaded_lines = [{readout = false, qudit = 0 : i64, line = 0 : i64}]} {
@@ -42,6 +42,15 @@ module attributes {pulse.loaded_lines = [{readout = false, qudit = 0 : i64, line
 
 // expected-error @+1 {{pulse.loaded_lines lists lines as {readout = a bool, qudit = an index, line = its place among its qudit's lines, ...}}}
 module attributes {pulse.loaded_lines = [{qudit = 0 : i64}]} {
+  func.func @main() {
+    return
+  }
+}
+
+// -----
+
+// expected-error @+1 {{pulse.loaded_lines is a list of lines}}
+module attributes {pulse.loaded_lines = 3 : i64} {
   func.func @main() {
     return
   }

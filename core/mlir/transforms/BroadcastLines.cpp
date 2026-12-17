@@ -181,6 +181,40 @@ struct LoadedLinesPass
            "states of it";
   }
 
+  /// The allocation of *qudit* that *op* may name: the first of the
+  /// function's allocations of it (*first*, by function and qudit), moved
+  /// to the top of the function unless it is already before *op* there (an
+  /// allocation takes no operands); else a new one at the top. One
+  /// allocation of a qudit serves every acquisition, as in a compiled
+  /// program.
+  static mlir::Value
+  allocated(mlir::Operation *op, int64_t qudit, mlir::Type type,
+            llvm::DenseMap<mlir::Operation *,
+                           llvm::DenseMap<int64_t, mlir::Operation *>> &first) {
+    mlir::Operation *function = op->getParentOfType<mlir::func::FuncOp>();
+    if (!function)
+      function = op->getParentOp();
+    mlir::Block &top = function->getRegion(0).front();
+    auto [known, added] = first.try_emplace(function);
+    if (added)
+      function->walk([&](pulse::QuditAllocOp alloc) {
+        known->second.try_emplace(alloc.getQuditAttr().getInt(),
+                                  alloc.getOperation());
+      });
+    mlir::Operation *&alloc = known->second[qudit];
+    if (alloc) {
+      mlir::Operation *outer = top.findAncestorOpInBlock(*op);
+      if (alloc->getBlock() != &top || !alloc->isBeforeInBlock(outer))
+        alloc->moveBefore(&top, top.begin());
+      return alloc->getResult(0);
+    }
+    mlir::OpBuilder builder(&top, top.begin());
+    alloc = pulse::QuditAllocOp::create(builder, op->getLoc(), type,
+                                        builder.getI64IntegerAttr(qudit))
+                .getOperation();
+    return alloc->getResult(0);
+  }
+
   void runOnOperation() override {
     mlir::ModuleOp module = getOperation();
     constexpr llvm::StringLiteral kListed = "pulse.loaded_lines";
@@ -218,6 +252,9 @@ struct LoadedLinesPass
     }
     module->removeAttr(kListed);
 
+    llvm::DenseMap<mlir::Operation *,
+                   llvm::DenseMap<int64_t, mlir::Operation *>>
+        first;
     llvm::SmallVector<mlir::Operation *> acquisitions;
     module.walk([&](mlir::Operation *op) {
       if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
@@ -232,6 +269,9 @@ struct LoadedLinesPass
       }
       auto numbered = op->getAttrOfType<mlir::IntegerAttr>("line");
       int64_t number = numbered ? numbered.getInt() : 0;
+      // A compiled program states no line 0.
+      if (numbered && number == 0)
+        op->removeAttr("line");
       auto found = lines.find({readout, named.front(), number});
       auto several = [&]() {
         std::string shown;
@@ -247,7 +287,7 @@ struct LoadedLinesPass
       if (found == lines.end()) {
         if (named.size() > 1)
           return several();
-        if (number > 0) {
+        if (number != 0) {
           op->emitError("takes line ")
               << number << " of qudit " << named.front() << "'s "
               << (readout ? "readout" : "drive") << " lines (line = " << number
@@ -262,7 +302,6 @@ struct LoadedLinesPass
         op->emitError(refused.getValue());
         return signalPassFailure();
       }
-      mlir::OpBuilder builder(op);
       if (!line.qudits.empty()) {
         // A broadcast line: all its qudits, lowest first, its number the
         // lowest's.
@@ -277,22 +316,7 @@ struct LoadedLinesPass
               operands.push_back(given);
               continue;
             }
-            mlir::Value at;
-            for (mlir::Operation &earlier : *op->getBlock()) {
-              if (&earlier == op)
-                break;
-              auto alloc = mlir::dyn_cast<pulse::QuditAllocOp>(earlier);
-              if (alloc && alloc.getQuditAttr().getInt() == qudit) {
-                at = alloc.getResult();
-                break;
-              }
-            }
-            if (!at)
-              at = pulse::QuditAllocOp::create(builder, op->getLoc(),
-                                               given.getType(),
-                                               builder.getI64IntegerAttr(qudit))
-                       .getResult();
-            operands.push_back(at);
+            operands.push_back(allocated(op, qudit, given.getType(), first));
           }
           op->setOperands(operands);
         }

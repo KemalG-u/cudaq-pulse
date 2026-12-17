@@ -14,7 +14,7 @@ import sys
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
-from cudaq_pulse.controller import DriveLine, ReadoutLine, unroll
+from cudaq_pulse.controller import ControllerLimitError, DriveLine, ReadoutLine, unroll
 from cudaq_pulse.quantum_systems import Offset, PhysicalQudit
 
 
@@ -837,13 +837,18 @@ def test_a_loaded_function_gets_a_broadcast_line_of_the_control_system():
         pulse.load(text, entry="main", qudits=qs.qudits[:3], control_system=two)
 
     # A function that takes its qudit gets the line of that qudit: its own
-    # line, or the broadcast line it is one of, as a kernel does.
-    for qudit in (3, 1, 2):
-        loaded = pulse.load(
-            _taking("a"), entry="round", qudits=[qs.qudits[qudit]], control_system=box
-        )
-        compiled = _lowered(square_by_one, qs, box, qudit)
-        assert loaded.export_to_controller() == compiled.export_to_controller()
+    # line, or the broadcast line it is one of, as a kernel does; the
+    # program is on every qudit of the line, each at its own frequency.
+    stepped = _qudits(4, 2.0e7)
+    stated = _box(
+        DriveLine([0, 1, 2], broadcast=True, frequency_hz=5.1e9), 3, readout_lines=(0, 1, 2, 3)
+    )
+    for system, control in ((qs, box), (stepped, stated)):
+        for qudit in (3, 1, 2, 0):
+            loaded = pulse.load(
+                _taking("a"), entry="round", qudits=[system.qudits[qudit]], control_system=control
+            )
+            _same(_lowered(square_by_one, system, control, qudit), loaded)
     # A drive line of several qudits names allocations.
     with pytest.raises(pulse.CompilationError, match="a drive line of several qudits names"):
         pulse.load(_taking("a", "b"), entry="round", qudits=qs.qudits[:2], control_system=box)
@@ -883,6 +888,22 @@ def test_a_loaded_drive_line_is_one_its_qudit_has():
             qudits=[qs.qudits[3]],
             control_system=box,
         )
+    # A line that is not a place among the qudit's lines.
+    for control in (dedicated, box):
+        with pytest.raises(pulse.CompilationError, match="its place among its qudit's lines"):
+            pulse.load(
+                _taking("a", line="{line = 1.5 : f64}"),
+                entry="round",
+                qudits=[qs.qudits[3]],
+                control_system=control,
+            )
+    # A qudit no drive line reaches: refused as compile refuses it.
+    short = _box(DriveLine([0, 1], broadcast=True), readout_lines=(0, 1, 2, 3))
+    with pytest.raises(ControllerLimitError) as compiled:
+        _lowered(square_by_one, qs, short, 2)
+    with pytest.raises(ControllerLimitError) as loaded:
+        pulse.load(_taking("a"), entry="round", qudits=[qs.qudits[2]], control_system=short)
+    assert str(loaded.value) == str(compiled.value)
 
 
 def _regions(where):
@@ -948,6 +969,48 @@ def test_a_qudit_allocated_in_a_branch_loads_as_one_allocated_before():
     # Qudit 1's line is the broadcast line.
     lines = inside.export_to_controller()["lines"]
     assert [line["qudits"] for line in lines if line.get("broadcast")] == [[0, 1, 2]]
+
+
+@pulse.kernel
+def beam_if_set(a, b):
+    if readout(get_readout_line(a), square(80, 0.05)):
+        drive(get_drive_line(b), square(40, 0.2))
+
+
+def test_a_broadcast_line_acquired_in_a_branch_loads_as_it_was_compiled():
+    # The function takes both qudits; the line of the second, acquired in
+    # the arm of a branch on a readout of the first, is the broadcast line.
+    qs = _qudits(4, 2.0e7)
+    box = _box(
+        DriveLine([0, 1, 2], broadcast=True, frequency_hz=5.1e9), 3, readout_lines=(0, 1, 2, 3)
+    )
+    text = f"""func.func @round(%a : !pulse.qudit, %b : !pulse.qudit) {_TIMED} {{
+  %c40 = arith.constant 40 : i64
+  %c80 = arith.constant 80 : i64
+  %amp = arith.constant 0.2 : f64
+  %low = arith.constant 0.05 : f64
+  %zero = arith.constant 0.0 : f64
+  %r, %rt = pulse.get_readout_line %a : (!pulse.qudit) -> (!pulse.readout_line, !pulse.tone)
+  %v = pulse.square %c80, %low, %zero : i64, f64, f64 -> !pulse.waveform
+  %r1, %rt1, %m = pulse.readout %r, %v, %rt, iq
+      <{{duration_cycles = 80 : i64, start_cycles = 0 : i64}}>
+      : !pulse.readout_line, !pulse.waveform, !pulse.tone
+        -> !pulse.readout_line, !pulse.tone, !pulse.measurement
+  %bit = pulse.is_set %m : !pulse.measurement -> i1
+  scf.if %bit {{
+    %d, %t = pulse.get_drive_line %b : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+    %w = pulse.square %c40, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t
+        <{{duration_cycles = 40 : i64, start_cycles = 80 : i64}}> : {_DRIVE}
+  }}
+  return
+}}
+"""
+    for a, b in ((0, 1), (1, 2)):
+        loaded = pulse.load(
+            text, entry="round", qudits=[qs.qudits[a], qs.qudits[b]], control_system=box
+        )
+        _same(_lowered(beam_if_set, qs, box, a, b), loaded)
 
 
 def test_a_qudit_allocated_in_a_loop_is_refused_as_its_line_is():

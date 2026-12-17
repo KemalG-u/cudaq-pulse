@@ -52,22 +52,20 @@ def _past_the_longest_program(error: Exception, code: str) -> Exception:
     return CompilationError(text[at:].partition("\n")[0], code="limit_exceeded")
 
 
-def _listed_lines(machine: Any, target: Any) -> str | None:
-    """The ``pulse.loaded_lines`` attribute of the lines of *machine*'s
-    control system where it has a broadcast or a named line, else ``None``."""
+def _lists_lines(machine: Any) -> bool:
+    """Whether *machine*'s control system has a broadcast or a named line,
+    which a loaded program gets from ``pulse.loaded_lines``."""
     system = machine._system
     if system is None:
-        return None
+        return False
     if not hasattr(type(machine), "_named_base"):
         if not system._shares:
-            return None
+            return False
         from ._broadcast_lines import _lines
 
         if not _lines(system):
-            return None
-    from ._named_lines import loaded_lines
-
-    return loaded_lines(system, target)
+            return False
+    return True
 
 
 def _diagnostic(error: Exception) -> str:
@@ -75,7 +73,7 @@ def _diagnostic(error: Exception) -> str:
     location; else the whole text."""
     import re
 
-    found = re.search(r"loc\([^\n]*?\): ([^\n]*)", str(error))
+    found = re.search(r"loc\([^\n]*?\): (?:error: )?([^\n]*)", str(error))
     return found.group(1) if found else str(error)
 
 
@@ -397,7 +395,7 @@ def load(
         machine = options.machine
         # A control system with a broadcast line or a named line gives a
         # loaded function its lines (pulse-loaded-lines): this attribute.
-        listed_lines = _listed_lines(machine, target)
+        listed_lines = _lists_lines(machine)
         # A rebind of a length (_Read.again) loads with what its first load
         # read, and with a copy of its read of the module (``held``). The state
         # is this load's alone: a load nested in it reads its own module.
@@ -508,7 +506,7 @@ def load(
                     latencies,
                     keys,
                     devices,
-                    listed_lines is not None,
+                    listed_lines,
                 )
                 _, frequencies, readouts = target._frequency_tables(max(carriers) + 1)
                 # The slots load_function gave an entry that allocates its
@@ -548,15 +546,38 @@ def load(
                     if isinstance(error, PulseError):
                         raise
                     raise CompilationError(str(error), code="wrong_argument") from None
-            if listed_lines is not None:
+            if listed_lines:
                 # Each line the function acquires gets what the control system
                 # states of it, as a compiled program's does.
-                bound.set_attributes(listed_lines)
+                from ._named_lines import loaded_lines
+
+                bound.set_attributes(
+                    loaded_lines(cast("ControlSystem", machine._system), target, carriers)
+                )
                 try:
                     bound.run_passes(["pulse-loaded-lines"])
                 except (RuntimeError, ValueError) as error:
                     raise CompilationError(_diagnostic(error), code="control_system") from None
-            fine_delays = machine._clocked_module(bound, target, clocks, None)
+                allocated = bound.allocated_qudits()
+                if allocated and max(allocated) > max(carriers):
+                    # The qudits of a broadcast line the pass gave the function
+                    # are the program's too, at their frequencies (place_carriers
+                    # counted the carriers only).
+                    _, frequencies, _ = target._frequency_tables(max(allocated) + 1)
+                    every = ", ".join(repr(float(hz)) for hz in frequencies[: max(allocated) + 1])
+                    bound.set_attributes(
+                        f"{{pulse.qudit_count = {max(allocated) + 1} : i64, "
+                        f"pulse.quantum_system = #pulse.quantum_system<"
+                        f"qudit_frequency_hz = [{every}]>}}"
+                    )
+            try:
+                fine_delays = machine._clocked_module(bound, target, clocks, None)
+            except (RuntimeError, ValueError) as error:
+                # The control system's attributes, and on a broadcast line the
+                # pass that gives it its qudits (a pass's error, in its words).
+                if isinstance(error, PulseError):
+                    raise
+                raise CompilationError(_diagnostic(error), code="control_system") from None
             if schedule is not None:
                 # Scheduled where a compiled program is: bound, with the control
                 # system's links and clocks on it; the calls the passes placed are
@@ -658,8 +679,8 @@ def load(
         # The qudits the program plays on: with a broadcast line, every
         # qudit of a line it acquires, as a compiled program's.
         qudits_reached = tuple(sorted(carriers))
-        if listed_lines is not None:
-            qudits_reached = tuple(sorted({*carriers, *bound.allocated_qudits()}))
+        if listed_lines:
+            qudits_reached = tuple(sorted({*carriers, *allocated}))
         metrics = CompileMetrics(quantum_system=target.name)
         # The values that set no length stay the function's float arguments.
         kept: tuple[str, ...] = tuple(bound.param_names()) if numbers else ()

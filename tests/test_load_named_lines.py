@@ -10,7 +10,7 @@ from __future__ import annotations
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
-from cudaq_pulse.controller import DriveLine
+from cudaq_pulse.controller import DriveLine, ReadoutLine
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
 
@@ -127,3 +127,86 @@ def test_a_named_line_on_a_transition_its_qudit_does_not_have_is_refused():
     with pytest.raises(pulse.CompilationError) as loaded:
         pulse.load(text, entry="main", qudits=[system.qudits[0]], control_system=far)
     assert str(compiled.value).splitlines()[0] in str(loaded.value)
+
+
+def _three():
+    return pulse.quantum_system(
+        name="transmons",
+        qudits={
+            i: PhysicalQudit(i, 5.0e9 + 1.0e8 * i, 0.0, 0.0, anharmonicity_hz=-2.5e8)
+            for i in range(3)
+        },
+        clock_ghz=1.0,
+    )
+
+
+@pulse.kernel
+def beam_then_ef(a, b):
+    drive(get_drive_line(b, line="beam"), square(40, 0.2))
+    ge = get_drive_line(a)
+    drive(ge, gaussian(40, 0.5, 10))
+    ef = get_drive_line(a, line="ef")
+    sync(ge, ef)
+    drive(ef, square(40, 0.5))
+
+
+@pulse.kernel
+def read_f(q):
+    ge = get_drive_line(q)
+    drive(ge, gaussian(40, 0.5, 10))
+    f = get_readout_line(q, line="f")
+    sync(ge, f)
+    readout(f, square(80, 0.05))
+
+
+@pytest.mark.parametrize(
+    ("kernel", "count", "box"),
+    [
+        # A named broadcast line beside each qudit's own line and a named ef
+        # line, taken from a qudit that is not its lowest.
+        (
+            beam_then_ef,
+            2,
+            pulse.Controller(
+                clock_ghz=1.0,
+                drive_lines=[
+                    DriveLine([0, 1, 2], broadcast=True, frequency_hz=5.1e9, name="beam"),
+                    DriveLine(0),
+                    DriveLine(1),
+                    DriveLine(2),
+                    DriveLine(0, name="ef", transition=(1, 2), amplitude_scale_rad_per_ns=0.08),
+                ],
+                readout_lines=[0, 1, 2],
+            ),
+        ),
+        # A named readout line that tells the qudit's second excited state.
+        (
+            read_f,
+            1,
+            pulse.Controller(
+                clock_ghz=1.0,
+                drive_lines=[0, 1, 2],
+                readout_lines=[
+                    ReadoutLine(0),
+                    ReadoutLine(1),
+                    ReadoutLine(2),
+                    ReadoutLine(0, name="f", transition=(1, 2)),
+                ],
+            ),
+        ),
+    ],
+)
+def test_a_broadcast_or_readout_named_line_loads_as_it_was_compiled(kernel, count, box):
+    system = _three()
+    program = pulse.compile(kernel, quantum_system=system, control_system=box).lower(
+        *system.qudits[:count]
+    )
+    # Twice: the second load reads the lines the first one listed.
+    for _ in range(2):
+        restored = pulse.load(
+            program.mlir(),
+            entry="main",
+            qudits=[system.qudits[k] for k in program.qudits],
+            control_system=box,
+        )
+        _same(program, restored)

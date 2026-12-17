@@ -695,43 +695,68 @@ def _broadcast_entries(system: ControlSystem, module: Any, target: Any) -> None:
         module.run_passes(["pulse-broadcast-lines"])
 
 
-def loaded_lines(system: ControlSystem, target: Any) -> str:
+def loaded_lines(system: ControlSystem, target: Any, qudits: Sequence[int]) -> str:
     """The ``pulse.loaded_lines`` attribute of a program ``load`` gives
-    *system*'s lines (the ``pulse-loaded-lines`` pass): each line on each
-    qudit it reaches, at its place there, with what a compiled program's
-    acquisition of it gets from the line (``_acquire``): a broadcast line
-    its qudits and its tone's frequency, a line with extras the frequency of
-    its transition, its Rabi scale and its transition; or the error of
-    acquiring it."""
-    found = table(system)
-    one = bool(getattr(target._description.model, "_drives_one_transition", False))
+    *system*'s lines (the ``pulse-loaded-lines`` pass): each line on each of
+    *qudits* (the qudits the program names), at its place there, with what a
+    compiled program's acquisition of it gets from the line (``_acquire``):
+    a broadcast line its qudits and its tone's frequency, a line with extras
+    the frequency of its transition, its Rabi scale and its transition; or
+    the error of acquiring it. A qudit's entries are made once per system
+    and quantum system, so a load costs its own qudits' lines, whatever the
+    size of the system."""
+    held: Any = system.__dict__.get("_loaded_lines")
+    if held is None or held[0] is not target:
+        reaching: dict[int, list[_Spec]] = {}
+        for spec in table(system).specs:
+            for qudit in spec.qudits:
+                reaching.setdefault(qudit, []).append(spec)
+        one = bool(getattr(target._description.model, "_drives_one_transition", False))
+        held = (target, reaching, one, {}, {})
+        object.__setattr__(system, "_loaded_lines", held)
+    _, reaching, one, made, shared = held
     entries = []
-    for spec in found.specs:
-        readout = spec.role == "readout"
-        shared: list[str] = []
-        if spec.broadcast:
+    for qudit in dict.fromkeys(qudits):
+        listed = made.get(qudit)
+        if listed is None:
+            listed = made[qudit] = ", ".join(
+                _entry(spec, qudit, target, one, shared) for spec in reaching.get(qudit, ())
+            )
+        if listed:
+            entries.append(listed)
+    return f"{{pulse.loaded_lines = [{', '.join(entries)}]}}"
+
+
+def _entry(spec: _Spec, qudit: int, target: Any, one: bool, shared: dict[int, str]) -> str:
+    """The entry of *spec* on *qudit* in ``pulse.loaded_lines``; the fields
+    of a broadcast line, the same on each of its qudits, are made once
+    (*shared*, by line)."""
+    readout = spec.role == "readout"
+    fields = [
+        f"readout = {'true' if readout else 'false'}",
+        f"qudit = {qudit} : i64",
+        f"line = {spec.numbers[qudit]} : i64",
+    ]
+    if spec.broadcast:
+        common = shared.get(id(spec))
+        if common is None:
             hz, error = _tone_hz(spec, target)
             lowest = spec.qudits[0]
-            shared.append(f"qudits = [{', '.join(f'{q} : i64' for q in spec.qudits)}]")
-            shared.append(f"lowest_line = {spec.numbers[lowest]} : i64")
-            if error is not None:
-                shared.append(f"refused = {_mlir_string(error)}")
-            elif hz is not None:
-                shared.append(f"frequency_hz = {hz!r} : f64")
-            if not spec.plain_on(lowest):
-                shared.extend(_extras(spec, None, readout, one))
-        for qudit in spec.qudits:
-            fields = [
-                f"readout = {'true' if readout else 'false'}",
-                f"qudit = {qudit} : i64",
-                f"line = {spec.numbers[qudit]} : i64",
+            parts = [
+                f"qudits = [{', '.join(f'{q} : i64' for q in spec.qudits)}]",
+                f"lowest_line = {spec.numbers[lowest]} : i64",
             ]
-            if spec.broadcast:
-                fields.extend(shared)
-            elif not spec.plain_on(qudit):
-                fields.extend(_extras(spec, qudit, readout, one, target))
-            entries.append("{" + ", ".join(fields) + "}")
-    return f"{{pulse.loaded_lines = [{', '.join(entries)}]}}"
+            if error is not None:
+                parts.append(f"refused = {_mlir_string(error)}")
+            elif hz is not None:
+                parts.append(f"frequency_hz = {hz!r} : f64")
+            if not spec.plain_on(lowest):
+                parts.extend(_extras(spec, None, readout, one))
+            common = shared[id(spec)] = ", ".join(parts)
+        fields.append(common)
+    elif not spec.plain_on(qudit):
+        fields.extend(_extras(spec, qudit, readout, one, target))
+    return "{" + ", ".join(fields) + "}"
 
 
 def _extras(
