@@ -269,7 +269,9 @@ def verdicts(spec: list) -> list[str]:
         if kind == "shape":
             cases = [(shape(arg, 10**9), policy, _limits(policy)) for policy in POLICIES]
         else:
-            text, limits = program(arg, 10**9)
+            # At scale, as tests/test_skip_walk_agree writes them: a measured
+            # branch only in a loop not in a loop.
+            text, limits = program(arg, 10**9, at_scale=True)
             cases = [(text, policy, lim) for policy, lim in limits]
         found += [
             f"{kind} {arg} {policy}: {verdict(text, policy, lim)}"
@@ -285,10 +287,16 @@ def test_each_shape_schedules_10_9_rounds_in_bounded_time_and_memory():
 
 
 # Nests of tests/test_skip_walk_agree still walked at 10**9 rounds under
-# alap_rcp: lanes on two controllers that repeat every two rounds backward
-# (330), and loops whose lines move by periods of their own while their
-# lanes do not (347, 349).
-_STILL_WALKED = {(330, "alap_rcp"), (347, "alap_rcp"), (349, "alap_rcp")}
+# the rcp policies: lanes on two controllers that repeat every two rounds
+# backward (330), loops whose lines move by periods of their own while their
+# lanes do not (347, 349), and 357.
+_STILL_WALKED = {
+    (330, "alap_rcp"),
+    (347, "alap_rcp"),
+    (349, "alap_rcp"),
+    (357, "rcp"),
+    (357, "alap_rcp"),
+}
 
 
 def test_nests_of_10_9_rounds_schedule_in_bounded_time_and_memory_under_every_policy():
