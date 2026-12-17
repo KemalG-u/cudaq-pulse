@@ -286,6 +286,24 @@ bool isLineOrTone(mlir::Type type) {
 std::optional<int64_t> firstOn(mlir::Operation *user, mlir::Operation *line,
                                bool tone, Undelay &undelay,
                                AllocationTracer &trace) {
+  // A loop the line or tone goes into: where its first iteration first plays
+  // on it, as where the loop is written out round by round.
+  if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
+    std::optional<int64_t> first;
+    if (constantTripCount(loop).value_or(1) < 1)
+      return first;
+    for (auto [init, argument] :
+         llvm::zip(loop.getInitArgs(), loop.getRegionIterArgs())) {
+      if (!isLineOrTone(init.getType()) ||
+          mlir::isa<ToneType>(init.getType()) != tone || trace(init) != line)
+        continue;
+      for (mlir::Operation *inner : argument.getUsers())
+        if (std::optional<int64_t> from =
+                firstOn(inner, line, tone, undelay, trace))
+          first = first ? std::min(*first, *from) : *from;
+    }
+    return first;
+  }
   auto call = mlir::dyn_cast<CallOp>(user);
   std::optional<int64_t> start =
       call ? call.getStartCycles() : startCycles(user);

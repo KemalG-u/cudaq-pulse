@@ -108,3 +108,70 @@ func.func @leaves_before_its_rounds_end(%q: !pulse.qudit) attributes {pulse.sche
   %a9, %at9 = pulse.drive %o#0, %w, %o#1 <{duration_cycles = 40 : i64, start_cycles = 188 : i64}> : !d, !w, !t -> !d, !t
   return
 }
+
+// -----
+
+// The first op on the tone after the stated loop is in a loop after it: a
+// phase shift at 180, while the last round's drive plays on the tone until
+// 184. Its first round is ops placed after the stated loop, as straight-line
+// code is.
+
+!d = !pulse.drive_line
+!t = !pulse.tone
+!w = !pulse.waveform
+
+func.func @tone_into_a_loop(%q: !pulse.qudit) attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {
+  %a, %at = pulse.get_drive_line %q : (!pulse.qudit) -> (!d, !t)
+  %n = arith.constant 40 : i64
+  %amp = arith.constant 0.2 : f64
+  %zero = arith.constant 0.0 : f64
+  %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !w
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c3 = arith.constant 3 : index
+  // expected-error @+1 {{this loop states a period of 72 cycles, and an operation on a line it uses starts at cycle 180, before the loop's last round is done with the line at 184}}
+  %o:2 = scf.for %i = %c0 to %c3 step %c1 iter_args(%a0 = %a, %at0 = %at) -> (!d, !t) {
+    %a1, %at1 = pulse.drive %a0, %w, %at0 <{duration_cycles = 40 : i64, period_cycles = array<i64: 72>, start_cycles = 0 : i64}> : !d, !w, !t -> !d, !t
+    %at2 = pulse.shift_phase %at1, %amp <{duration_cycles = 0 : i64, period_cycles = array<i64: 72>, start_cycles = 40 : i64}> : !t, f64 -> !t
+    scf.yield %a1, %at2 : !d, !t
+  } {pulse.period_cycles = 72 : i64}
+  %p:2 = scf.for %j = %c0 to %c2 step %c1 iter_args(%b0 = %o#0, %bt0 = %o#1) -> (!d, !t) {
+    %bt1 = pulse.shift_phase %bt0, %amp <{duration_cycles = 0 : i64, period_cycles = array<i64: 40>, start_cycles = 180 : i64}> : !t, f64 -> !t
+    scf.yield %b0, %bt1 : !d, !t
+  }
+  return
+}
+
+// -----
+
+// The same, the phase shift two loops deep.
+
+!d = !pulse.drive_line
+!t = !pulse.tone
+!w = !pulse.waveform
+
+func.func @tone_into_nested_loops(%q: !pulse.qudit) attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {
+  %a, %at = pulse.get_drive_line %q : (!pulse.qudit) -> (!d, !t)
+  %n = arith.constant 40 : i64
+  %amp = arith.constant 0.2 : f64
+  %zero = arith.constant 0.0 : f64
+  %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !w
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c3 = arith.constant 3 : index
+  // expected-error @+1 {{this loop states a period of 72 cycles, and an operation on a line it uses starts at cycle 182, before the loop's last round is done with the line at 184}}
+  %o:2 = scf.for %i = %c0 to %c3 step %c1 iter_args(%a0 = %a, %at0 = %at) -> (!d, !t) {
+    %a1, %at1 = pulse.drive %a0, %w, %at0 <{duration_cycles = 40 : i64, period_cycles = array<i64: 72>, start_cycles = 0 : i64}> : !d, !w, !t -> !d, !t
+    scf.yield %a1, %at1 : !d, !t
+  } {pulse.period_cycles = 72 : i64}
+  %p:2 = scf.for %j = %c0 to %c2 step %c1 iter_args(%b0 = %o#0, %bt0 = %o#1) -> (!d, !t) {
+    %r:2 = scf.for %k = %c0 to %c2 step %c1 iter_args(%c0b = %b0, %ct0 = %bt0) -> (!d, !t) {
+      %ct1 = pulse.shift_phase %ct0, %amp <{duration_cycles = 0 : i64, period_cycles = array<i64: 40, 10>, start_cycles = 182 : i64}> : !t, f64 -> !t
+      scf.yield %c0b, %ct1 : !d, !t
+    }
+    scf.yield %r#0, %r#1 : !d, !t
+  }
+  return
+}

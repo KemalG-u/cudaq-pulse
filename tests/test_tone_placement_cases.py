@@ -17,10 +17,19 @@ import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse._native import _cudaq_pulse_native as native
 from cudaq_pulse.compiler import DEFAULT_PASSES
-from cudaq_pulse.ops import drive, get_drive_line, set_phase, shift_frequency, square, sync, wait
+from cudaq_pulse.ops import (
+    drive,
+    get_drive_line,
+    set_phase,
+    shift_frequency,
+    shift_phase,
+    square,
+    sync,
+    wait,
+)
 
 from tests import test_kept_retunes_as_written_out as retunes
-from tests._handles import ladder_target
+from tests._handles import ladder_target, with_line_delays
 from tests._tone_placement import misplaced, walked
 from tests.test_tone_change_after_line_ready import POLICIES, _early, _past
 
@@ -107,3 +116,110 @@ def test_a_phase_set_in_kept_nested_rounds_is_made_where_written_out(policy, fus
     drives = [e for e in lowered.export_to_controller()["events"] if e["kind"] == "drive"]
     assert [e["start_cycles"] for e in drives] == [280]
     assert drives[0]["phase_rad"] == pytest.approx(0.654 + 2 * math.pi * 1e5 * 280e-9, abs=1e-9)
+
+
+# A loop that states its period, then a loop whose first round changes the
+# same tone: that change is made once the stated loop's last drive of the
+# tone is done, as in the twin that writes the stated rounds out with waits
+# to the period (main made the set_phase of `stated_then_nested` at 0).
+
+
+def stated_then_changed(a, b):
+    d, e = get_drive_line(a), get_drive_line(b)
+    shift_frequency(d.tone, 1e5)
+    for _ in range(3):
+        pulse.round_period(72)
+        drive(d, square(40, 0.1))
+        shift_phase(d.tone, 0.1)
+    for _ in range(2):
+        shift_phase(d.tone, 0.2)
+        wait(e, 7)
+        drive(d, square(8, 0.1))
+
+
+def stated_then_changed_written_out(a, b):
+    d, e = get_drive_line(a), get_drive_line(b)
+    shift_frequency(d.tone, 1e5)
+    for k in range(3):
+        drive(d, square(40, 0.1))
+        shift_phase(d.tone, 0.1)
+        if k < 2:
+            wait(d, 32)
+    for _ in range(2):
+        shift_phase(d.tone, 0.2)
+        wait(e, 7)
+        drive(d, square(8, 0.1))
+
+
+def stated_then_nested(a, b):
+    d, e = get_drive_line(a), get_drive_line(b)
+    shift_frequency(d.tone, 1e5)
+    for _ in range(4):
+        pulse.round_period(60)
+        drive(d, square(40, 0.1))
+    for _ in range(2):
+        for _ in range(3):
+            set_phase(d.tone, 0.3)
+            wait(e, 5)
+        drive(d, square(8, 0.1))
+
+
+def stated_then_nested_written_out(a, b):
+    d, e = get_drive_line(a), get_drive_line(b)
+    shift_frequency(d.tone, 1e5)
+    for k in range(4):
+        drive(d, square(40, 0.1))
+        if k < 3:
+            wait(d, 20)
+    for _ in range(2):
+        for _ in range(3):
+            set_phase(d.tone, 0.3)
+            wait(e, 5)
+        drive(d, square(8, 0.1))
+
+
+def _drives_of(body, unroll, policy, system, passes):
+    target = ladder_target(2, clock_ghz=1.0)
+    lowered = pulse.compile(
+        pulse.kernel(body, unroll_threshold=unroll),
+        schedule=policy,
+        quantum_system=target,
+        control_system=system,
+        passes=passes,
+    ).lower(*target.qudits[:2])
+    events = lowered.export_to_controller()["events"]
+    drives = sorted(
+        (e["line"], e["start_cycles"], e["frequency_hz"], e["phase_rad"])
+        for e in events
+        if e["kind"] == "drive"
+    )
+    return lowered, drives
+
+
+@pytest.mark.parametrize("delay", [0.0, 3.0], ids=["undelayed", "delayed"])
+@pytest.mark.parametrize("fuse", [False, True], ids=["unfused", "fused"])
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("body", "written_out"),
+    [
+        (stated_then_changed, stated_then_changed_written_out),
+        (stated_then_nested, stated_then_nested_written_out),
+    ],
+    ids=["changed", "nested"],
+)
+def test_a_tone_change_first_in_a_loop_after_a_stated_loop_waits_for_its_drive(
+    body, written_out, policy, fuse, delay
+):
+    system = pulse.ControlSystem(
+        controllers=with_line_delays(
+            [pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1])], {("drive", 0): delay}
+        )
+    )
+    passes = [p for p in DEFAULT_PASSES if fuse or p is not pulse.Pass.FUSE_PULSES]
+    lowered, kept = _drives_of(body, 0, policy, system, passes)
+    _, twin = _drives_of(written_out, 10**6, policy, system, passes)
+    assert not _early(lowered, {}), _early(lowered, {})[:3]
+    assert not _past(lowered), _past(lowered)[:3]
+    assert [k[:3] for k in kept] == [t[:3] for t in twin]
+    for k, t in zip(kept, twin, strict=True):
+        assert abs(math.remainder(k[3] - t[3], 2 * math.pi)) < 1e-9, (kept, twin)
