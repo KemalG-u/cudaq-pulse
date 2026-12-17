@@ -82,7 +82,6 @@
 #include <pthread.h>
 
 #include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
-#include "cudaq-pulse/Dialect/Pulse/OneLineSyncs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
 
@@ -2709,7 +2708,6 @@ mlir::OwningOpRef<mlir::ModuleOp> parseModule(const std::string &text,
     cudaq_pulse::requireSimulationDialect(text, ctx);
     diagnostics.fail(what);
   }
-  pulse::eraseOneLineSyncs(module.get(), text);
   return module;
 }
 
@@ -8112,6 +8110,9 @@ public:
     walk.holdsProbe = holds_probes();
     walk.runTime = runTime_;
     walk.persistent = pulse::persistentFrames(*module_);
+    // The export refuses a loop it would write out past a bound; a check
+    // walks every loop as it is.
+    walk.boundWrittenOut = rolled && exportable;
     if (segments) {
       walk.segments.emplace(*module_);
       walk.followSegments();

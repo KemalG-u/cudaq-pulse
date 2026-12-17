@@ -591,10 +591,6 @@ def test_chained_rebinds_read_the_module_once(system, monkeypatch):
             values={"width": width, "amplitude": 0.1, "gap_ns": 8.0},
         )
 
-    # A rebind reads the module again once the pool retires the context of
-    # its read (after 256 builders, which the tests run before this one in
-    # the same process may bring it to): keep that context for the rebinds.
-    monkeypatch.setenv("CUDAQ_PULSE_CONTEXT_MAX_MODULES", str(1 << 30))
     program = loaded(16)
     counts = _counting_builders(monkeypatch)
     for width in (24, 32, 40, 48):

@@ -203,7 +203,6 @@
 "tests/test_region_scheduling.py" = "property tests of retained loops against their unrolling"
 "tests/test_region_lowering.py" = "property tests of retained loops against their unrolling"
 "tests/test_property.py" = "property tests of schedules, passes and tracing"
-"tests/test_property_programs.py" = "property tests of passes, unrolling and policies on random programs of several qudits"
 "tests/test_tutorials.py" = "every tutorial page runs in a child process and prints what it says"
 "tests/test_tutorial_scripts.py" = "every tutorial script is current and runs in a child process"
 "tests/classical/test_calibration_protocol.py" = "calibration protocols simulated end to end"

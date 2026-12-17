@@ -1593,6 +1593,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   The default, `None`, is no limit, it may not be below `min_pulse_cycles`,
   and the export lists it among the limits only when it is set, so existing
   programs and exports are unchanged.
+- **Reading calibrations.** `PhysicalQudit.calibrations` and
+  `Coupling.calibrations` give the calibrations a qudit or coupling
+  publishes, read-only and keyed as `calibrations=` takes them (by
+  `pulse.gates.Gate`, or `(gate, transition)`), so a calibration step can
+  change one and keep the rest: `q.replace(calibrations={**q.calibrations,
+  pulse.gates.X: tuned})`. `get_calibration` still derives what is not
+  published.
 - **Conventions page.** The user guide's Conventions page states the
   units, time bases and signs a program depends on: bare numbers are clock
   cycles and frequencies Hz, the drive axis of a complex amplitude,
@@ -2095,70 +2102,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
-- **Two capabilities for tones set while the QPU runs: `RUNTIME_FREQUENCY`
-  and `RUNTIME_PHASE`.** `Capability.RUNTIME_FREQUENCY`
-  (`"runtime_frequency"`) is a tone's frequency set from a value computed
-  while the QPU runs, and `Capability.RUNTIME_PHASE` (`"runtime_phase"`)
-  its phase likewise; they replace the one capability that covered both. A
-  pulse whose tone's frequency is known only at run time needs the first,
-  one whose phase is, the second. A tone that two arms of a branch leave
-  apart has neither known after the branch, so a frequency or a phase that
-  an outcome chooses needs both. The shipped reference controller
-  supports both. A controller or a system file that lists the old
-  `"runtime_frame_update"` is refused with a message naming the two new
-  values. The controller exports (`/1` and `cudaq-pulse.controller/2`) do
-  not change: a controller that supports both lists them as the one word
-  `"runtime_frame_update"`, in the place of the first, and one that supports
-  only one of them is refused for export with an `UnsupportedError`, as the
-  frozen formats cannot say so.
-
-- **`QuantumSystemMismatchError` between two quantum systems of one name says
-  what differs.** A kernel compiled for `transmon_surface17` with a control
-  system and called with qudits of a `transmon_surface17` without one said
-  "compiled for quantum system 'transmon_surface17' and got qudits of
-  'transmon_surface17'". It now names the difference (their layouts, their
-  qudits, couplings or calibration, or their control systems, down to the
-  first field that differs) and the fix: take the qudits from the quantum
-  system the kernel is compiled for. `QuantumSystem.coupling` says the same
-  of a qudit of another system of its name. The check is as strict as before.
-
-- **`get_calibration(gate)` is the one way to read a calibration, and
-  `replace(calibrations=...)` changes only the gates it names.** A qudit,
-  a coupling and a drive line have no `calibrations` view: read a qudit's
-  or a coupling's with `get_calibration(gate)`, which gives what is
-  published and derives the rest (on `transmon_surface17` an `X` published
-  without an amplitude reads with the pi amplitude its drive gives), and a
-  line's in a kernel with `line.get_calibration(gate)`.
-  `q.replace(calibrations={pulse.gates.READOUT: r})` changes the readout
-  and keeps every other calibration exactly as stored (an unpublished
-  amplitude stays derived); a gate mapped to `None` is dropped, and
-  dropping one that is not published changes nothing. `Coupling.replace`
-  does the same. `replace(calibrations={})` therefore now changes nothing;
-  to clear a set, map each of its gates to `None`. A gate dropped and set
-  again goes back to its place, and what a calibration made of a qudit or
-  coupling (its tuning, its charge coupling) stays with the changed set.
-  The constructors' `calibrations=` is still the whole set, and system
-  files hold calibrations as before.
-
-- **`sync()` of one line does nothing.** A line is already in step with
-  itself, so `sync(d)`, `sync([d])` and generic code such as
-  `sync(*[get_drive_line(q) for q in qudits])` given one qudit compile and
-  emit no `pulse.sync`; before, they were a `CompilationError`. `sync()`
-  with no lines is still an error, and so is a line passed twice
-  (`sync(d, d)`). The `pulse.sync` verifier accepts one line too and
-  refuses only a sync of none; MLIR read from text or bytecode
-  (`pulse.load`, calibration definitions of a system file) has each
-  one-line sync erased as it is read, so it schedules and exports as the kernel does, with no
-  sync record.
-- **Trajectories on a small coupled register take one dense product per
-  step.** On a register of at most 128 levels whose mode-by-mode products
-  take at least `dim * dim` multiplications per column (two modes with a
-  coupling, such as a storage and a buffer), the trajectory stepper also
-  holds `H_eff` as dense matrices, forms it once per coefficient set of an
-  RK4 step and applies it in one matrix product wherever that, the forming
-  included, takes no more multiplications than the products mode by mode.
-  A detuned two-photon exchange of 8 x 3 levels takes one matrix product
-  per slope in place of nine; the results agree to rounding.
 - **`pulse.simulate_map` evolves its states together.** The L**2 states a
   map is built from run through one run of the CPU stepper, stacked along a
   batch axis, instead of one `simulate` each: the program is lowered and its
@@ -3227,17 +3170,45 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **A call in a loop in an arm of a branch on another controller's readout
-  waits for the outcome on the controllers it plays on.** Under `alap`, a
-  loaded function whose calls of a definition on lines of two controllers
-  sat in loops in such an arm fell back to the `asap` schedule: the loop's
-  rounds told the branch the call's start, not where it first needs each
-  controller's line. A readout after the branch then started where the
-  outcome arrived (66) instead of at the end of the program (244). A call
-  in an arm that changes a tone (an `rz` as a tone change alone, or a phase
-  shift before the pulse it turns) also changed the tone before the outcome
-  reached that tone's controller, in a loop or not; it now waits, as the
-  same change written in place does.
+- **A measured if in an inner loop schedules 1e8 rounds in the time of a
+  few, unless the loop also makes a classical call; and format /2 refuses
+  to write out more than 4,194,304 events of a long loop that does not
+  repeat.** A loop whose lines move by periods of their own (a drive line
+  that waits for each readout falls further behind the readout line every
+  round) and that holds another loop was scheduled round by round: in a
+  body with a loop of its own, a branch joined the readout line and the
+  drive line it holds back into one group, which moves by no one period,
+  and the steady test compared an op of the inner loop as if it were one of
+  the body. At 1e8 rounds the schedule ran out of memory. A branch on a
+  measurement now holds back in such a body as in one without, the steady
+  test compares each op of an inner loop at every iteration of it, and the
+  loop is steady after a few rounds, as one without an inner loop was. A
+  body that also makes a classical call (a decoder's `submit` and its
+  answer, or a call of a definition) still joins the groups a branch
+  relates, and such a loop is still scheduled round by round: at 1e8 rounds
+  it runs out of memory as before.
+  Format /2 keeps a loop rolled only where every event moves by one period,
+  and writes out any other once per iteration: `export_to_controller(version=2)`
+  of such a loop of 1e8 rounds ran out of memory (`std::bad_alloc`). For a
+  loop of more than 64 rounds in a program that computes nothing at run
+  time, as the controller check bounds the rounds it plays, it now raises
+  `ValueError` before the walk where the fewest events a round walked makes,
+  times the rounds, pass 4,194,304, and stops the walk where the loop's own
+  events written out pass 4,194,304. A program that computes at run time is
+  written out whole, as before. A loop that syncs its lines every round
+  stays one loop event at any number of rounds.
+- **A loop scheduled by leaving repeating iterations out gets the schedule,
+  or the refusal, that walking every iteration gets.** Programs with a loop
+  that states its period (`pulse.period_cycles`) could differ: under
+  `alap_rcp` most events of a round moved, a loop in such a round started 6
+  or 8 cycles late, and some programs were refused one way and accepted the
+  other. Ops in a loop inside a round are now held to the round's bound for
+  every iteration left out, a skip over several rounds is checked against
+  the periods it passes, and a branch's results at the end of a loop left
+  out end the schedule where walking ends it. A loop that states its period
+  inside one that states its own keeps both: it was refused unless its
+  rounds were back to back. Loops of 10^8 rounds still schedule in constant
+  time.
 
 - **A simulated readout counts the relaxation in its window once.** A
   simulation takes a readout's true level at the end of its window,
