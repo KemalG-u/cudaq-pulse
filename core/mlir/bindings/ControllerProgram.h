@@ -843,7 +843,7 @@ struct ControllerWalk : ControllerExpressions {
   // round, as the check does.
   static constexpr size_t kMaxRolledEvents = size_t(1) << 22;
   static constexpr int64_t kWalkedRoundsFreely = 64;
-  static std::length_error playsTooMany() {
+  static std::length_error tooManyEvents() {
     return std::length_error(
         "the export plays more than " + std::to_string(kMaxRolledEvents) +
         " events of a rolled loop whose iterations do not repeat one period "
@@ -853,7 +853,7 @@ struct ControllerWalk : ControllerExpressions {
   void walkRound(mlir::scf::ForOp loop, int64_t trips, int64_t k) {
     if (!runTime && trips > kWalkedRoundsFreely &&
         result.size() > kMaxRolledEvents) [[unlikely]]
-      throw playsTooMany();
+      throw tooManyEvents();
     iteration.back() = k;
     block(*loop.getBody());
   }
@@ -2509,7 +2509,7 @@ struct ControllerWalk : ControllerExpressions {
         fewest = std::min(fewest, e - b);
       if (!runTime && trips > kWalkedRoundsFreely && fewest != 0 &&
           static_cast<uint64_t>(trips) > kMaxRolledEvents / fewest)
-        throw playsTooMany();
+        throw tooManyEvents();
       restore(entry);
       for (int64_t k = 0; k < trips; ++k)
         walkRound(loop, trips, k);

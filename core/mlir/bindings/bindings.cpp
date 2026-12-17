@@ -4870,7 +4870,7 @@ struct ControllerEventWalk : ControllerExpressions {
     return {result.size(), repeats.size(), nextBranch, known.size()};
   }
 
-  static std::length_error playsTooMany() {
+  static std::length_error tooManyEvents() {
     return std::length_error(
         "the controller check plays more than " + std::to_string(kMaxEvents) +
         " events of a rolled loop whose iterations do not repeat one period "
@@ -4958,7 +4958,7 @@ struct ControllerEventWalk : ControllerExpressions {
       if (trips - next >= 3) {
         for (int64_t k = base + 3; k < next; ++k) {
           if (!RunTime && result.size() > kMaxEvents)
-            throw playsTooMany();
+            throw tooManyEvents();
           iteration.back() = k;
           block<RunTime>(body);
         }
@@ -5010,7 +5010,7 @@ struct ControllerEventWalk : ControllerExpressions {
       // A walk at run time plays out a loop that does not repeat, as the
       // walk of every iteration does.
       if (!RunTime && result.size() > kMaxEvents)
-        throw playsTooMany();
+        throw tooManyEvents();
       iteration.back() = k;
       block<RunTime>(body);
     }
