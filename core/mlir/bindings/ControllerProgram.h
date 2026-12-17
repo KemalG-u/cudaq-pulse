@@ -32,6 +32,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -331,6 +332,11 @@ struct ControllerWalk : ControllerExpressions {
   /// summarizing walk keeps it rolled from this many trips on.
   static constexpr int64_t kDeclineAfter = 64;
   bool declined = false;
+  /// Rolled, for the export: a long loop that does not repeat is written
+  /// out iteration by iteration only while its records stay at most
+  /// kMostWrittenOut (boundsWriteOut).
+  bool boundWrittenOut = false;
+  static constexpr size_t kMostWrittenOut = size_t(1) << 22;
   /// With `track`: see `dependencies`.
   bool track = false;
   /// Whether the module can compute something at run time (see "Run-time
@@ -1952,6 +1958,44 @@ struct ControllerWalk : ControllerExpressions {
 
   // ── Loops ────────────────────────────────────────────────────────────
 
+  /// For the export (boundWrittenOut), as the controller check bounds the
+  /// rounds it plays: a loop of more than kDeclineAfter `trips` that does
+  /// not repeat is refused before it is written out where even the fewest
+  /// records a walked round made (`fewest`), times its rounds, pass
+  /// kMostWrittenOut; and while it is written out, a round that starts with
+  /// the loop's own records past kMostWrittenOut stops it. Only the records
+  /// of this loop count, not those of rounds of loops around it walked to
+  /// be compared and then dropped. At run time the check plays every round,
+  /// and so does the export.
+  bool boundsWriteOut(int64_t trips) const {
+    return boundWrittenOut && !runTime && trips > kDeclineAfter;
+  }
+  [[noreturn]] void refuseWrittenOut(int64_t trips) const {
+    throw std::length_error(
+        "format /2 writes out a loop whose iterations do not repeat one "
+        "period apart once per iteration, and this one's " +
+        std::to_string(trips) + " iterations make more than " +
+        std::to_string(kMostWrittenOut) +
+        " events; give the loop fewer iterations, or sync its lines so that "
+        "every iteration plays alike");
+  }
+
+  /// A loop that does not repeat, written out for the export (see
+  /// boundsWriteOut).
+  void writeOut(mlir::scf::ForOp loop, int64_t trips, size_t fewest) {
+    if (fewest != 0 && static_cast<uint64_t>(trips) > kMostWrittenOut / fewest)
+      refuseWrittenOut(trips);
+    size_t from = result.size();
+    iteration.push_back(0);
+    for (int64_t k = 0; k < trips; ++k) {
+      if (result.size() - from > kMostWrittenOut) [[unlikely]]
+        refuseWrittenOut(trips);
+      iteration.back() = k;
+      block(*loop.getBody());
+    }
+    iteration.pop_back();
+  }
+
   void everyIteration(mlir::scf::ForOp loop, int64_t trips) {
     iteration.push_back(0);
     for (int64_t k = 0; k < trips; ++k) {
@@ -2342,8 +2386,12 @@ struct ControllerWalk : ControllerExpressions {
         stepTurns.push_back(step);
     }
     if (!period) {
+      // The records of the round walked that made the fewest.
+      size_t fewest = std::min(a1 - a0, a2 - a1);
       iteration.pop_back();
       restore(entry);
+      if (boundsWriteOut(trips))
+        return writeOut(loop, trips, fewest);
       return everyIteration(loop, trips);
     }
     // The state after the last iteration: every number moves by the same

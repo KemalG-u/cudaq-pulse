@@ -8110,6 +8110,9 @@ public:
     walk.holdsProbe = holds_probes();
     walk.runTime = runTime_;
     walk.persistent = pulse::persistentFrames(*module_);
+    // The export refuses a loop it would write out past a bound; a check
+    // walks every loop as it is.
+    walk.boundWrittenOut = rolled && exportable;
     if (segments) {
       walk.segments.emplace(*module_);
       walk.followSegments();

@@ -968,8 +968,8 @@ static bool readsAnswerFromBefore(mlir::scf::ForOp loop) {
 /// the loop read in it (other than through what it carries); a schedule
 /// block or another region op; a timed op that reads no carried value; or a
 /// line value that does not reach the loop's yield through timed ops and
-/// syncs. In a body with a loop of its own, a branch joins the groups it
-/// relates.
+/// syncs. In a body with a loop of its own and a call, a branch joins the
+/// groups it relates.
 static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
   unsigned n = loop.getNumRegionIterArgs();
   for (mlir::Value arg : loop.getRegionIterArgs()) {
@@ -1056,8 +1056,20 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
   };
   // What the answers of each wait decide.
   llvm::DenseMap<mlir::Operation *, llvm::SmallBitVector> waitDecides;
-  bool directed = true;
-  loop.getBody()->walk([&](mlir::scf::ForOp) { directed = false; });
+  // A branch holds back what it decides; in a body with a loop of its own
+  // and a call (or a call's wrapper), it joins the groups it relates. A
+  // branch on a measurement in such a body holds back as in one without:
+  // the steady test compares each op of an inner loop at every iteration
+  // of it (Scheduler::innerMoved).
+  bool nested = false, calls = false;
+  loop.getBody()->walk([&](mlir::Operation *op) {
+    if (mlir::isa<mlir::scf::ForOp>(op))
+      nested = true;
+    else if (mlir::isa<classical::SubmitOp, classical::WaitOp>(op) ||
+             op->hasAttr(pulse::kCallProxyAttr))
+      calls = true;
+  });
+  bool directed = !nested || !calls;
   // In a body without loops of its own an answer does not join what it is
   // a value of with its call: it holds it back, as a branch's condition
   // does what it decides. The waits each value is computed from, and what
@@ -4878,19 +4890,62 @@ private:
     }
     if (!ahead)
       return true;
-    // Each op's last two samples, this iteration's and the one before.
+    // Each op's last two samples, this iteration's and the one before; an
+    // op of a loop in the body, each of its samples of this iteration.
     for (mlir::Operation *op : llvm::make_first_range(groups.ofOp)) {
       unsigned group = groups.groupOf(op, sign < 0);
       auto found = samples.find(op);
       if (found == samples.end() || found->second.size() < 2)
         return false;
       const Sample &now = found->second.back();
+      if (now.iteration.size() > iteration.size()) {
+        if (!innerMoved(found->second, shifts[group].value_or(0), sign))
+          return false;
+        continue;
+      }
       const Sample &before = found->second[found->second.size() - 2];
       if (llvm::ArrayRef(now.iteration) != llvm::ArrayRef(iteration) ||
           llvm::ArrayRef(before.iteration).drop_back() !=
               llvm::ArrayRef(iteration).drop_back() ||
           before.iteration.back() != iteration.back() - sign ||
           now.start - before.start != shifts[group].value_or(0))
+        return false;
+    }
+    return true;
+  }
+
+  /// For groupsSteady, the samples `list` of an op of a loop in the body
+  /// of the loop being simulated: those of the iteration just simulated
+  /// (`iteration`) are as many as those of the iteration before it (the
+  /// way the pass runs, `sign`), at the same iterations of the loops inside,
+  /// and each starts `shift` after its own of the iteration before. Then
+  /// the op moved with its group in every iteration of those loops: an
+  /// inner loop that skipped its later iterations skipped as many in both.
+  bool innerMoved(llvm::ArrayRef<Sample> list, int64_t shift,
+                  int64_t sign) const {
+    llvm::ArrayRef<int64_t> now(iteration);
+    size_t depth = now.size();
+    auto inIteration = [&](const Sample &sample, int64_t k) {
+      return sample.iteration.size() > depth &&
+             llvm::ArrayRef(sample.iteration).take_front(depth - 1) ==
+                 now.drop_back() &&
+             sample.iteration[depth - 1] == k;
+    };
+    size_t mid = list.size();
+    while (mid > 0 && inIteration(list[mid - 1], now.back()))
+      --mid;
+    size_t count = list.size() - mid;
+    if (count == 0 || mid < count)
+      return false;
+    size_t begin = mid - count;
+    if (begin > 0 && inIteration(list[begin - 1], now.back() - sign))
+      return false;
+    for (size_t i = 0; i < count; ++i) {
+      const Sample &before = list[begin + i], &after = list[mid + i];
+      if (!inIteration(before, now.back() - sign) ||
+          llvm::ArrayRef(before.iteration).drop_front(depth) !=
+              llvm::ArrayRef(after.iteration).drop_front(depth) ||
+          after.start - before.start != shift)
         return false;
     }
     return true;

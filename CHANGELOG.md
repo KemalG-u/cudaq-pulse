@@ -3182,6 +3182,33 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   inside one that states its own keeps both: it was refused unless its
   rounds were back to back. Loops of 10^8 rounds still schedule in constant
   time.
+- **A measured if in an inner loop schedules 1e8 rounds in the time of a
+  few, unless the loop also makes a classical call; and format /2 refuses
+  to write out more than 4,194,304 events of a long loop that does not
+  repeat.** A loop whose lines move by periods of their own (a drive line
+  that waits for each readout falls further behind the readout line every
+  round) and that holds another loop was scheduled round by round: in a
+  body with a loop of its own, a branch joined the readout line and the
+  drive line it holds back into one group, which moves by no one period,
+  and the steady test compared an op of the inner loop as if it were one of
+  the body. At 1e8 rounds the schedule ran out of memory. A branch on a
+  measurement now holds back in such a body as in one without, the steady
+  test compares each op of an inner loop at every iteration of it, and the
+  loop is steady after a few rounds, as one without an inner loop was. A
+  body that also makes a classical call (a decoder's `submit` and its
+  answer, or a call of a definition) still joins the groups a branch
+  relates, and such a loop is still scheduled round by round: at 1e8 rounds
+  it runs out of memory as before.
+  Format /2 keeps a loop rolled only where every event moves by one period,
+  and writes out any other once per iteration: `export_to_controller(version=2)`
+  of such a loop of 1e8 rounds ran out of memory (`std::bad_alloc`). For a
+  loop of more than 64 rounds in a program that computes nothing at run
+  time, as the controller check bounds the rounds it plays, it now raises
+  `ValueError` before the walk where the fewest events a round walked makes,
+  times the rounds, pass 4,194,304, and stops the walk where the loop's own
+  events written out pass 4,194,304. A program that computes at run time is
+  written out whole, as before. A loop that syncs its lines every round
+  stays one loop event at any number of rounds.
 
 - **A simulated readout counts the relaxation in its window once.** A
   simulation takes a readout's true level at the end of its window,

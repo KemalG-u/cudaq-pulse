@@ -500,6 +500,12 @@ length; for one on its own clock, or with line delays, export
     around it, the iterations since its first times its period. A first
     iteration that differs from the rest is exported before its loop; a
     loop that does not repeat is exported once per iteration, as in ``/1``.
+    In a program that computes nothing at run time, the export raises
+    ``ValueError`` rather than write out more than 4,194,304 events of such
+    a loop of more than 64 iterations, as the controller check bounds the
+    iterations it plays. A loop whose lines move by periods of their own
+    is one such loop: syncing its lines every iteration keeps it one
+    ``loop``.
 ``waveforms``
     Each distinct waveform expression once; a play or readout gives the
     index of its own in ``waveform``. With ``sample_rate_ghz``, ``samples``
