@@ -32,8 +32,8 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -823,9 +823,26 @@ struct ControllerWalk : ControllerExpressions {
   uint64_t nextUpdate = 0;
   // How many phases the walk has set (`pulse.set_phase`).
   uint64_t phaseSets = 0;
-  // The events a rolled loop that does not repeat one period apart plays
-  // at most, as the controller check (bindings.cpp kMaxEvents).
+  // The records a walk plays at most in the rounds of a rolled loop of more
+  // than 64 that it walks one by one, as the controller check plays events
+  // (bindings.cpp kMaxEvents, kSummarizeAfter); at run time it plays every
+  // round, as the check does.
   static constexpr size_t kMaxRolledEvents = size_t(1) << 22;
+  static constexpr int64_t kWalkedRoundsFreely = 64;
+  static std::length_error playsTooMany() {
+    return std::length_error(
+        "the export plays more than " + std::to_string(kMaxRolledEvents) +
+        " events of a rolled loop whose iterations do not repeat one period "
+        "apart; give the loop fewer iterations, or sync its lines so that "
+        "every iteration plays alike");
+  }
+  void walkRound(mlir::scf::ForOp loop, int64_t trips, int64_t k) {
+    if (!runTime && trips > kWalkedRoundsFreely &&
+        result.size() > kMaxRolledEvents) [[unlikely]]
+      throw playsTooMany();
+    iteration.back() = k;
+    block(*loop.getBody());
+  }
   // The changes of a frequency in the rounds of a rolled loop walked that
   // took effect later than their start (held back to a pulse): how many,
   // the latest start of one and the earliest reach one took effect at, and
@@ -2314,10 +2331,8 @@ struct ControllerWalk : ControllerExpressions {
     };
     size_t depth = iteration.size();
     iteration.push_back(0);
-    for (int64_t k = 0; k < start; ++k) {
-      iteration.back() = k;
-      block(*loop.getBody());
-    }
+    for (int64_t k = 0; k < start; ++k)
+      walkRound(loop, trips, k);
     iteration.back() = start;
     heldRetunes = HeldRetunes();
     std::optional<SegmentWalk::Mark> startMark;
@@ -2462,21 +2477,20 @@ struct ControllerWalk : ControllerExpressions {
         stepTurns.push_back(step);
     }
     if (!period) {
-      // Played out instead, as the controller check plays it (bindings.cpp):
-      // refused before the walk, where its rounds would play more events
-      // than the check plays, as many each as a round walked. A walk that
-      // tracks tones at run time plays every round, as the check does.
-      size_t perRound = std::max(e > b ? e - b : 0, a1 - a0);
-      if (perRound != 0 && !tracks() &&
-          static_cast<uint64_t>(trips) > kMaxRolledEvents / perRound)
-        throw std::length_error(
-            "the export plays more than " + std::to_string(kMaxRolledEvents) +
-            " events of a rolled loop whose iterations do not repeat one "
-            "period apart; give the loop fewer iterations, or sync its lines "
-            "so that every iteration plays alike");
-      iteration.pop_back();
+      // Played out instead, as the controller check plays it (walkRound):
+      // refused before the walk where even the fewest records a round
+      // walked plays, times the rounds, are more than the check plays.
+      size_t fewest = a1 - a0;
+      if (e > b)
+        fewest = std::min(fewest, e - b);
+      if (!runTime && trips > kWalkedRoundsFreely && fewest != 0 &&
+          static_cast<uint64_t>(trips) > kMaxRolledEvents / fewest)
+        throw playsTooMany();
       restore(entry);
-      return everyIteration(loop, trips);
+      for (int64_t k = 0; k < trips; ++k)
+        walkRound(loop, trips, k);
+      iteration.pop_back();
+      return;
     }
     // The state after the last iteration: every number moves by the same
     // amount per iteration from the first exported one on.
