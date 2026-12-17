@@ -24,7 +24,10 @@ may hold measured branches. For any other it gives ``None``. Two rules:
 A tone's phase is counted against the frequency it starts at (its line's,
 or the one ``pulse.tone`` gives it). After a branch, a tone whose arms
 leave it in different states has no known phase (``None``), and no known
-frequency if the arms leave it at different frequencies. Rows are
+frequency if the arms leave it at different frequencies. Under "placed",
+arms that leave a tone detuned at one frequency, held to different
+reaches, leave it known where their phases agree at the later reach; a
+change or pulse of it before that reach finds it unknown. Rows are
 ``(start_cycles, line, frequency_hz, phase_rad)``, sorted, as ``rows``
 reads them from the export.
 """
@@ -113,6 +116,8 @@ class _Tone:
         self.at = 0  # the cycle the state is at
         self.reach = 0  # the end of its latest drive, or a later change
         self.pending: list[tuple[str, float]] = []
+        # The later reach two arms left it held to, where they differ.
+        self.apart: int | None = None
 
 
 class _Op:
@@ -271,6 +276,7 @@ class _Walk:
             if not isinstance(tone, _Tone) or start is None:
                 raise _NotReadError
             if self.rule == "placed":
+                self.met_apart(tone, int(start.group(1)), True)
                 self.advance(tone, int(start.group(1)))
                 tone.reach = max(tone.reach, int(start.group(1)))
                 self.change(tone, name, self.value(operands[1]))
@@ -292,6 +298,7 @@ class _Walk:
         if not isinstance(line, int) or not isinstance(tone, _Tone) or start is None:
             raise _NotReadError
         at = int(start.group(1))
+        self.met_apart(tone, at, op.op == "pulse.drive")
         self.advance(tone, at)
         if op.op == "pulse.drive":
             duration = re.search(r"duration_cycles = (\d+)", op.rest)
@@ -317,6 +324,19 @@ class _Walk:
         for result in op.results[2:]:
             env[result] = None
 
+    @staticmethod
+    def met_apart(tone: _Tone, at: int, ends: bool) -> None:
+        """A change or pulse at `at` of a tone the arms left apart: unknown
+        before the later reach; a change or drive from there ends it."""
+        if tone.apart is None:
+            return
+        if at < tone.apart:
+            tone.hertz = tone.units = None
+            tone.known = False
+            ends = True
+        if ends:
+            tone.apart = None
+
     def branch(self, op: _Op, env: dict[str, Any]) -> None:
         _split_else(op)
         arms = []
@@ -341,6 +361,24 @@ class _Walk:
             self.advance(a, at)
             self.advance(b, at)
             a.reach = b.reach = max(a.reach, b.reach)
+        elif (
+            self.rule == "placed"
+            and a.reach != b.reach
+            and a.known
+            and b.known
+            and a.hertz == b.hertz
+            and a.units == b.units
+            and not a.pending
+            and not b.pending
+        ):
+            # Detuned at one frequency, held to different reaches: compared
+            # at the later one, and apart before it.
+            at = max(a.reach, b.reach)
+            self.advance(a, at)
+            self.advance(b, at)
+            apart = max(at, a.apart or at, b.apart or at)
+            a.reach = b.reach = at
+            a.apart = b.apart = apart
         turns = (a.turns - b.turns) * 2 * math.pi + (a.values - b.values)
         if (
             a.hertz != b.hertz
@@ -353,4 +391,6 @@ class _Walk:
         ):
             a.hertz = a.units = None
             a.known = False
+        elif b.apart is not None:
+            a.apart = max(a.apart or b.apart, b.apart)
         return a

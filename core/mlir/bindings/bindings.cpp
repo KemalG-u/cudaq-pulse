@@ -3606,6 +3606,10 @@ struct ControllerEventWalk : ControllerExpressions {
     double frameFrequencyHz = 0.0;
     pulse::Turns phase;
     int64_t cycles = 0;
+    /// Two arms of a branch left the tone at one frequency and phase, held
+    /// to different cycles (`cycles` the later): a change or pulse of the
+    /// tone before `cycles` sees it apart in the two, its state unknown.
+    bool apart = false;
   };
   /// The module, and the arithmetic of its phases (turnGridOf), made when
   /// a phase is first changed or read: a walk that meets none never makes
@@ -3710,11 +3714,18 @@ struct ControllerEventWalk : ControllerExpressions {
     }
   }
   /// Whether two arms leave a tone the same: without a detuning, the time
-  /// of the last drive does not matter.
-  static bool sameTone(const Frame &a, const Frame &b) {
-    return same(a.frequencyHz, b.frequencyHz) &&
-           same(a.frameFrequencyHz, b.frameFrequencyHz) && a.phase == b.phase &&
-           (a.cycles == b.cycles || a.frequencyHz == a.frameFrequencyHz);
+  /// of the last drive does not matter; with one, the same phase from the
+  /// later of the two on (`apart` marks what comes before it).
+  bool sameTone(const Frame &a, const Frame &b) const {
+    if (!same(a.frequencyHz, b.frequencyHz) ||
+        !same(a.frameFrequencyHz, b.frameFrequencyHz))
+      return false;
+    if (a.cycles == b.cycles || a.frequencyHz == a.frameFrequencyHz)
+      return a.phase == b.phase;
+    int64_t at = std::max(a.cycles, b.cycles);
+    pulse::Turns phase = a.cycles == at ? a.phase : detunedAt(a, at);
+    return phase.known() &&
+           phase == (b.cycles == at ? b.phase : detunedAt(b, at));
   }
 
   ControllerEventWalk(mlir::MLIRContext *context, mlir::Operation *module,
@@ -4003,10 +4014,18 @@ struct ControllerEventWalk : ControllerExpressions {
         return;
       Frame ours = has ? found->second : initialFrame(theirs.root);
       Frame other = theirs.had ? theirs.old : initialFrame(theirs.root);
-      if (!sameTone(other, ours))
+      if (!sameTone(other, ours)) {
         ours = {kUnknown, kUnknown, pulse::Turns::unknown(), ours.cycles};
-      else
+      } else {
+        if (ours.cycles != other.cycles &&
+            ours.frequencyHz != ours.frameFrequencyHz) [[unlikely]] {
+          if (ours.cycles < other.cycles)
+            ours.phase = detunedAt(ours, other.cycles);
+          ours.apart = true;
+        }
+        ours.apart |= other.apart;
         ours.cycles = std::max(ours.cycles, other.cycles);
+      }
       if (!has)
         return setFrame(theirs.root, ours);
       if (ifDepth > 0)
@@ -4407,6 +4426,11 @@ struct ControllerEventWalk : ControllerExpressions {
       waveform(op->getOperand(1), nodes);
       bool drive = mlir::isa<pulse::DriveOp>(op);
       Frame &frame = frameOf(op->getOperand(2), drive);
+      if (frame.apart) [[unlikely]] {
+        if (!start || *start < frame.cycles)
+          frame = {kUnknown, kUnknown, pulse::Turns::unknown(), frame.cycles};
+        frame.apart = !drive && frame.phase.known();
+      }
       double offset = 0.0;
       if (drive) {
         if (auto shift = mlir::dyn_cast_or_null<mlir::FloatAttr>(
@@ -4694,6 +4718,11 @@ struct ControllerEventWalk : ControllerExpressions {
       if (summarizing && name.ends_with("_frequency") && start &&
           *start < frame.cycles) [[unlikely]]
         heldRetune(*start, frame.cycles);
+      if (frame.apart) [[unlikely]] {
+        if (!start || *start < frame.cycles)
+          frame = {kUnknown, kUnknown, pulse::Turns::unknown(), frame.cycles};
+        frame.apart = false;
+      }
       advanceTo(frame, start);
       if (name == "pulse.shift_phase")
         frame.phase = turns().plus(frame.phase, turns().value(value));

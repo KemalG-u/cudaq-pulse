@@ -1221,6 +1221,54 @@ def branch_then_early_retune(a, b, c):
     sync(da, db, dc, rb)
 
 
+def drive_then_early_retune(a, b, c):
+    """branch_then_early_retune with its branch's drive made always."""
+    da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+    rb = get_readout_line(b)
+    shift_frequency(db.tone, -1.0e6)
+    sync(db, rb)
+    readout(rb, square(60, 0.05))
+    sync(db, rb)
+    drive(db, square(16, 0.07))
+    for _ in range(2):
+        drive(da, square(20, 0.05))
+        set_phase(db.tone, 2.8236)
+        drive(da, square(48, 0.03))
+        sync(db, da)
+    drive(db, square(24, 0.02))
+    sync(da, db, dc, rb)
+    drive(da, square(4, 0.01))
+    drive(db, square(4, 0.01))
+    sync(da, db, dc, rb)
+
+
+def test_the_tone_after_a_branch_whose_arms_end_apart_is_known_from_the_later_end():
+    # db detuned by -1 MHz: the then arm holds its tone to its drive's end
+    # (76), the else arm to the shift (0). The set_phase at 76 makes the
+    # later drives' phases those of the same program with the drive always
+    # made, kept and written out alike.
+    def phases(body, unroll):
+        kernel = pulse.kernel(getattr(body, "__wrapped__", body), unroll_threshold=unroll)
+        events = (
+            pulse.compile(kernel, quantum_system=LADDER, control_system=THREE, schedule="asap")
+            .lower(Q[0], Q[1], Q[2])
+            .export_to_controller()["events"]
+        )
+        return [
+            (e["start_cycles"], e["frequency_hz"], e["phase_rad"])
+            for e in events
+            if e["kind"] == "drive" and e["line"] == 1 and e["start_cycles"] > 76
+        ]
+
+    always = phases(drive_then_early_retune, 0)
+    assert [(s, f) for s, f, _ in always] == [(144, 5.099e9), (168, 5.099e9)]
+    assert [p for _, _, p in always] == pytest.approx([2.609972, 2.534573], abs=1e-6)
+    for unroll in (0, 1000):
+        found = phases(branch_then_early_retune, unroll)
+        assert [(s, f) for s, f, _ in found] == [(s, f) for s, f, _ in always]
+        assert [p for _, _, p in found] == pytest.approx([p for _, _, p in always], abs=1e-12)
+
+
 def test_a_cut_after_a_branch_whose_arms_end_apart_gives_the_whole_phases():
     lowered = pulse.compile(
         branch_then_early_retune, quantum_system=LADDER, control_system=THREE, schedule="asap"

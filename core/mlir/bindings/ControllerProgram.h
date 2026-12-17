@@ -163,6 +163,10 @@ struct ControllerWalk : ControllerExpressions {
     double frameFrequencyHz = 0.0;
     int64_t reach = 0;
     int32_t held = -1;
+    /// Two arms of a branch left the tone at one frequency and phase, held
+    /// to different reaches (`reach` the later): a change or pulse of the
+    /// tone before `reach` sees it apart in the two, its state unknown.
+    bool apart = false;
 
     /// A change of the tone at `start` cycles takes effect there, if that
     /// is later than `reach`: the tone runs at its old frequency until then.
@@ -244,7 +248,13 @@ struct ControllerWalk : ControllerExpressions {
       return false;
     if (a.frequencyHz == a.frameFrequencyHz) [[likely]]
       return a.held == b.held || heldOf(a).phase == heldOf(b).phase;
-    return a.reach == b.reach && phaseAt(a, a.reach) == phaseAt(b, b.reach);
+    if (a.reach == b.reach)
+      return phaseAt(a, a.reach) == phaseAt(b, b.reach);
+    // Held to different reaches: the same phase from the later one on
+    // (`apart` marks what comes before it).
+    int64_t at = std::max(a.reach, b.reach);
+    pulse::Turns phase = phaseAt(a, at);
+    return phase.known() && phase == phaseAt(b, at);
   }
 
   ControllerWalk(mlir::Operation *module, Walk walk)
@@ -701,6 +711,10 @@ struct ControllerWalk : ControllerExpressions {
       if (!sameTone(other, ours)) {
         ours = {kUnknown, kUnknown, ours.reach, kUnknownHeld};
       } else {
+        if (ours.reach != other.reach &&
+            ours.frequencyHz != ours.frameFrequencyHz) [[unlikely]]
+          ours.apart = true;
+        ours.apart |= other.apart;
         ours.reach = std::max(ours.reach, other.reach);
       }
       if (!has)
@@ -1441,6 +1455,11 @@ struct ControllerWalk : ControllerExpressions {
     if (!mlir::isa<pulse::WaitOp>(op)) {
       bool drive = mlir::isa<pulse::DriveOp>(op);
       Frame &frame = frameOf(op->getOperand(2), drive);
+      if (frame.apart) [[unlikely]] {
+        if (!start || *start < frame.reach)
+          frame = {kUnknown, kUnknown, frame.reach, kUnknownHeld};
+        frame.apart = !drive && frame.held != kUnknownHeld;
+      }
       double offset = 0.0;
       if (drive) {
         if (auto shift =
@@ -1873,6 +1892,11 @@ struct ControllerWalk : ControllerExpressions {
         ++heldRetunes.count;
         heldRetunes.latest = std::max(heldRetunes.latest, *start);
         heldRetunes.reach = std::min(heldRetunes.reach, frame.reach);
+      }
+      if (frame.apart) [[unlikely]] {
+        if (!start || *start < frame.reach)
+          frame = {kUnknown, kUnknown, frame.reach, kUnknownHeld};
+        frame.apart = false;
       }
       frame.advanceTo(start);
       if (name == "pulse.shift_phase") {
