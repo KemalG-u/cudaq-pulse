@@ -9718,6 +9718,29 @@ toneRoundMismatch(mlir::Region &region,
             first = loop;
           }
         }
+      // Given by the line's acquisition itself: the tone is free from the
+      // program's start, as no op had it before the loop. Only for a change
+      // by a number written in the program: one by a value the program
+      // computes, such as an answer, is not made before that value is in.
+      mlir::Operation *change = firstChange.lookup(trace(argument));
+      bool fromStart = false;
+      if (!given && change &&
+          mlir::matchPattern(change->getOperand(1), mlir::m_Constant())) {
+        mlir::Value root = init;
+        while (mlir::Operation *def = root.getDefiningOp()) {
+          if (!pulse::isOneOf<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                              pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(
+                  def))
+            break;
+          root = def->getOperand(0);
+        }
+        if (mlir::Operation *def = root.getDefiningOp();
+            def && def == trace(root)) {
+          given.emplace(0, llvm::SmallVector<int64_t, 2>());
+          first = loop;
+          fromStart = true;
+        }
+      }
       if (!left || !given || left->second.size() != depth + 1)
         continue;
       // The periods of the loops around both; not that of `first` when it
@@ -9734,8 +9757,20 @@ toneRoundMismatch(mlir::Region &region,
               ? lineBendsFirstRound(loop, *trips, depth, *left, given->first,
                                     firstChange.lookup(trace(argument)), trace)
               : 0;
-      if (left->first - left->second.back() == given->first && samePeriods &&
-          bent == 0)
+      // Where a round leaves the tone free for the next: from the start, also
+      // no earlier than its line is (where the round before had the tone
+      // from no one, its line alone held the change).
+      int64_t leftFree = left->first - left->second.back();
+      if (fromStart)
+        for (auto [other, line] : llvm::enumerate(loop.getRegionIterArgs()))
+          if (isTimedType(line.getType()) &&
+              !mlir::isa<pulse::ToneType>(line.getType()) &&
+              trace(line) == trace(argument))
+            if (auto end = scheduledEnd(
+                    loop.getBody()->getTerminator()->getOperand(other));
+                end && end->second.size() == depth + 1)
+              leftFree = std::max(leftFree, end->first - end->second.back());
+      if (leftFree == given->first && samePeriods && bent == 0)
         continue;
       peeled.insert(first);
       problem = NotAffine{first, std::max<int64_t>(bent, 1), 0};

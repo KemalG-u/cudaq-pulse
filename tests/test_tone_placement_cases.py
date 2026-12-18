@@ -19,7 +19,10 @@ from cudaq_pulse._native import _cudaq_pulse_native as native
 from cudaq_pulse.compiler import DEFAULT_PASSES
 from cudaq_pulse.ops import (
     drive,
+    gaussian,
     get_drive_line,
+    get_readout_line,
+    readout,
     set_phase,
     shift_frequency,
     shift_phase,
@@ -288,4 +291,72 @@ def test_kept_retunes_of_the_fuzz_are_placed_as_written_out(seed, waits, policy,
         if not (f.startswith("kept: ") and "written out: " + f[len("kept: ") :] in found)
         and not (f.startswith("written out: ") and "kept: " + f[len("written out: ") :] in found)
     ]
+    assert not found, found
+
+
+# A kept loop that changes a tone's frequency first in each round, on a tone
+# no op had before the loop: written out, the first round's change is made
+# where its line is free, from cycle 0, so the first round is peeled off the
+# rounds after it (main made it at the drive: 0.1 rad off in `readouts_then`).
+def readouts_then_retuned_rounds(a, b):
+    r = get_readout_line(a)
+    d = get_drive_line(a)
+    readout(r, square(40, 0.05))
+    readout(r, square(40, 0.05))
+    for _ in range(3):
+        shift_frequency(d.tone, 1e6)
+        drive(d, square(8, 0.0))
+        drive(d, square(8, 0.01))
+
+
+def other_line_then_retuned_rounds(a, b):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    wait(d0, 1)
+    drive(d0, square(8, 0.0))
+    drive(d0, square(8, 0.0))
+    drive(d0, square(8, 0.0))
+    for _ in range(3):
+        wait(d0, 1)
+        shift_frequency(d1.tone, 1e6)
+        drive(d1, square(8, 0.01))
+
+
+def changed_then_retuned_nested_rounds(a, b, c):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    d2 = get_drive_line(c)
+    r0 = get_readout_line(a)
+    r1 = get_readout_line(b)
+    r2 = get_readout_line(c)
+    wait(d0, 3)
+    sync(r2, d2, r1)
+    set_phase(d1.tone, 2.0)
+    shift_phase(d1.tone, 0.65)
+    for _ in range(3):
+        readout(r0, square(40, 0.05))
+        shift_frequency(d1.tone, 2e6)
+        for _ in range(2):
+            drive(d1, gaussian(32, 0.02, 8.0))
+            wait(r1, 5)
+            wait(r0, 11)
+    wait(r2, 17)
+    readout(r0, square(80, 0.05))
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("body", "qudits"),
+    [
+        (readouts_then_retuned_rounds, (0, 10)),
+        (other_line_then_retuned_rounds, (0, 10)),
+        (changed_then_retuned_nested_rounds, (5, 11, 7)),
+    ],
+    ids=["readouts_then", "other_line_then", "changed_then_nested"],
+)
+def test_a_retune_first_in_kept_rounds_on_a_fresh_tone_is_made_where_written_out(
+    body, qudits, policy
+):
+    system = pulse.quantum_system("transmon_surface17")
+    found = misplaced(pulse.kernel(body), policy, system, [system.qudits[q] for q in qudits])
     assert not found, found

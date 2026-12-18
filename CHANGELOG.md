@@ -3744,7 +3744,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   drives other phases, and the change can then be past the drive or
   readout that plays with it (and a later change of its tone before it). On random programs whose lines are busy
   before a nest of loops, about 1.1% of programs place a change past
-  that pulse (before: about 33%). In a loop that states its period
+  that pulse (before: about 33%). A kept loop of three rounds or more
+  that changes a tone's frequency first in each round, on a tone no op had
+  before the loop and by a number written in the program, has its first
+  round written out before it when that round's change is free earlier
+  than the pattern of the rounds after it, as written out (before, it was
+  made at the drive: 0.1 rad off at 1 MHz). In a loop that states its period
   (`pulse.period_cycles`, `pulse.round_period`), a change repeats with that
   period. The changes a kept loop makes in every round at one cycle, or
   with the period it states, on a tone it does not play (on a line it only
