@@ -3923,7 +3923,18 @@ struct PulseFrameChangesPass
     mlir::MLIRContext *context = module.getContext();
     auto i64 = mlir::IntegerType::get(context, 64);
     llvm::SmallVector<pulse::CallOp> calls;
-    module.walk([&](pulse::CallOp call) { calls.push_back(call); });
+    // A call in an arm of a branch stays a plain call: on each controller
+    // it waits for the outcome where it changes a tone, which a start
+    // written on it here would not. Its module is placed around stand-ins.
+    if (module
+            .walk([&](pulse::CallOp call) {
+              if (call->getParentOfType<mlir::scf::IfOp>()) [[unlikely]]
+                return mlir::WalkResult::interrupt();
+              calls.push_back(call);
+              return mlir::WalkResult::advance();
+            })
+            .wasInterrupted())
+      return false;
     // The calls stood in for on the copy, by number.
     llvm::DenseSet<int64_t> whole;
     mlir::OwningOpRef<mlir::ModuleOp> written;
