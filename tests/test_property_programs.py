@@ -20,7 +20,6 @@ import re
 
 import cudaq_pulse as pulse
 import numpy as np
-import pytest
 from cudaq_pulse.compiler import DEFAULT_PASSES
 from hypothesis import assume, given, note, settings
 from hypothesis import strategies as st
@@ -228,11 +227,7 @@ def test_the_default_passes_keep_the_simulated_state(drawn):
     )
 
 
-# A frequency change on a line that enters a kept loop only through a sync is
-# timed at cycle 0 rather than where the loop puts it, so unrolling changes the
-# state (#995). Draw frequency changes here again once that is fixed, and take
-# the mark off the test below.
-@given(drawn=programs(frequency_changes=False))
+@given(drawn=programs())
 @settings(max_examples=examples(30))
 def test_unrolling_keeps_the_simulated_state(drawn):
     group, program = drawn
@@ -261,9 +256,6 @@ def program(q0, q1):
 """
 
 
-@pytest.mark.xfail(
-    strict=True, reason="#995: the frequency change is timed at cycle 0 in the kept loop"
-)
 def test_unrolling_keeps_a_frequency_change_in_a_loop_entered_through_a_sync():
     kernel = _kernel(_FREQUENCY_CHANGE_IN_A_LOOP_ENTERED_THROUGH_A_SYNC)
     group = (0, 10)
