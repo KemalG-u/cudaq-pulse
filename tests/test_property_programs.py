@@ -32,6 +32,11 @@ POLICIES = ("asap", "alap", "rcp", "alap_rcp")
 UNROLL_ALL = 10**6
 # The longest schedule simulated, in clock cycles (2 GHz): 200 ns.
 MAX_CYCLES = 400
+# The most readouts a drawn program makes on the path that takes every
+# ``if``, its loops' rounds counted. Each readout splits the simulation into
+# one branch per level it can read, so a program of 14 readouts on two
+# qudits took 8 minutes to simulate; at 6 the slowest takes about 30 s.
+MAX_READOUTS = 6
 # States and probabilities that agree to the integrator's error. A kept loop
 # and its rounds written out split the integration into different steps,
 # which moves the state by about 1e-9 at the default step (less with a
@@ -181,9 +186,24 @@ def _end_cycles(lowered) -> int:
     return max((e.start_cycles + e.duration_cycles for e in lowered.schedule), default=0)
 
 
+def _readouts(program: tuple) -> int:
+    """The readouts *program* makes when every ``if`` is taken."""
+    count = 0
+    for item in program:
+        if item[0] == "readout":
+            count += 1
+        elif item[0] == "if":
+            count += _readouts(item[3])
+        elif item[0] == "for":
+            count += item[1] * _readouts(item[2])
+    return count
+
+
 def _drawn(group: tuple[int, ...], program: tuple):
     """The kernel of a drawn program, after checking that it is short enough
-    to simulate quickly; the source goes in the report of a failure."""
+    and measures few enough times to simulate quickly; the source goes in the
+    report of a failure."""
+    assume(_readouts(program) <= MAX_READOUTS)
     source = _source(len(group), program)
     note(f"qudits {group} of transmon_surface17:\n{source}")
     kernel = _kernel(source)
