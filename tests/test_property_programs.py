@@ -34,9 +34,12 @@ UNROLL_ALL = 10**6
 MAX_CYCLES = 400
 # The most readouts a drawn program makes on the path that takes every
 # ``if``, its loops' rounds counted. Each readout splits the simulation into
-# one branch per level it can read, so a program of 14 readouts on two
-# qudits took 8 minutes to simulate; at 6 the slowest takes about 30 s.
-MAX_READOUTS = 6
+# one branch per level it can read: at three levels a program of 14
+# readouts on two qudits took 8 minutes to simulate, so past
+# FEW_READOUTS the simulation keeps two levels, and a loop whose rounds
+# read out runs at most 3 rounds.
+MAX_READOUTS = 12
+FEW_READOUTS = 6
 # States and probabilities that agree to the integrator's error. A kept loop
 # and its rounds written out split the integration into different steps,
 # which moves the state by about 1e-9 at the default step (less with a
@@ -80,8 +83,8 @@ def programs(draw, frequency_changes: bool = True) -> tuple[tuple[int, ...], tup
     and syncs that readout's line with every line first. An ``if`` has no
     ``else``, so every event of a schedule is on the path that takes every
     ``if``. Ifs and loops nest at most two deep, and a loop runs 1 to 4
-    rounds. With ``frequency_changes=False`` a tone change only shifts or
-    sets the phase.
+    rounds, 1 to 3 where its rounds read out. With
+    ``frequency_changes=False`` a tone change only shifts or sets the phase.
     """
     group = draw(st.sampled_from(GROUPS))
     changes = ("shift_phase", "set_phase") + (("shift_frequency",) if frequency_changes else ())
@@ -121,7 +124,9 @@ def programs(draw, frequency_changes: bool = True) -> tuple[tuple[int, ...], tup
                 bit, on = draw(st.sampled_from(visible))
                 items.append(("if", bit, on, block(depth + 1, visible, 1, 3)))
             else:
-                items.append(("for", draw(st.integers(1, 4)), block(depth + 1, visible, 1, 3)))
+                body = block(depth + 1, visible, 1, 3)
+                most = 3 if _readouts(body) else 4
+                items.append(("for", draw(st.integers(1, most)), body))
         return tuple(items)
 
     return group, block(0, (), 3, 7)
@@ -186,6 +191,11 @@ def _end_cycles(lowered) -> int:
     return max((e.start_cycles + e.duration_cycles for e in lowered.schedule), default=0)
 
 
+# The readouts of each drawn kernel (by id; _drawn keeps them while the
+# example runs), for the levels _simulated keeps.
+_READOUTS: dict[int, int] = {}
+
+
 def _readouts(program: tuple) -> int:
     """The readouts *program* makes when every ``if`` is taken."""
     count = 0
@@ -208,13 +218,17 @@ def _drawn(group: tuple[int, ...], program: tuple):
     note(f"qudits {group} of transmon_surface17:\n{source}")
     kernel = _kernel(source)
     assume(_end_cycles(_lower(kernel, group, passes=())) <= MAX_CYCLES)
+    _READOUTS.clear()
+    _READOUTS[id(kernel)] = _readouts(program)
     return kernel
 
 
 def _simulated(kernel, group: tuple[int, ...], **options):
     """The final state and the probability of each measured path. Three levels
-    per qudit for one or two qudits, two for three, to keep a step cheap."""
-    levels = 3 if len(group) < 3 else 2
+    per qudit for one or two qudits, two for three or past FEW_READOUTS
+    readouts, to keep a step and the branches cheap."""
+    few = _READOUTS.get(id(kernel), 0) <= FEW_READOUTS
+    levels = 3 if len(group) < 3 and few else 2
     result = pulse.simulate(_lower(kernel, group, **options), levels=levels)
     # A rolled loop numbers its readouts apart from the same readouts written
     # out, and readouts that end together may come in either order, so each
@@ -279,6 +293,42 @@ def program(q0, q1):
 def test_unrolling_keeps_a_frequency_change_in_a_loop_entered_through_a_sync():
     kernel = _kernel(_FREQUENCY_CHANGE_IN_A_LOOP_ENTERED_THROUGH_A_SYNC)
     group = (0, 10)
+    _assert_same_state(
+        _simulated(kernel, group, unroll_threshold=UNROLL_ALL),
+        _simulated(kernel, group, unroll_threshold=0),
+    )
+
+
+# Nested loops whose rounds read out and branch on it, past the readouts the
+# draw allows at three levels: kept to two levels, as a drawn program is.
+_NESTED_ROUNDS_THAT_READ_OUT = (
+    ("readout", 0, 40, "m0"),
+    (
+        "for",
+        3,
+        (
+            (
+                "for",
+                3,
+                (
+                    ("readout", 1, 40, "m1"),
+                    ("if", "m1", 1, (("drive", 0, "square", 8, 0.1),)),
+                    ("shift_frequency", 0, 1000000.0),
+                    ("drive", 0, "square", 8, 0.05),
+                ),
+            ),
+        ),
+    ),
+)
+
+
+def test_unrolling_keeps_nested_rounds_that_read_out_and_branch():
+    group = (0, 10)
+    program = _NESTED_ROUNDS_THAT_READ_OUT
+    kernel = _kernel(_source(len(group), program))
+    _READOUTS.clear()
+    _READOUTS[id(kernel)] = _readouts(program)
+    assert _readouts(program) == 10
     _assert_same_state(
         _simulated(kernel, group, unroll_threshold=UNROLL_ALL),
         _simulated(kernel, group, unroll_threshold=0),
