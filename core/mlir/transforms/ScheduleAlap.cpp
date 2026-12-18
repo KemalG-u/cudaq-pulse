@@ -9480,11 +9480,34 @@ static void unrollFully(mlir::scf::ForOp loop) {
   }
 }
 
+using ScheduledEnd =
+    std::optional<std::pair<int64_t, llvm::SmallVector<int64_t, 2>>>;
+using ScheduledEnds = llvm::DenseMap<mlir::Value, ScheduledEnd>;
+
+static ScheduledEnd scheduledEndOf(mlir::Value value, ScheduledEnds &known);
+static ScheduledEnd scheduledEndUncached(mlir::Value value,
+                                         ScheduledEnds &known);
+
 /// Where `value` is free once scheduled, from the drive, readout or wait
 /// that made it, or the kept loop that yields one: its time in each round
 /// of the loops around it (base and a period for each); none for another.
-static std::optional<std::pair<int64_t, llvm::SmallVector<int64_t, 2>>>
-scheduledEnd(mlir::Value value) {
+static ScheduledEnd scheduledEnd(mlir::Value value) {
+  ScheduledEnds known;
+  return scheduledEndOf(value, known);
+}
+
+/// scheduledEnd, each value read once: the arms of branches in a row that
+/// hand on one value reach it once, not once per path.
+static ScheduledEnd scheduledEndOf(mlir::Value value, ScheduledEnds &known) {
+  if (auto found = known.find(value); found != known.end())
+    return found->second;
+  ScheduledEnd end = scheduledEndUncached(value, known);
+  known[value] = end;
+  return end;
+}
+
+static ScheduledEnd scheduledEndUncached(mlir::Value value,
+                                         ScheduledEnds &known) {
   mlir::Operation *def = value.getDefiningOp();
   if (!def)
     return std::nullopt;
@@ -9492,7 +9515,7 @@ scheduledEnd(mlir::Value value) {
   // tone is free where it was before it.
   if (pulse::isOneOf<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
                      pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(def))
-    return scheduledEnd(def->getOperand(0));
+    return scheduledEndOf(def->getOperand(0), known);
   if (pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
                      pulse::WaitOp>(def)) {
     std::optional<int64_t> start = pulse::startCycles(def);
@@ -9527,7 +9550,8 @@ scheduledEnd(mlir::Value value) {
     };
     mlir::Value thenValue = branch.thenYield().getOperand(index);
     mlir::Value elseValue = branch.elseYield().getOperand(index);
-    auto thenEnd = scheduledEnd(thenValue), elseEnd = scheduledEnd(elseValue);
+    auto thenEnd = scheduledEndOf(thenValue, known),
+         elseEnd = scheduledEndOf(elseValue, known);
     if (!thenEnd && handedOn(thenValue))
       return elseEnd;
     if (!elseEnd && handedOn(elseValue))
@@ -9546,7 +9570,7 @@ scheduledEnd(mlir::Value value) {
   mlir::Value yielded = loop.getBody()->getTerminator()->getOperand(index);
   if (yielded == loop.getRegionIterArg(index))
     return std::nullopt;
-  auto end = scheduledEnd(yielded);
+  auto end = scheduledEndOf(yielded, known);
   size_t depth = pulse::enclosingLoops(loop).size();
   if (!end || end->second.size() != depth + 1)
     return std::nullopt;
@@ -9559,6 +9583,36 @@ scheduledEnd(mlir::Value value) {
   end->first = *base;
   end->second.pop_back();
   return end;
+}
+
+/// Where `line` is free before the op that takes it: at its acquisition,
+/// from the program's start (0); after a sync, where the latest of the
+/// lines it syncs is free; else where the op that made it ends. None where
+/// that is not known, or the lines a sync takes move by other periods.
+static ScheduledEnd lineFreeBefore(mlir::Value line,
+                                   pulse::AllocationTracer &trace,
+                                   ScheduledEnds &known) {
+  if (auto found = known.find(line); found != known.end())
+    return found->second;
+  ScheduledEnd free;
+  mlir::Operation *def = line.getDefiningOp();
+  if (def && def == trace(line)) {
+    free.emplace(0, llvm::SmallVector<int64_t, 2>());
+  } else if (auto sync = mlir::dyn_cast_or_null<pulse::SyncOp>(def)) {
+    for (mlir::Value synced : sync->getOperands()) {
+      ScheduledEnd end = lineFreeBefore(synced, trace, known);
+      if (!end || (free && end->second != free->second)) {
+        free.reset();
+        break;
+      }
+      if (!free || end->first > free->first)
+        free = std::move(end);
+    }
+  } else if (def) {
+    free = scheduledEnd(line);
+  }
+  known[line] = free;
+  return free;
 }
 
 /// How many first rounds of `loop` (`trips` rounds, `depth` loops around
@@ -9579,8 +9633,10 @@ static int64_t lineBendsFirstRound(
   mlir::Operation *allocation = trace(change->getOperand(0));
   // The last op on the tone's own line before the change in the round.
   std::optional<std::pair<int64_t, llvm::SmallVector<int64_t, 2>>> line;
+  mlir::Operation *changeInRound =
+      loop.getBody()->findAncestorOpInBlock(*change);
   for (mlir::Operation &op : loop.getBody()->without_terminator()) {
-    if (&op == change)
+    if (&op == changeInRound)
       break;
     if (!pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
                         pulse::WaitOp>(&op))
@@ -9615,22 +9671,48 @@ static int64_t lineBendsFirstRound(
     break;
   }
   int64_t period = left.second.back(), linePeriod = line->second.back();
-  auto freeAt = [&](int64_t k) {
-    int64_t tone = k == 0 ? given : left.first - period + period * k;
-    int64_t at = std::max(tone, line->first + linePeriod * k);
-    return next ? std::min(at, next->first + next->second * k) : at;
+  // Where the change is made in round k; none where a number overflows.
+  auto freeAt = [&](int64_t k) -> std::optional<int64_t> {
+    std::optional<int64_t> toneMove = llvm::checkedMul(period, k),
+                           lineMove = llvm::checkedMul(linePeriod, k);
+    if (!toneMove || !lineMove)
+      return std::nullopt;
+    std::optional<int64_t> tone =
+        k == 0 ? std::optional<int64_t>(given)
+               : llvm::checkedAdd(left.first - period, *toneMove);
+    std::optional<int64_t> lineFree = llvm::checkedAdd(line->first, *lineMove);
+    if (!tone || !lineFree)
+      return std::nullopt;
+    int64_t at = std::max(*tone, *lineFree);
+    if (!next)
+      return at;
+    std::optional<int64_t> nextMove = llvm::checkedMul(next->second, k);
+    std::optional<int64_t> pulse =
+        nextMove ? llvm::checkedAdd(next->first, *nextMove) : std::nullopt;
+    return pulse ? std::optional<int64_t>(std::min(at, *pulse)) : std::nullopt;
+  };
+  // Whether the rounds from k on are one pattern: the step from k to k + 1
+  // repeats to k + 2 and to the last round.
+  auto patternFrom = [&](int64_t k) -> std::optional<bool> {
+    std::optional<int64_t> a = freeAt(k), b = freeAt(k + 1),
+                           c = k + 2 < trips ? freeAt(k + 2) : b,
+                           last = freeAt(trips - 1);
+    if (!a || !b || !c || !last)
+      return std::nullopt;
+    int64_t step = *b - *a;
+    std::optional<int64_t> span = llvm::checkedMul(step, trips - 1 - k);
+    return span && (k + 2 >= trips || *c - *b == step) && *last - *a == *span;
   };
   // The fewest first rounds after which it is one pattern, of up to three
-  // with two rounds left: none where round 0 is on it already.
-  auto patternFrom = [&](int64_t k) {
-    int64_t step = freeAt(k + 1) - freeAt(k);
-    return (k + 2 >= trips || freeAt(k + 2) - freeAt(k + 1) == step) &&
-           freeAt(trips - 1) - freeAt(k) == step * (trips - 1 - k);
-  };
-  if (patternFrom(0))
+  // with two rounds left: none where round 0 is on it already, or a number
+  // overflows.
+  std::optional<bool> fromZero = patternFrom(0);
+  if (!fromZero || *fromZero)
     return 0;
   for (int64_t k = 1; k <= 3 && trips - k >= 2; ++k)
-    if (patternFrom(k))
+    if (std::optional<bool> from = patternFrom(k); !from)
+      return 0;
+    else if (*from)
       return k;
   return 0;
 }
@@ -9675,23 +9757,62 @@ toneRoundMismatch(mlir::Region &region,
           firstChange.try_emplace(allocation, &op);
         }
     }
-    if (changed.empty())
+    // The first such change in a loop of one round inside a round (not in
+    // a branch, made once a round as the round's own are), of a tone the
+    // round hands to that loop: only for a tone no op had before (below),
+    // whose first change in the first round is then made where its line is
+    // free.
+    llvm::SmallDenseMap<mlir::Operation *, mlir::Operation *, 4> innerChange;
+    loop.getBody()->walk([&](mlir::Operation *op) {
+      if (!mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op) ||
+          op->getBlock() == loop.getBody())
+        return;
+      for (mlir::Operation *around = op->getParentOp(); around != loop;
+           around = around->getParentOp())
+        if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(around);
+            !inner || pulse::constantTripCount(inner) != 1)
+          return;
+      mlir::Value tone = op->getOperand(0);
+      while (true) {
+        if (mlir::Operation *def = tone.getDefiningOp()) {
+          if (!mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                         pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(def))
+            return;
+          tone = def->getOperand(0);
+          continue;
+        }
+        auto argument = mlir::cast<mlir::BlockArgument>(tone);
+        if (argument.getOwner() == loop.getBody())
+          break;
+        auto inner = mlir::dyn_cast<mlir::scf::ForOp>(
+            argument.getOwner()->getParentOp());
+        if (!inner || argument.getArgNumber() == 0)
+          return;
+        tone = inner.getInitArgs()[argument.getArgNumber() - 1];
+      }
+      if (mlir::Operation *allocation = trace(tone);
+          allocation && !changed.contains(allocation))
+        innerChange.try_emplace(allocation, op);
+    });
+    if (changed.empty() && innerChange.empty())
       return;
     size_t depth = pulse::enclosingLoops(loop).size();
     for (auto [index, argument] : llvm::enumerate(loop.getRegionIterArgs())) {
-      if (!isTimedType(argument.getType()) ||
-          !changed.contains(trace(argument)))
+      if (!isTimedType(argument.getType()))
+        continue;
+      bool inner = innerChange.contains(trace(argument));
+      if (!inner && !changed.contains(trace(argument)))
         continue;
       auto left =
           scheduledEnd(loop.getBody()->getTerminator()->getOperand(index));
       mlir::Value init = loop.getInitArgs()[index];
-      auto given = scheduledEnd(init);
+      auto given = inner ? ScheduledEnd() : scheduledEnd(init);
       // Given by the loop around it: in that loop's first round, where
       // that loop is given it. Peeling that round first leaves this loop
       // one it is given at a known time, which is peeled in turn.
       mlir::scf::ForOp first = loop;
       auto outerArgument = mlir::dyn_cast<mlir::BlockArgument>(init);
-      if (!given && outerArgument && outerArgument.getArgNumber() > 0)
+      if (!inner && !given && outerArgument && outerArgument.getArgNumber() > 0)
         if (auto outer = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
                 outerArgument.getOwner()->getParentOp());
             outer && !peeled.contains(outer) &&
@@ -9704,8 +9825,8 @@ toneRoundMismatch(mlir::Region &region,
       // Given by a later round of the loop around: where that loop's round
       // before left it, one period of that loop before where its last round
       // leaves it. Off this loop's pattern, its own first round is peeled.
-      if (!given && outerArgument && outerArgument.getArgNumber() > 0 &&
-          depth > 0)
+      if (!inner && !given && outerArgument &&
+          outerArgument.getArgNumber() > 0 && depth > 0)
         if (auto outer = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
                 outerArgument.getOwner()->getParentOp());
             outer && !outer->hasAttr(kStatedPeriodAttr)) {
@@ -9722,7 +9843,8 @@ toneRoundMismatch(mlir::Region &region,
       // program's start, as no op had it before the loop. Only for a change
       // by a number written in the program: one by a value the program
       // computes, such as an answer, is not made before that value is in.
-      mlir::Operation *change = firstChange.lookup(trace(argument));
+      mlir::Operation *change = inner ? innerChange.lookup(trace(argument))
+                                      : firstChange.lookup(trace(argument));
       bool fromStart = false;
       if (!given && change &&
           mlir::matchPattern(change->getOperand(1), mlir::m_Constant())) {
@@ -9734,9 +9856,20 @@ toneRoundMismatch(mlir::Region &region,
             break;
           root = def->getOperand(0);
         }
+        // The tone's own line, as the loop is given it: the change is made
+        // no earlier than it is free, so the tone is given there.
+        ScheduledEnd lineFree;
+        ScheduledEnds known;
+        for (auto [other, line] : llvm::enumerate(loop.getRegionIterArgs()))
+          if (isTimedType(line.getType()) &&
+              !mlir::isa<pulse::ToneType>(line.getType()) &&
+              trace(line) == trace(argument))
+            lineFree = lineFreeBefore(loop.getInitArgs()[other], trace, known);
         if (mlir::Operation *def = root.getDefiningOp();
-            def && def == trace(root)) {
-          given.emplace(0, llvm::SmallVector<int64_t, 2>());
+            def && def == trace(root) && lineFree &&
+            lineFree->second.size() == depth) {
+          given.emplace(std::max<int64_t>(0, lineFree->first),
+                        std::move(lineFree->second));
           first = loop;
           fromStart = true;
         }
@@ -9752,11 +9885,10 @@ toneRoundMismatch(mlir::Region &region,
                      left->second.begin());
       // Where the change is also held by its line and by the pulse that
       // plays with it, the first rounds off the pattern, peeled together.
-      int64_t bent =
-          first == loop
-              ? lineBendsFirstRound(loop, *trips, depth, *left, given->first,
-                                    firstChange.lookup(trace(argument)), trace)
-              : 0;
+      int64_t bent = first == loop
+                         ? lineBendsFirstRound(loop, *trips, depth, *left,
+                                               given->first, change, trace)
+                         : 0;
       // Where a round leaves the tone free for the next: from the start, also
       // no earlier than its line is (where the round before had the tone
       // from no one, its line alone held the change).

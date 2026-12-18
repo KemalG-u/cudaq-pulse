@@ -344,6 +344,33 @@ def changed_then_retuned_nested_rounds(a, b, c):
     readout(r0, square(80, 0.05))
 
 
+def retuned_in_a_loop_inside_rounds(a, b):
+    # The retune is in a loop inside each round: the first round's change of
+    # the fresh tone is made where its line is free, as written out (the
+    # unrolling property found it at 0.03 off in the simulated state).
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    r0 = get_readout_line(a)
+    r1 = get_readout_line(b)
+    sync(d0, d1)
+    for _ in range(3):
+        for _ in range(1):
+            readout(r0, square(40, 0.05))
+            shift_phase(d0.tone, -0.45)
+            shift_frequency(d1.tone, -2e6)
+        drive(d1, gaussian(8, -0.01, 2.0))
+        readout(r0, square(80, 0.05))
+    wait(d1, 24)
+    shift_frequency(d0.tone, -1e6)
+    for _ in range(4):
+        for _ in range(1):
+            sync(d1, r1, r0)
+            drive(d0, gaussian(32, 0.17, 8.0))
+        sync(r0, d1)
+    drive(d0, square(16, -0.4))
+    sync(d1, d0, r1)
+
+
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
     ("body", "qudits"),
@@ -351,12 +378,70 @@ def changed_then_retuned_nested_rounds(a, b, c):
         (readouts_then_retuned_rounds, (0, 10)),
         (other_line_then_retuned_rounds, (0, 10)),
         (changed_then_retuned_nested_rounds, (5, 11, 7)),
+        (retuned_in_a_loop_inside_rounds, (7, 12)),
     ],
-    ids=["readouts_then", "other_line_then", "changed_then_nested"],
+    ids=["readouts_then", "other_line_then", "changed_then_nested", "in_a_loop_inside"],
 )
 def test_a_retune_first_in_kept_rounds_on_a_fresh_tone_is_made_where_written_out(
     body, qudits, policy
 ):
     system = pulse.quantum_system("transmon_surface17")
     found = misplaced(pulse.kernel(body), policy, system, [system.qudits[q] for q in qudits])
+    assert not found, found
+
+
+def _program_kernel(source: str):
+    """The kernel of `source`, which defines `program(q)` on transmon_surface17
+    ops (the property tests' way, so that its text is kept)."""
+    from tests.test_property_programs import _kernel
+
+    return _kernel(source)
+
+
+def test_a_kept_retune_after_many_phase_only_branches_is_scheduled():
+    # 40 measured ifs in a row, each shifting the phase in one arm, then a
+    # synced kept loop that retunes the tone: where the loop is given the
+    # tone is read through every branch once, not once per path (2**40).
+    lines = [
+        "def program(q):",
+        "    d = get_drive_line(q)",
+        "    r = get_readout_line(q)",
+        "    m0 = readout(r, square(40, 0.05))",
+        "    m1 = readout(r, square(40, 0.05))",
+    ]
+    for i in range(40):
+        lines += [f"    if m{i % 2}:", "        shift_phase(d.tone, 0.1)"]
+    lines += [
+        "    sync(r, d)",
+        "    for _ in range(1000):",
+        "        shift_frequency(d.tone, 1e6)",
+        "        drive(d, square(16, 0.1))",
+    ]
+    system = pulse.quantum_system("transmon_surface17")
+    kernel = _program_kernel("\n".join(lines) + "\n")
+    lowered = pulse.compile(kernel, unroll_threshold=0).lower(system.qudits[0])
+    assert sum(e.kind == "drive" for e in lowered.schedule) == 1000
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_retune_after_a_synced_readout_keeps_every_round_in_its_loop(policy):
+    # The tone's line is free after the sync, where the rounds' pattern puts
+    # the first change too: no round is peeled (the loop keeps its 100).
+    source = """\
+def program(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    readout(r, square(80, 0.05))
+    sync(r, d)
+    for _ in range(100):
+        shift_frequency(d.tone, 1e6)
+        drive(d, square(16, 0.1))
+"""
+    system = pulse.quantum_system("transmon_surface17")
+    kernel = _program_kernel(source)
+    lowered = pulse.compile(kernel, unroll_threshold=0, schedule=policy).lower(system.qudits[0])
+    nodes = lowered._module.site_tree()[1]
+    assert [node[0] for node in nodes] == ["readout", "sync", "for"]
+    assert nodes[2][1] == 100
+    found = misplaced(kernel, policy, system, [system.qudits[0]])
     assert not found, found

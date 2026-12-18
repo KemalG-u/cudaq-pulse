@@ -3749,7 +3749,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   before the loop and by a number written in the program, has its first
   round written out before it when that round's change is free earlier
   than the pattern of the rounds after it, as written out (before, it was
-  made at the drive: 0.1 rad off at 1 MHz). In a loop that states its period
+  made at the drive: 0.1 rad off at 1 MHz). A change by a value the
+  program computes or takes as a kernel argument is not peeled so: it stays
+  at the drive in the first round. In a loop that states its period
   (`pulse.period_cycles`, `pulse.round_period`), a change repeats with that
   period. The changes a kept loop makes in every round at one cycle, or
   with the period it states, on a tone it does not play (on a line it only
