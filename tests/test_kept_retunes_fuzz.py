@@ -400,3 +400,23 @@ def test_held_back_shifts_export_as_many_events_at_1e7_rounds(policy):
                     )
     print(f"{policy}: {bounded} bounded, {refused} refused, {len(failures)} failed")
     assert not failures, f"{len(failures)} failed:\n" + "\n".join(failures)
+
+
+@pytest.mark.parametrize("waits", [False, True], ids=["plain", "waits"])
+def test_rolled_check_walks_refuse_a_loop_that_does_not_repeat_at_1e8_rounds(waits):
+    # Seed 0 at 1e8 + 1 rounds: the export refuses it as more events than
+    # it writes out, and so does a rolled walk for a check, and the walk of
+    # its rolled dependencies, before they hold more than that, not once
+    # every round is walked (MemoryError under the cap).
+    from cudaq_pulse.controller import _AMPLITUDES, _PARAMETERS
+
+    program = _scaled(_program(0, waits))
+    with _memory_capped(4):
+        lowered = _lowered(program, 100_000_001, "asap")
+        module = lowered._module
+        with pytest.raises(ValueError, match="events"):
+            lowered.export_to_controller(version=2)
+        with pytest.raises(ValueError, match="events"):
+            module.controller_program(_PARAMETERS, _AMPLITUDES, False, True, exportable=False)
+        with pytest.raises(ValueError, match="events"):
+            module.controller_rolled_dependencies()

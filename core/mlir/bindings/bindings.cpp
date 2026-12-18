@@ -4025,11 +4025,17 @@ struct ControllerEventWalk : ControllerExpressions {
         // unknown too, as it turns at that frequency from there on; the
         // frequency its phase is counted from stays, so that a later
         // frequency and phase set make the tone known again.
+        // Held to different ends, a detuned tone is apart before the later
+        // one too (as below), its frequency then unknown as well.
+        bool apart = ours.apart || other.apart ||
+                     (ours.cycles != other.cycles &&
+                      ours.frequencyHz != ours.frameFrequencyHz);
         if (same(other.frequencyHz, ours.frequencyHz) &&
-            same(other.frameFrequencyHz, ours.frameFrequencyHz))
+            same(other.frameFrequencyHz, ours.frameFrequencyHz)) {
           ours = {ours.frequencyHz, ours.frameFrequencyHz,
                   pulse::Turns::unknown(), std::max(ours.cycles, other.cycles)};
-        else
+          ours.apart = apart;
+        } else
           ours = {kUnknown,
                   same(other.frameFrequencyHz, ours.frameFrequencyHz)
                       ? ours.frameFrequencyHz

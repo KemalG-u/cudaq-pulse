@@ -720,11 +720,17 @@ struct ControllerWalk : ControllerExpressions {
         // unknown too, as it turns at that frequency from there on; the
         // frequency its phase is counted from stays, so that a later
         // frequency and phase set make the tone known again.
+        // Held to different reaches, a detuned tone is apart before the
+        // later one too (as below), its frequency then unknown as well.
+        bool apart = ours.apart || other.apart ||
+                     (ours.reach != other.reach &&
+                      ours.frequencyHz != ours.frameFrequencyHz);
         if (same(other.frequencyHz, ours.frequencyHz) &&
-            same(other.frameFrequencyHz, ours.frameFrequencyHz))
+            same(other.frameFrequencyHz, ours.frameFrequencyHz)) {
           ours = {ours.frequencyHz, ours.frameFrequencyHz,
                   std::max(ours.reach, other.reach), kUnknownHeld};
-        else
+          ours.apart = apart;
+        } else
           ours = {kUnknown,
                   same(other.frameFrequencyHz, ours.frameFrequencyHz)
                       ? ours.frameFrequencyHz
@@ -2028,7 +2034,23 @@ struct ControllerWalk : ControllerExpressions {
   bool boundsWriteOut(int64_t trips) const {
     return boundWrittenOut && !runTime && trips > kDeclineAfter;
   }
+  /// For a rolled walk that is not the export's, as for the export: a loop
+  /// of more than kDeclineAfter `trips` that rolledFrom finds does not
+  /// repeat is walked round by round only while its records stay at most
+  /// kMostWrittenOut, also the rounds walked before the rounds compared.
+  /// At run time every round is walked.
+  bool boundsRolledWalk(int64_t trips) const {
+    return walk == Walk::Rolled && !runTime && trips > kDeclineAfter;
+  }
   [[noreturn]] void refuseWrittenOut(int64_t trips) const {
+    if (!boundWrittenOut)
+      throw std::length_error(
+          "a rolled loop whose iterations do not repeat one period apart is "
+          "walked once per iteration, and this one's " +
+          std::to_string(trips) + " iterations make more than " +
+          std::to_string(kMostWrittenOut) +
+          " events; give the loop fewer iterations, or sync its lines so "
+          "that every iteration plays alike");
     throw std::length_error(
         "format /2 writes out a loop whose iterations do not repeat one "
         "period apart once per iteration, and this one's " +
@@ -2394,10 +2416,10 @@ struct ControllerWalk : ControllerExpressions {
     size_t depth = iteration.size();
     iteration.push_back(0);
     // The first rounds, walked one by one before the rounds compared, are
-    // bounded as a loop written out is (boundsWriteOut).
+    // bounded as a loop written out is (boundsWriteOut, boundsRolledWalk).
     for (int64_t k = 0; k < start; ++k) {
-      if (boundsWriteOut(trips) && result.size() - entry.size > kMostWrittenOut)
-          [[unlikely]]
+      if ((boundsWriteOut(trips) || boundsRolledWalk(trips)) &&
+          result.size() - entry.size > kMostWrittenOut) [[unlikely]]
         refuseWrittenOut(trips);
       iteration.back() = k;
       block(*loop.getBody());
@@ -2550,7 +2572,7 @@ struct ControllerWalk : ControllerExpressions {
       size_t fewest = std::min(a1 - a0, a2 - a1);
       iteration.pop_back();
       restore(entry);
-      if (boundsWriteOut(trips))
+      if (boundsWriteOut(trips) || boundsRolledWalk(trips))
         return writeOut(loop, trips, fewest);
       return everyIteration(loop, trips);
     }
