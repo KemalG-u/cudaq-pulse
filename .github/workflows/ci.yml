@@ -535,6 +535,18 @@ jobs:
       # stands for a base measured here: the same base, judged the same way,
       # on a host of the same environment, kernel and CPU (perf-gate.py
       # measured_beside); otherwise it measures the base here, as before.
+      #
+      # The baseline is main's own: the perf-gate-baseline artifact of the
+      # newest push to main whose perf gate passed, read as data through the
+      # API with this run's token (tools/perf-gate-main-baseline.py: never a
+      # pull request's, a fork's or another branch's run, and never
+      # executed). The committed benchmarks/baselines/perf_gate.json is the
+      # fallback, and the baseline when the change changes it or it is newer.
+      # So a gain passes and main's next run keeps it; nothing commits to
+      # main. The run that takes a baseline compares with the committed one.
+      # Every such run also holds each case to at most 1% above the lower of
+      # the committed one, the anchor, and the baseline (--anchor), so that
+      # main's runs cannot add up past it, nor a gain become room to creep.
       - name: Perf gate
         env:
           PERF_BASELINE: ${{ inputs.perf_baseline }}
@@ -548,8 +560,16 @@ jobs:
             base="$(git merge-base HEAD origin/main)"
           fi
           strict=yes
-          if [ "$PERF_BASELINE" = true ]; then strict=; fi
-          uv run --no-sync python tools/perf-gate.py \
+          baseline=benchmarks/baselines/perf_gate.json
+          anchor=
+          if [ "$PERF_BASELINE" = true ]; then
+            strict=
+          else
+            python3 tools/perf-gate-main-baseline.py perf-gate/main/perf_gate.json "$base"
+            if [ -f perf-gate/main/perf_gate.json ]; then baseline=perf-gate/main/perf_gate.json; fi
+            anchor=benchmarks/baselines/perf_gate.json
+          fi
+          uv run --no-sync python tools/perf-gate.py --baseline "$baseline" ${anchor:+--anchor "$anchor"} \
             ${strict:+--strict} ${base:+--base-commit "$base"} \
             --base-measured perf-gate/base \
             --fetch-base "sh tools/perf-gate-fetch-base.sh perf-gate/base perf-gate-base-" \
@@ -567,7 +587,8 @@ jobs:
         with:
           name: perf-gate-baseline
           path: perf-gate/perf_gate.json
-          retention-days: 14
+          # Main's runs are later runs' baselines (perf-gate-main-baseline.py).
+          retention-days: 90
 
       # Callgrind's raw dumps and Valgrind's log for each run, to inspect
       # the counts (callgrind_annotate reads them).

@@ -11,13 +11,14 @@ from itertools import compress
 from operator import attrgetter
 from typing import Any, NoReturn
 
-from .._errors import InvalidTypeError, InvalidValueError, _hide
+from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _hide
 from ..quantum_systems.base import (
     _Description,
     _unmeasured,
     layout_anharmonicities,
     layout_frequencies,
 )
+from ..quantum_systems.models import OscillatorModel, TransmonModel
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -105,6 +106,21 @@ def _is_int(value: object) -> bool:
     return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
+def _model_alpha(model: Any, qudit: Any, levels: int) -> float:
+    """The single anharmonicity the oscillator lowering can represent."""
+    energies = model.energies_hz(qudit, levels)
+    frequency = qudit._frame_hz
+    alpha = float(energies[2] - 2 * frequency)
+    for k, energy in enumerate(energies):
+        expected = k * frequency + k * (k - 1) / 2 * alpha
+        if not math.isclose(energy, expected, rel_tol=1e-12, abs_tol=1e-6):
+            raise UnsupportedError(
+                f"{type(model).__name__} gives qudit {qudit.index} level {k} at {energy} Hz; "
+                f"the oscillator simulator needs {expected} Hz for a single anharmonicity"
+            )
+    return alpha
+
+
 def _level_attributes(
     target: Any, qudits: tuple[int, ...], levels: int | dict[int, int] | None
 ) -> tuple[tuple[int, ...], str]:
@@ -138,17 +154,23 @@ def _level_attributes(
     fields = [f"level_counts = [{', '.join(map(str, by_index))}]"]
     if any(d > 2 for d in dims):
         alphas = [0.0] * _extent(qudits)
+        custom = type(model).energies_hz not in (
+            TransmonModel.energies_hz,
+            OscillatorModel.energies_hz,
+        )
         for q, d in zip(qudits, dims, strict=False):
             qudit = target.qudits[q]
-            if qudit.anharmonicity_hz is None:
+            if custom and d > 2 and qudit.frequency_hz is not None:
+                alphas[q] = _model_alpha(model, qudit, d)
+            elif qudit.anharmonicity_hz is None:
                 # The model refuses the levels if they need the anharmonicity.
                 model.energies_hz(qudit, d)
                 if d > 2 and qudit.frequency_hz is None:
                     from ..quantum_systems._carriers import mark
 
                     mark(model, target, q, d, qudits, alphas)
-                continue
-            alphas[q] = float(qudit.anharmonicity_hz)
+            else:
+                alphas[q] = float(qudit.anharmonicity_hz)
         if target.couplings:
             # A qudit simulated without a qudit its couplings reach keeps that
             # qudit's share of its 1-2 transition.
@@ -338,8 +360,8 @@ def _crosstalk_attributes(target: Any, active: set[int], module: Any = None) -> 
     out, the one shifted, and how many shifts by level follow),
     ``pulse.crosstalk_chi_hz`` and ``pulse.readout_resonators`` (per qudit
     read out: index, dispersive shift, linewidth, resonator frequency, 1 if
-    it is given (else the resonator is at the tone), photon number,
-    reference amplitude or 0). A qudit whose resonator an entry names needs
+    it is given (else the resonator is at the tone), photons at an envelope
+    of 1). A qudit whose resonator an entry names needs
     a ``DispersiveReadout`` with its ``dispersive_shift_hz`` and
     ``linewidth_hz`` when the program reads it out (a readout of it in
     *module*, the program's module, in any branch); an entry of a qudit
@@ -382,24 +404,21 @@ def _crosstalk_attributes(target: Any, active: set[int], module: Any = None) -> 
 def _resonator(target: Any, z: int) -> list[float] | None:
     """The resonator values of qudit *z* that ``pulse.readout_resonators``
     holds, or None if its readout gives no model of them."""
-    from ..quantum_systems.base import DispersiveReadout, ReadoutPulse
+    from ..quantum_systems.base import DispersiveReadout, _unit_photons
 
     qudit = target.qudits[z]
     readout = qudit.readout
-    # DispersiveReadout._fields and ReadoutPulse._fields, in their order.
+    # DispersiveReadout._fields, in their order.
     values = readout._values if isinstance(readout, DispersiveReadout) else None
     if values is None or values[1] is None or values[2] is None:
         return None
-    pulse = qudit._calibrations.get("readout") or ReadoutPulse()
-    _, amplitude, _, _, photons = pulse._values
     return [
         float(z),
         float(values[1]),
         float(values[2]),
         0.0 if values[0] is None else float(values[0]),
         0.0 if values[0] is None else 1.0,
-        float(photons),
-        float(amplitude or 0.0),
+        _unit_photons(qudit),
     ]
 
 
@@ -428,7 +447,6 @@ def _read_out(module: Any) -> set[int]:
 def _refuse_resonator(target: Any, z: int, d: int, i: int) -> NoReturn:
     """Raise for entry *i*, which shifts qudit *d* by the photons of qudit
     *z*, read out by the program without a model of its resonator."""
-    from .._errors import UnsupportedError
     from ..quantum_systems.base import DispersiveReadout
 
     readout = target.qudits[z].readout

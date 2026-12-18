@@ -49,7 +49,17 @@ probe's ``iteration`` it names one outcome. A probe's acquisitions are listed
 by ``index``. A branch on a window names its probe's event in its
 condition's ``readouts``, and the window in ``measurements``: in a program
 that holds a probe, each condition lists the kernel's numbers of the
-measurements it reads, which are the ``index`` of each window. Records are per occurrence, as format ``/1`` lists events.
+measurements it reads, which are the ``index`` of each window. Records are
+per occurrence, as format ``/1`` lists events.
+
+An acquisition's ``detector`` is the detector of the controller that records
+it (``Controller.detectors`` of the probe's qudit, the one a call binds in a
+program whose qudits are bound per call), or ``None`` when the controller
+states none for that qudit. The windows of one probe are one acquisition on that detector: it is
+held from the first window's start to the last window's end, gaps between
+windows included, and ``detector_recovery_cycles`` follows the last window.
+The controller check refuses a readout or acquisition that starts while
+another holds the same detector.
 
 .. code-block:: python
 
@@ -57,10 +67,18 @@ measurements it reads, which are the ``index`` of each window. Records are per o
 
 
    def windows(program):
-       """Each window's start and its weights, sampled at sample midpoints."""
+       """Each window's line, start, detector and outcome number, and its
+       weights sampled at sample midpoints."""
        for window in program.detail().acquisitions:
            weights = sample_waveform(window.weights, window.window_cycles, at=0.5)
-           yield window.window_start_cycles, weights  # the probe's start plus the offset
+           # The start is the probe's start plus the offset.
+           yield (
+               window.probe.line,
+               window.window_start_cycles,
+               window.detector,
+               window.index,
+               weights,
+           )
 
 .. _backend-program-exporting:
 
@@ -81,7 +99,11 @@ program uses, ``lines`` each line's index, ``role`` (``"drive"`` or
 ``"readout"``) and qudit (and, with line delays, its ``fine_delay_ns``;
 see below; on a shared line, the line's ``qudits`` and
 ``max_concurrent_tones``; see :ref:`Shared lines <control-systems-shared-lines>`), and ``limits`` the controller limits it was
-checked against (``null`` without). Each line also has
+checked against (``null`` without). Its ``supports`` lists a tone's
+frequency and phase set while the QPU runs (``runtime_frequency`` and
+``runtime_phase`` of a ``Controller``) as the one word
+``"runtime_frame_update"``, as the format has since it was frozen; a
+controller that supports only one of the two cannot be exported. Each line also has
 ``native_frequency_hz``, the frequency of its own tone (``line.tone``):
 on a drive line the frequency the qudit's 0-1 drive tone plays at, and on
 a readout line its readout's ``frequency_hz``, or that same drive
@@ -500,6 +522,12 @@ length; for one on its own clock, or with line delays, export
     around it, the iterations since its first times its period. A first
     iteration that differs from the rest is exported before its loop; a
     loop that does not repeat is exported once per iteration, as in ``/1``.
+    In a program that computes nothing at run time, the export raises
+    ``ValueError`` rather than write out more than 4,194,304 events of such
+    a loop of more than 64 iterations, as the controller check bounds the
+    iterations it plays. A loop whose lines move by periods of their own
+    is one such loop: syncing its lines every iteration keeps it one
+    ``loop``.
 ``waveforms``
     Each distinct waveform expression once; a play or readout gives the
     index of its own in ``waveform``. With ``sample_rate_ghz``, ``samples``

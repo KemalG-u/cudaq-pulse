@@ -569,7 +569,7 @@ def _checked(lowered: ScheduledKernel) -> _CheckedPerCall:
     module kept for its lengths (``_kept_lengths``)."""
     if lowered._role is not None:
         return _CheckedPlaced(lowered)
-    if lowered.waits is not None and lowered._module.keeps_lengths():
+    if lowered.waits and lowered._module.keeps_lengths():
         from ._kept_lengths import kept_checked
 
         return kept_checked(lowered)

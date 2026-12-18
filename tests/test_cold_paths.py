@@ -749,7 +749,11 @@ _FIRST_COMPILE = {
     # Less 159 nodes (31,647 -> 31,488): the body of a loop of no rounds is
     # not traced, so the code that traced it as one loop's body and bound
     # its names after it is gone.
-    "cudaq_pulse.kernel._emitter": 31_488,
+    # Less 117 nodes (31,488 -> 31,371): unpacking into names a value that is
+    # not a tuple or list (a range, a zip, a generator) and the error for one
+    # that cannot be are in kernel/_unpack.py, loaded there; the tracer keeps
+    # the name its loop calls, which gives way to it at its first use.
+    "cudaq_pulse.kernel._emitter": 31_371,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
@@ -772,7 +776,17 @@ _FIRST_COMPILE = {
     # _waits.WaveformLengthValue, loaded there, which keeps it a value of the
     # module (a duration's and a flat top's import and call, and where the
     # integer of a value would make it static, the test for one).
-    "cudaq_pulse.kernel.packed_ir_builder": 12_308,
+    # Less 367 nodes (12,308 -> 11,941): what tells the compiler's own code
+    # and the standard library's from the kernel's host code (an installed
+    # package's included), and the builtins that act outside the trace, are
+    # in kernel/_retrace.py with the watch that alone uses them.
+    # And 70 nodes (11,941 -> 12,011): a waveform's sigma that float
+    # arguments set is handed, as it is traced, to _waits.note_sigma
+    # (loaded there), which records it for the check each call makes: the
+    # test of its slot, the import and the call, only for a symbolic value;
+    # the builder's sigmas (a class attribute, a list once it has one) and
+    # their count in a checkpoint, which a rollback cuts them back to.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_011,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}

@@ -489,10 +489,14 @@ def simulate_map(
     ``dephasing`` mean what they mean there. The map is built from
     ``simulate`` of the program from L**2 states, L the levels of its
     qudits multiplied together (9 for one transmon at three levels, 81 for
-    two). A measurement inside the program is kept unread: the map is that
-    of the run averaged over its outcomes. Each of those simulations follows
-    every path of outcomes, so the cost doubles with each measured round of
-    a loop: twenty rounds take about an hour.
+    two). On the CPU backend they run together, stacked, in one
+    ``simulate``; a program that measures, calls functions or takes
+    expectations, a model simulated by trajectories, and the GPU backend
+    run one ``simulate`` per state. A measurement inside the program is
+    kept unread: the map is that of the run averaged over its outcomes.
+    Each state's simulation follows every path of outcomes, so the cost
+    doubles with each measured round of a loop: twenty rounds take about an
+    hour.
 
     Each qudit's output is seen from the tone of the drive line that
     reaches it (a broadcast line reaches every qudit it names) as it is at
@@ -511,7 +515,7 @@ def simulate_map(
             drive(drive_line, drive_line.get_calibration(pulse.gates.X))
 
         system = pulse.quantum_system("transmon_surface17")
-        x_map = pulse.simulate_map(x_gate, system.qudits[0])  # 9 simulations
+        x_map = pulse.simulate_map(x_gate, system.qudits[0])  # from 9 states
         x_map.error(pulse.gates.X)  # 1 - the average gate fidelity, leakage counted
         x_map.leakage()  # the population that leaves levels 0 and 1
         x_map.pauli_error(pulse.gates.X)  # {"X": ..., "Y": ..., "Z": ...}
@@ -527,7 +531,7 @@ def simulate_map(
 
     # An error leaves with the caller's own lines.
     try:
-        # Before the program is lowered and simulated L**2 times.
+        # Before the program is lowered and simulated.
         _check_backend_options(backend, integrator, dephasing)
         if isinstance(program, ScheduledKernel):
             lowered = program.bind(args) if args else program

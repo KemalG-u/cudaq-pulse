@@ -297,13 +297,22 @@ def _blocks_on_two(callee):
         readout_and_phase(qs[0], qs[1])
         drive(get_drive_line(qs[1]), square(40, 0.3))
 
-    return [bit_into_a_branch, bit_into_a_phase, phase_out_of_a_block]
+    @pulse.kernel(schedule=callee)
+    def flip(q):
+        drive(get_drive_line(q), square(40, 0.3))
+
+    @pulse.kernel
+    def block_in_an_arm(qs):
+        if readout(get_readout_line(qs[0]), square(400, 0.05)):
+            flip(qs[1])
+
+    return [bit_into_a_branch, bit_into_a_phase, phase_out_of_a_block, block_in_an_arm]
 
 
 @pytest.mark.pairwise
 @pytest.mark.parametrize("caller", ["asap", "alap", None])
 @pytest.mark.parametrize("callee", ["asap", "alap"])
-@pytest.mark.parametrize("shape", [0, 1, 2])
+@pytest.mark.parametrize("shape", [0, 1, 2, 3])
 def test_a_block_on_two_controllers_waits_for_the_outcome_to_reach_the_other(shape, callee, caller):
     # The readout on controllers[0] ends at 400; its outcome is usable on
     # controllers[1] 1100 later, as the flat schedule waits. Before, the

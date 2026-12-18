@@ -160,9 +160,9 @@ class _PlainView:
     def specialize(self, *args: Any, **kwargs: Any) -> _PlainView:
         return _PlainView(self._module.specialize(*args, **kwargs), self._owners)
 
-    def controller_check(self, *args: Any, **kwargs: Any) -> tuple[list[str], bool]:
+    def controller_check(self, *args: Any, **kwargs: Any) -> tuple[list[str], list[str]]:
         # Sends the check to its walk, which reads this view's events.
-        return ["a program that holds a coupling line is checked from its walk"], False
+        return ["a program that holds a coupling line is checked from its walk"], []
 
     def controller_program(
         self,
@@ -327,7 +327,7 @@ def _checked(lowered: ScheduledKernel) -> ScheduledKernel:
     _refuse_unsupported(lowered)
     machine = lowered.options.machine
     exact = False
-    if lowered.scheduled and lowered.waits is None:
+    if lowered.scheduled and not lowered.waits:
         violations: Sequence[str] = []
         exact = True
         if machine.controller is not None or machine._system is not None:

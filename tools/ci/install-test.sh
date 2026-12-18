@@ -11,7 +11,8 @@
 #
 # Usage: tools/ci/install-test.sh [--python PY] [--wheelhouse DIR]
 #                                 [--driver-only] [--allow-old-driver]
-#                                 [--toolchain PREFIX] MODE...
+#                                 [--toolchain PREFIX] [--level N]
+#                                 [--shard I/N] MODE...
 #
 # Modes:
 #   base      install cudaq-pulse; compile a kernel (on a free-threaded
@@ -37,6 +38,9 @@
 # must refuse that driver by name, and the GPU tests are not run.
 # --driver-only fails if a CUDA toolkit is present, so that the GPU modes
 # prove the extras alone supply every CUDA library.
+#
+# --level N runs the tests of level N and lower in base mode (every level
+# without it), and --shard I/N part I of N of them (tests/_shard.py).
 
 set -euo pipefail
 
@@ -46,6 +50,7 @@ wheelhouse="${repo_root}/wheelhouse"
 driver_only=false
 allow_old_driver=false
 toolchain_args=()
+pytest_args=()
 modes=()
 
 while [[ $# -gt 0 ]]; do
@@ -55,6 +60,12 @@ while [[ $# -gt 0 ]]; do
     --driver-only) driver_only=true; shift ;;
     --allow-old-driver) allow_old_driver=true; shift ;;
     --toolchain) toolchain_args=(--toolchain "$(cd "$2" && pwd)"); shift 2 ;;
+    --level)
+      [[ "$2" =~ ^[0-3]$ ]] || { echo "error: --level takes 0 to 3, not $2" >&2; exit 2; }
+      pytest_args+=(--level "$2"); shift 2 ;;
+    --shard)
+      [[ "$2" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || { echo "error: --shard takes I/N, not $2" >&2; exit 2; }
+      pytest_args+=("--shard=$2"); shift 2 ;;
     base | plugin | extras | gpu) modes+=("$1"); shift ;;
     gpu-cu12 | gpu-cu13) modes+=("$1"); shift ;;
     *) echo "error: unknown argument: $1" >&2; exit 2 ;;
@@ -115,12 +126,18 @@ drop_venv() {
 }
 
 run_pytest() {
-  local markers="$1" dir parallel=()
+  local markers="$1" dir parallel=() selected=() threads=()
   # The CPU suite runs in one worker process per CPU, an idle worker taking
   # tests from a busy one (pytest-xdist); in one process it outlasts the
-  # job. The GPU tests share one device and stay in one process.
+  # job. The GPU tests share one device and stay in one process. One BLAS
+  # and OpenMP thread per worker, as in ci.yml's test job: a worker per CPU
+  # already fills the machine, and a BLAS thread per CPU in each worker as
+  # well makes the numerical tests many times slower on Linux.
   if [[ "$markers" == "not gpu" ]]; then
     parallel=(-n auto --dist worksteal)
+    threads=(OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1)
+    # --level and --shard: which of the CPU tests run.
+    selected=(${pytest_args[@]+"${pytest_args[@]}"})
   fi
   dir="${work}/tests-$(basename "$venv")"
   mkdir -p "$dir"
@@ -131,9 +148,10 @@ run_pytest() {
   (cd "$dir" && "${venv}/bin/python" tests/_sources.py check)
   # A user's environment: no type checkers or matplotlib, and the slim images
   # have no C compiler. Without these, their tests skip here instead of failing.
-  (cd "$dir" && PATH="${venv}/bin:${PATH}" VIRTUAL_ENV="$venv" \
+  (cd "$dir" && env ${threads[@]+"${threads[@]}"} PATH="${venv}/bin:${PATH}" VIRTUAL_ENV="$venv" \
     CUDAQ_PULSE_OPTIONAL_TOOLS="pyright,mypy,matplotlib,cc" \
-    python tests/_run.py ${parallel[@]+"${parallel[@]}"} -m "$markers")
+    python tests/_run.py ${parallel[@]+"${parallel[@]}"} ${selected[@]+"${selected[@]}"} \
+      -m "$markers")
 }
 
 cat >"${work}/smoke_compile.py" <<'EOF'

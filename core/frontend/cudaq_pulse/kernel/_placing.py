@@ -64,7 +64,7 @@ class _Placing(_Dispatcher):
         slotted = kernel._slotted
         if len(slotted) == 1 and not kernel._split[0]:
             value = values[slotted[0]]
-            if type(value) is Qudit:
+            if type(value) is Qudit and kernel._kinds[slotted[0]] == _QUDIT:
                 quantum_system: QuantumSystem = value.quantum_system
                 pin = self.pin
                 if pin is None or pin is quantum_system:
@@ -72,17 +72,29 @@ class _Placing(_Dispatcher):
                 raise _pin_mismatch(kernel.__name__, pin, quantum_system)
         found: QuantumSystem | None = None
         seen: set[int] = set()
-        wrong = None
         try:
             for i in kernel._split[0]:
                 found = _systems(values[i], found, kernel, seen)
             for i in kernel._slotted:
                 value = values[i]
-                if type(value) is not Qudit and not (
-                    type(value) is Register or type(value) is list or type(value) is tuple
-                ):
-                    wrong = i
-                    continue
+                if kernel._kinds[i] == _QUDIT:
+                    if type(value) is not Qudit:
+                        raise InvalidTypeError(
+                            f"{kernel.__name__}(): argument {kernel._names[i]!r} must be "
+                            f"one qudit handle, not {type(value).__name__}"
+                        )
+                elif type(value) is list or type(value) is tuple:
+                    for j, qudit in enumerate(value):
+                        if type(qudit) is not Qudit:
+                            raise InvalidTypeError(
+                                f"{kernel.__name__}(): argument {kernel._names[i]!r} needs "
+                                f"a qudit handle at index {j}, got {type(qudit).__name__}"
+                            )
+                elif type(value) is not Register:
+                    raise InvalidTypeError(
+                        f"{kernel.__name__}(): argument {kernel._names[i]!r} must be "
+                        f"a register, list or tuple of qudit handles, not {type(value).__name__}"
+                    )
                 found = _systems(value, found, kernel, seen)
         except _QuditTwiceError as twice:
             names = kernel._names
@@ -91,13 +103,6 @@ class _Placing(_Dispatcher):
                 kernel.__name__, twice.qudit, [(names[i], values[i]) for i in met]
             ) from None
         pin = self.pin
-        if wrong is not None:
-            if found is None and pin is None:
-                raise _no_device(kernel.__name__)
-            raise InvalidTypeError(
-                f"{kernel.__name__}(): argument {kernel._names[wrong]!r} must be a qudit handle "
-                f"or a register of them, not {type(values[wrong]).__name__}"
-            )
         if pin is not None:
             if found is not None and found is not pin:
                 raise _pin_mismatch(kernel.__name__, pin, found)

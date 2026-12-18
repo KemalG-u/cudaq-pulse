@@ -351,6 +351,21 @@ class _Walk:
             or a.reach != b.reach
             or abs(math.remainder(float(turns), 2 * math.pi)) > 1e-12
         ):
-            a.hertz = a.units = None
+            # The phase is unknown; so is the frequency where the arms leave
+            # it apart, and then the phase turns at an unknown frequency.
+            retunes = [c for c in a.pending if "frequency" in c[0]]
+            if (
+                a.hertz != b.hertz
+                or a.units != b.units
+                or retunes != [c for c in b.pending if "frequency" in c[0]]
+            ):
+                a.hertz = a.units = None
+                a.pending = []
+            else:
+                # A change of the phase one arm left pending is not known.
+                a.pending = retunes
+            # Either way the tone is at the later of the two times.
+            self.advance(a, max(a.at, b.at))
+            a.reach = max(a.reach, b.reach)
             a.known = False
         return a

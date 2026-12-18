@@ -84,12 +84,17 @@ LogicalResult PulseDerivativeOp::verify() {
 // ===----------------------------------------------------------------------===//
 
 /// The length of `waveform` in cycles when its ops say: a shape's constant
-/// duration, or samples' own, through the waveform algebra.
+/// duration, or samples' own, through the waveform algebra. Anything that is
+/// not a pulse op making a waveform from operands says nothing.
 static std::optional<int64_t> cyclesOf(Value waveform) {
   for (Operation *op = waveform.getDefiningOp(); op;
        op = op->getOperand(0).getDefiningOp()) {
     if (auto samples = dyn_cast<CustomSamplesOp>(op))
       return samples.getDurationCycles();
+    if (op->getName().getDialectNamespace() != "pulse" ||
+        op->getNumOperands() == 0 || op->getNumResults() != 1 ||
+        !isa<WaveformType>(op->getResult(0).getType()))
+      return std::nullopt;
     if (!isa<WaveformType>(op->getOperand(0).getType())) {
       APInt cycles;
       if (matchPattern(op->getOperand(0), m_ConstantInt(&cycles)))
@@ -322,10 +327,11 @@ LogicalResult MoveOp::verify() {
 }
 
 LogicalResult SyncOp::verify() {
-  // Sync semantics: align time of multiple lines. Two or more lines required.
-  if (getLines().size() < 2)
-    return emitOpError("sync requires at least 2 lines, got ")
-           << getLines().size();
+  // Sync semantics: align the time of its lines. One line is already in step
+  // with itself (pulse-simplify-control-flow removes such a sync); none is an
+  // error.
+  if (getLines().empty())
+    return emitOpError("sync requires at least 1 line, got 0");
   if (getLines().size() != getSyncedLines().size())
     return emitOpError("number of input lines (")
            << getLines().size() << ") must match number of output lines ("
@@ -373,14 +379,6 @@ struct OutcomeNonzeroToIsSet : OpRewritePattern<arith::CmpIOp> {
 void IsSetOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
                                           MLIRContext *ctx) {
   patterns.add<OutcomeNonzeroToIsSet>(ctx);
-}
-
-/// The types AnyTimedType admits: lines, tones, measurements, and the
-/// classical dialect's links and call handles.
-static bool isTimedValueType(Type type) {
-  return isa<DriveLineType, ReadoutLineType, MoveLineType, ToneType,
-             MeasurementType>(type) ||
-         type.getDialect().getNamespace() == "classical";
 }
 
 LogicalResult ScheduleBlockOp::verifyRegions() {

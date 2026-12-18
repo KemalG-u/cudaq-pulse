@@ -403,7 +403,7 @@ def rebuilt_program(
     if module is None:
         lowered._module = generic._module
         lowered._lock = generic._lock
-        if generic._takes_kept and lowered.waits is not None:
+        if generic._takes_kept and lowered.waits:
             from ._kept_lengths import retaken
 
             retaken(generic, lowered)

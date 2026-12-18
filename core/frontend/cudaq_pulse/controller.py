@@ -1366,6 +1366,8 @@ def export(
     ``pulse.probe`` and ``pulse.acquire`` is an ``UnsupportedError``: a
     backend reads it through the walk.
     """
+    if lowered.__class__ not in _SCHEDULED:
+        _check_scheduled(lowered)
     if sample_rate_ghz is not None:
         _check_sample_rate(sample_rate_ghz)
     if lowered._module.holds_probes():
@@ -1379,6 +1381,25 @@ def export(
     if lowered._role is None or lowered._role.slots == 0:
         _native_frequencies(program, lowered.quantum_system)
     return program
+
+
+# The classes export() has seen to be scheduled kernels: an export of one
+# needs no import and no isinstance call.
+_SCHEDULED: list[type] = []
+
+
+def _check_scheduled(lowered: Any) -> None:
+    """Refuse *lowered*, given to ``export``, that is not a scheduled
+    kernel; else note its class in ``_SCHEDULED``."""
+    from .compiler import ScheduledKernel
+
+    if not isinstance(lowered, ScheduledKernel):
+        already = " (already an exported program)" if isinstance(lowered, Mapping) else ""
+        raise InvalidTypeError(
+            "export() takes a scheduled kernel, as kernel.lower(...) returns; "
+            f"got {type(lowered).__name__}{already}"
+        )
+    _SCHEDULED.append(lowered.__class__)
 
 
 def _check_sample_rate(rate: Any) -> None:
@@ -1426,6 +1447,11 @@ def _export(
     limits = machine.controller
     system = machine._system
     role = lowered._role
+    # An int needs no call; a bool or another type is refused.
+    if version.__class__ is not int and (isinstance(version, bool) or not isinstance(version, int)):
+        raise InvalidTypeError(
+            f"version= is 1 or 2 (an int), got {type(version).__name__} {version!r}"
+        )
     if version != 1:
         if version != 2:
             raise InvalidValueError(f"version must be 1 or 2, got {version!r}")
@@ -1496,7 +1522,7 @@ def _export(
         "calls": base["calls"],
         "links": base["links"],
         "manifest": base["manifest"],
-        "limits": None if limits is None else limits._as_limits(),
+        "limits": None if limits is None else limits._as_limits(export=True),
     }
     if role is not None:
         if plan is None or len(plan[1]) != len(events):
@@ -1708,7 +1734,7 @@ def _on_timesteps(
 def _structured_controller(limits: Controller) -> dict[str, Any]:
     """The controller's fields as format /2 writes them, its ``processors``
     always listed."""
-    data = limits._as_limits()
+    data = limits._as_limits(export=True)
     data.setdefault("processors", [])
     return data
 
@@ -2627,7 +2653,7 @@ def _export_part(
         "calls": base["calls"],
         "links": base["links"],
         "manifest": base["manifest"],
-        "limits": system.controllers[index]._as_limits(),
+        "limits": system.controllers[index]._as_limits(export=True),
     }
     if role is not None:
         assert plan is not None
@@ -2878,7 +2904,9 @@ def _native_check(
             unresolved is not None,
         )
     if maybe and unresolved is not None:
-        unresolved.append("tone frequencies or waveform memory")
+        # Each under its own label: "tone frequencies or waveform memory",
+        # "acquisition windows".
+        unresolved.extend(maybe)
     # Any found sends the check to its walk, which counts the amplitudes too.
     if limits.max_amplitude is not None and not found:
         found.extend(_amplitude_violations(lowered, module, limits.max_amplitude, unresolved))
@@ -2979,6 +3007,102 @@ def _exclusive(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
 _STARTED = operator.itemgetter("start_cycles", "index")
 
 
+def _holder(event: Mapping[str, Any]) -> str:
+    """What holds a detector in *event*, as a violation names it: a readout,
+    or the acquisition windows of a probe, which are one acquisition."""
+    if event["kind"] != "probe":
+        return "the readout"
+    if len(event["acquisitions"]) > 1:
+        return "the acquisition windows"
+    return "the acquisition window"
+
+
+def _lease(event: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Timed probe *event* with the cycles its acquisition windows hold its
+    qudit's detector as its start and end. The windows of a probe are one
+    acquisition: they hold the detector from the first one's start to the
+    last one's end, and the recovery follows the last. ``None`` for a probe
+    without windows, which holds no detector, or one that is not timed
+    (another controller's); *event* itself when a window's offset or length
+    is not known (``_unknown_window``)."""
+    windows = event.get("acquisitions")
+    start = event["start_cycles"]
+    if not windows or start is None or event["end_cycles"] is None:
+        return None
+    first = last = None
+    for w in windows:
+        offset, length = w["offset_cycles"], w["window_cycles"]
+        if offset is None or length is None:
+            return event
+        first = offset if first is None else min(first, offset)
+        last = offset + length if last is None else max(last, offset + length)
+    assert first is not None and last is not None
+    return {**event, "start_cycles": start + first, "end_cycles": start + last}
+
+
+def _windows_known(event: Mapping[str, Any]) -> bool:
+    """Whether the program's values give the offset and the length of each
+    acquisition window of probe *event*."""
+    return all(
+        w["offset_cycles"] is not None and w["window_cycles"] is not None
+        for w in event["acquisitions"]
+    )
+
+
+# What follows where a probe whose windows are not known starts, in its
+# violation (``_unknown_window``).
+_UNKNOWN_WINDOW = (
+    " has an offset or a length known only when the program runs; the controller "
+    "holds a detector only for windows whose place the program's values give"
+)
+
+
+def _unknown_window(detector: int, event: Mapping[str, Any]) -> str:
+    """The violation of probe *event* on *detector* with a window whose
+    offset or length the program's values do not give: it is known only
+    when the program runs, and a controller holds a detector only for
+    windows it knows. A check before the values are bound waits for them
+    instead."""
+    return (
+        f"detector {detector}: the acquisition window of qudit {event['qudit']} anchored at "
+        f"{event['start_cycles']}{_UNKNOWN_WINDOW}"
+    )
+
+
+def _early_windows(
+    events: Sequence[Mapping[str, Any]],
+    unresolved: list[str] | None,
+    mine: Callable[[int], bool] | None = None,
+) -> list[str]:
+    """The acquisition windows of the timed probes of *events* (those
+    *mine* gives, when given) that start before the program's first cycle,
+    as the program's values place them: the scheduler and pulse-verify see
+    offsets that are constants only. With *unresolved*, a window whose
+    offset is not known yet is noted there instead; when one is not known
+    once the values are bound, the program places it when it runs, and the
+    detector check alone reads it."""
+    found: list[str] = []
+    for k, probe in enumerate(getattr(events, "raw", events)):
+        if probe["kind"] != "probe" or (mine is not None and not mine(k)):
+            continue
+        event = events[k]
+        start = event["start_cycles"]
+        if start is None or event["end_cycles"] is None:
+            continue
+        for w in event.get("acquisitions", ()):
+            offset = w["offset_cycles"]
+            if offset is None:
+                if unresolved is not None and "acquisition windows" not in unresolved:
+                    unresolved.append("acquisition windows")
+            elif start + offset < 0:
+                found.append(
+                    f"the acquisition window of qudit {event['qudit']} at {start + offset} "
+                    f"starts before the program's first cycle: its probe starts at {start} "
+                    f"and the offset is {offset}"
+                )
+    return found
+
+
 def _pairs(
     events: Sequence[Mapping[str, Any]],
 ) -> list[tuple[Mapping[str, Any], Mapping[str, Any]]]:
@@ -3001,13 +3125,13 @@ def _pairs(
 def _busy(
     events: Sequence[Mapping[str, Any]], hold: int
 ) -> list[tuple[Mapping[str, Any], Mapping[str, Any], int]]:
-    """Each readout of *events*, those of one detector, that starts while
-    an earlier one holds the detector on a path they share, with that one
-    and when it frees the detector: its end plus *hold*. Readouts of
-    different lines overlap in time, so a readout is held against every
-    earlier one that is not in another arm of a branch it is in, and is
-    listed with the one that frees the detector last (of several, the
-    first started)."""
+    """Each readout or acquisition of *events* (``_lease``), those of one
+    detector, that starts while an earlier one holds the detector on a path
+    they share, with that one and when it frees the detector: its end plus
+    *hold*. Readouts and acquisitions of different lines overlap in time,
+    so one is held against every earlier one that is not in another arm of
+    a branch it is in, and is listed with the one that frees the detector
+    last (of several, the first started)."""
     from bisect import bisect_left, insort
 
     found = []
@@ -3178,17 +3302,41 @@ def _violations(
             )
         elif unresolved is not None and used + unknown_stored > limits.waveform_memory_samples:
             unresolved.append("waveform memory")
+    if lowered._module.holds_probes():
+        found.extend(_early_windows(events, unresolved))
     if limits.detectors:
         by_acquirer: dict[int, list[Mapping[str, Any]]] = {}
-        for event in timed:
-            if event["kind"] == "readout" and event["qudit"] in limits.detectors:
+        held_by: Iterable[Mapping[str, Any]] = timed
+        if lowered._module.holds_probes():
+            # The windows of a probe hold the detector, not the probe. The
+            # probes are found among the raw events, so that a control
+            # system's view of them (another controller's untimed) copies
+            # none of the other events.
+            leased: list[Mapping[str, Any]] = []
+            for k, probe in enumerate(getattr(events, "raw", events)):
+                if probe["kind"] != "probe" or probe["qudit"] not in limits.detectors:
+                    continue
+                lease = _lease(events[k])
+                if lease is None:
+                    continue
+                if not _windows_known(lease):
+                    if unresolved is not None:
+                        unresolved.append("detectors")
+                    else:
+                        found.append(_unknown_window(limits.detectors[probe["qudit"]], lease))
+                    continue
+                leased.append(lease)
+            held_by = [*timed, *leased]
+        for event in held_by:
+            if event["kind"] in ("readout", "probe") and event["qudit"] in limits.detectors:
                 by_acquirer.setdefault(limits.detectors[event["qudit"]], []).append(event)
         for detector, items in sorted(by_acquirer.items()):
             for previous, event, free in _busy(items, limits.detector_recovery_cycles):
                 found.append(
-                    f"detector {detector}: the readout of qudit {event['qudit']} at "
-                    f"{event['start_cycles']} starts before the detector is free at {free} "
-                    f"(the readout of qudit {previous['qudit']} at {previous['start_cycles']})"
+                    f"detector {detector}: {_holder(event)} of qudit {event['qudit']} "
+                    f"at {event['start_cycles']} starts before the detector is free at {free} "
+                    f"({_holder(previous)} of qudit {previous['qudit']} at "
+                    f"{previous['start_cycles']})"
                 )
     if limits.update_buses:
         on_lines = events if updates is None else updates

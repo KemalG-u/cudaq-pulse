@@ -1065,7 +1065,7 @@ def _module_table(low: pulse.ScheduledKernel) -> dict[str, list[float]]:
             continue
         read_with = {
             (index, tuple(rounds)): round(amplitude, 6)
-            for index, rounds, _, amplitude, _ in module.readout_drives(path)
+            for index, rounds, _, amplitude, *_ in module.readout_drives(path)
         }
         read = [(read_with[(step[0], tuple(step[1:-1]))], step[-1]) for step in path]
         driven: list[float] = []
