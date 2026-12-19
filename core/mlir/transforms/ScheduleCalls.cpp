@@ -2972,7 +2972,10 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
   bool any = false;
   for (auto [number, call] : llvm::enumerate(calls)) {
     written.calls.emplace_back();
-    if (kept.contains(static_cast<unsigned>(number)) || call.getStartCycles())
+    // A call spacing for an update bus holds back is held back whole: its
+    // wrapper places it (wrapCalls).
+    if (kept.contains(static_cast<unsigned>(number)) || call.getStartCycles() ||
+        call->hasAttr("pulse.hold_cycles"))
       continue;
     auto [entry, first] = named.try_emplace(call.getCalleeAttr());
     NamedInPlace &name = entry->second;
@@ -3641,7 +3644,8 @@ bool callsPlacedAsNodes(mlir::func::FuncOp function,
   llvm::DenseMap<mlir::Attribute, bool> named;
   return !function
               .walk([&](CallOp call) {
-                if (call.getStartCycles())
+                if (call.getStartCycles() ||
+                    call->hasAttr("pulse.hold_cycles"))
                   return mlir::WalkResult::interrupt();
                 auto [entry, first] =
                     named.try_emplace(call.getCalleeAttr(), false);
@@ -3735,7 +3739,8 @@ void writeCallNode(mlir::Operation *op, mlir::func::FuncOp callee,
 bool callPlacedAsNode(mlir::Operation *op, llvm::ArrayRef<int64_t> limits) {
   auto call = mlir::dyn_cast<CallOp>(op);
   auto module = op->getParentOfType<mlir::ModuleOp>();
-  if (!call || !module || call.getStartCycles())
+  if (!call || !module || call.getStartCycles() ||
+      call->hasAttr("pulse.hold_cycles"))
     return false;
   return placedAsNode(
       call, module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr()),
