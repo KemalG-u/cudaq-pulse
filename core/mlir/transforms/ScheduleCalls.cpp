@@ -3687,8 +3687,7 @@ bool callsPlacedAsNodes(mlir::func::FuncOp function,
   llvm::DenseMap<mlir::Attribute, bool> named;
   return !function
               .walk([&](CallOp call) {
-                if (call.getStartCycles() ||
-                    call->hasAttr("pulse.hold_cycles"))
+                if (call.getStartCycles() || call->hasAttr("pulse.hold_cycles"))
                   return mlir::WalkResult::interrupt();
                 auto [entry, first] =
                     named.try_emplace(call.getCalleeAttr(), false);
