@@ -1182,14 +1182,14 @@ definition serves every controller:
   from cycle 0, each as early as its lines and syncs (and, with ``"rcp"`` or
   ``"alap_rcp"``, its lanes) allow, named after the definition and the grid
   of each line argument (``@cx.grid12.5``; the limits' part, below, follows
-  under limits) and stating ``pulse.line_grids``. The copy keeps the order
-  each line gives its operations and starts each line no earlier than its
-  first operation is written, rounded up to the line's grid. A gap between
-  two operations of a line with no wait in it may close, as it does written
-  out in place. A wait of a constant length lasts the whole timesteps of
-  its line that cover it, in place as in a copy (a wait of 1 cycle on a
-  grid of 2 lasts 2). It is made once per set of grids and shared by every
-  call that needs it, and the definition itself is not changed.
+  under limits) and stating ``pulse.line_grids``. The copy is placed as its
+  operations written in place, as every call is: each line keeps the order
+  of its operations, and a gap its writer left without a wait is not kept,
+  the first one on a line included. A wait of a constant length lasts the
+  whole timesteps of its line that cover it, in place as in a copy (a wait
+  of 1 cycle on a grid of 2 lasts 2). It is made once per set of grids and
+  shared by every call that needs it, and the definition itself is not
+  changed.
 - A sync of lines on different grids is placed on their common grid, as one
   written in place is, so a call hands those lines on there.
 - In a branch on readouts a call waits, line by line, until their outcomes

@@ -11,7 +11,7 @@ the page, not this file.
 # %% The device's gates
 import cudaq_pulse as pulse
 from cudaq_pulse import Qudit
-from cudaq_pulse.ops import drive, get_drive_line, square, wait
+from cudaq_pulse.ops import call, drive, get_drive_line, square, wait
 
 
 @pulse.kernel
@@ -127,8 +127,8 @@ show(load(LATE, one_controller(2.0)))
 show(load(LATE, one_controller(1.0)))
 
 # Prints:
-#   drive 0 2 16
-#   drive 0 18 40
+#   drive 0 0 16
+#   drive 0 16 40
 
 
 @pulse.kernel
@@ -159,8 +159,19 @@ def drives(program):
     ]
 
 
+@pulse.kernel
+def by_hand(q: Qudit):
+    line = get_drive_line(q)
+    wait(line, 1)
+    drive(line, square(16, 0.25))
+    call("x", q, amplitude=0.25)
+
+
+written = pulse.compile(
+    by_hand, schedule="asap", control_system=one_controller(1.0)
+).lower(device.qudits[0])
 print(drives(kept))
-print(drives(kept) == drives(load(LATE, one_controller(1.0))))
+print(drives(kept) == drives(written))
 
 # Prints:
 #   [(0, 2, 16), (0, 18, 40)]

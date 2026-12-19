@@ -363,9 +363,11 @@ def call(name: str, /, *qudits: Any, **values: Numeric) -> Any:
     ``mlir_definitions`` (see the calibration database guide). The call
     fetches the lines the definition plays on, as ``get_drive_line()``,
     ``get_readout_line()`` and ``get_coupling_line()`` fetch them, and runs
-    the definition as one unit: the schedule places it by the definition's
-    own schedule, line by line, and each line goes on after it. A line the
-    kernel holds goes on after the call too.
+    the definition where it is called: the schedule places its operations
+    as the same operations written out by hand, so its lines may start
+    apart and a gap the definition leaves without a wait closes, and each
+    line goes on after them. A line the kernel holds goes on after the call
+    too.
 
     Each value is given by the name the definition gives it, as a number or
     a float argument of the kernel. A number is a value of the program,

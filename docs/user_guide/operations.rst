@@ -119,8 +119,8 @@ Scheduling Operations
 .. function:: call(name, *qudits, **values)
 
    Run the quantum system's calibration definition *name* on *qudits*, its
-   values given by keyword, as one unit; it returns the definition's
-   measurements. A number given is the program's value
+   values given by keyword, its operations placed as written out by hand
+   where it is called; it returns the definition's measurements. A number given is the program's value
    ``<qudits>.<name>.<value>``. See :doc:`calibrations`.
 
 .. _coupling-line-pulses:

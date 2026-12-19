@@ -607,18 +607,30 @@ def gap_mix(q2, q10):
     call("mix", q2, q10, n1=24, amp=0.199, n2=16)
 
 
+@pulse.kernel
+def gap_mix_by_hand(q2, q10):
+    d2, d10 = get_drive_line(q2), get_drive_line(q10)
+    drive(d10, square(16, 0.22))
+    wait(d10, 8)
+    drive(d10, square(16, 0.22))
+    drive(d2, square(24, 0.199))
+    drive(d10, square(16, 0.199))
+
+
 @pytest.mark.parametrize("policy", POLICIES)
 def test_an_f64_length_is_put_in_as_load_puts_it_in(lengths, policy):
-    """The next call keeps the offset between its lines: it is placed as a
-    unit after a call whose length is an f64 value."""
+    """A call after a call whose length is an f64 value is scheduled as its
+    operations written out by hand: mix's drive on q10 after gap's (at 40),
+    its drive on q2 where q2's line is free (at 0, late at 32)."""
     q2, q10 = lengths.qudits[2], lengths.qudits[10]
     kernel = pulse.compile(gap_mix, schedule=policy).lower(q2, q10)
     loaded = pulse.load(
         GAP_MIX, entry="shot", qudits=[q2, q10], schedule=policy, values=GAP_MIX_VALUES
     )
     same_program(kernel, loaded)
+    assert events(kernel) == events(pulse.compile(gap_mix_by_hand, schedule=policy).lower(q2, q10))
     starts = {e.qudit: e.start_cycles for e in kernel.schedule if e.kind == "drive"}
-    assert starts[10] - starts[2] == 4
+    assert (starts[2], starts[10]) == ((32, 40) if policy.startswith("alap") else (0, 40))
     longer = {**GAP_MIX_VALUES, "X2.gap.g": 24.0}
     same_program(
         kernel.rebind({"X2.gap.g": 24.0}),
@@ -635,12 +647,29 @@ def test_f64_lengths_in_the_arms_of_a_branch(lengths):
         else:
             call("mix", q2, q10, n1=24, amp=0.199, n2=32)
 
+    @pulse.kernel
+    def branched_by_hand(q2, q10):
+        d2, d10, r10 = get_drive_line(q2), get_drive_line(q10), get_readout_line(q10)
+        m = readout(r10, square(64, 0.1))
+        sync(d10, r10)
+        if m:
+            drive(d10, square(16, 0.22))
+            wait(d10, 8)
+            drive(d10, square(16, 0.22))
+        else:
+            drive(d2, square(24, 0.199))
+            drive(d10, square(32, 0.199))
+
     q2, q10 = lengths.qudits[2], lengths.qudits[10]
     for policy in POLICIES:
         program = pulse.compile(branched, schedule=policy).lower(q2, q10)
-        # The else arm's drives: 24 cycles on qudit 2, then 32 on qudit 10.
+        by_hand = pulse.compile(branched_by_hand, schedule=policy).lower(q2, q10)
+        assert events(program) == events(by_hand), policy
+        # The else arm's drives, as written out: 24 cycles on qudit 2 and 32
+        # on qudit 10, each where its line is once the outcome is known
+        # (late, each ending with the program).
         starts = {e.duration_cycles: e.start_cycles for e in program.schedule if e.kind == "drive"}
-        assert starts[32] - starts[24] == 4, policy
+        assert (starts[24], starts[32]) == ((80, 72) if policy.startswith("alap") else (64, 64))
 
 
 def test_a_float_argument_the_definition_takes_as_a_length_keeps_its_name(lengths):
@@ -1461,15 +1490,33 @@ def as_driven(program):
     return out
 
 
+@pulse.kernel
+def mix_by_hand(q, r, amp: float):
+    dq, dr = get_drive_line(q), get_drive_line(r)
+    drive(dq, square(40, amp))
+    drive(dq, square(16, 0.25))
+    wait(dq, 8)
+    drive(dq, square(16, 0.25))
+    drive(dq, square(24, 0.1))
+    drive(dr, square(32, 0.1))
+    drive(dr, square(40, 0.3))
+
+
+# Where r's first drive (mix's) starts under each schedule, as written out.
+MIX_R_STARTS = {"asap": 0, "alap": 32, "rcp": 40, "alap_rcp": 40}
+
+
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("numbers", [False, True])
-def test_qudits_bound_at_each_call_place_a_definition_whose_lines_start_apart_whole(
+def test_qudits_bound_at_each_call_place_a_definition_whose_lines_start_apart_as_written_out(
     lengths, policy, numbers
 ):
     """With qudits bound at each call, a definition whose lines start apart
-    (mix: the second qudit's drive 4 cycles after the first's) is placed as
-    one, with a float argument of the kernel or without: the program is the
-    one of the kernel compiled for its qudits."""
+    (mix: the second qudit's drive 4 cycles after the first's) is scheduled
+    as its operations written out by hand, with a float argument of the
+    kernel or without: the program is the one of the kernel compiled for its
+    qudits, and r's drive starts where r's line is free, not 4 cycles after
+    q's."""
     bound, fixed = (mix_bound_numbers, mix_fixed_numbers) if numbers else (mix_bound, mix_fixed)
     args = () if numbers else (0.2,)
     for a, b in ((2, 3), (5, 7)):
@@ -1477,10 +1524,10 @@ def test_qudits_bound_at_each_call_place_a_definition_whose_lines_start_apart_wh
         ours = pulse.compile(bound, schedule=policy).lower(q, r, *args)
         theirs = pulse.compile(fixed, schedule=policy).lower(q, r, *args)
         assert events(ours) == events(theirs)
-        # r's drive starts 4 cycles after q's in mix (q's 24-cycle drive
-        # after x's 40, gap's 16 + 8 + 16).
+        by_hand = pulse.compile(mix_by_hand, schedule=policy).lower(q, r, 0.2)
+        assert events(ours) == events(by_hand)
         mixed = [e for e in events(ours) if e[1] == b]
-        assert mixed[0][2] == [e for e in events(ours) if e[1] == a][-1][2] + 4
+        assert mixed[0][2] == MIX_R_STARTS[policy]
         assert as_driven(ours) == as_driven(theirs)
 
 
@@ -1605,10 +1652,21 @@ def mix_then_number(q, r):
     drive(get_drive_line(q), square(16, 0.01))
 
 
+@pulse.kernel(schedule="asap")
+def mix_then_number_by_hand(q, r):
+    dq, dr = get_drive_line(q), get_drive_line(r)
+    drive(dq, square(64, 0.1))
+    drive(dq, square(24, 0.3))
+    drive(dr, square(32, 0.3))
+    readout(get_readout_line(r), square(64, 0.05))
+    drive(dq, square(16, 0.01))
+
+
 def test_a_kernel_that_calls_a_definition_and_a_classical_function_simulates_its_schedule(lengths):
     """Simulation and emulation schedule a program that calls a classical
     function again: each definition it calls is placed there as in the
-    program, whole (mix: r's drive 4 cycles after q's)."""
+    program, its operations as written out by hand (mix: r's drive at 0,
+    where r's line is free)."""
     from cudaq_pulse.classical import emulation
 
     q, r = lengths.qudits[2], lengths.qudits[3]
@@ -1616,7 +1674,8 @@ def test_a_kernel_that_calls_a_definition_and_a_classical_function_simulates_its
     numbered = pulse.compile(mix_then_number).lower(q, r)
     driven = [e for e in events(answered) if e[0] in ("drive", "readout")]
     assert driven == [e for e in events(numbered) if e[0] in ("drive", "readout")]
-    assert ("drive", 3, 68, 32) in driven
+    assert driven == events(pulse.compile(mix_then_number_by_hand).lower(q, r))
+    assert ("drive", 3, 0, 32) in driven
     ours = pulse.simulate(answered, levels=2, seed=1)
     theirs = pulse.simulate(numbered, levels=2, seed=1)
     assert np.allclose(
@@ -1694,10 +1753,41 @@ def bus_mix(a, b):
     call("x", b, amp=0.2)
 
 
-def _mix_offset(found):
-    first = next(e for e in found if e[0] == "drive" and e[1] == 0 and e[3] == 24)
-    second = next(e for e in found if e[0] == "drive" and e[1] == 1 and e[3] == 32)
-    return second[2] - first[2]
+@pulse.kernel
+def bus_mix_by_hand(a, b, phi: float):
+    """bus_mix written out by hand, the numbers its calls name taken as a
+    value (phi) as the calls take them."""
+    da, db = get_drive_line(a), get_drive_line(b)
+    drive(da, square(40, 0.2))
+    drive(db, square(40, 0.2))
+    shift_phase(da.tone, phi)
+    shift_phase(db.tone, phi)
+    drive(da, square(16, 0.2))
+    wait(da, 8)
+    drive(da, square(16, 0.2))
+    drive(db, square(16, 0.2))
+    wait(db, 8)
+    drive(db, square(16, 0.2))
+    drive(da, square(64, 0.1))
+    shift_phase(da.tone, phi)
+    shift_phase(db.tone, phi)
+    drive(da, square(24, 0.1))
+    drive(db, square(32, 0.1))
+    drive(db, square(40, 0.2))
+
+
+def _bus_mix_spaced(lengths, policy, cycles):
+    """bus_mix and bus_mix_by_hand compiled spaced for a bus of *cycles*:
+    each one's events, or the message it is refused with."""
+    a, b = lengths.qudits[0], lengths.qudits[1]
+    found = []
+    for kernel, args in ((bus_mix, ()), (bus_mix_by_hand, (0.5,))):
+        compiled = pulse.compile(kernel, schedule=policy, control_system=_spaced(cycles))
+        try:
+            found.append(events(compiled.lower(a, b, *args)))
+        except CompilationError as refused:
+            found.append(str(refused))
+    return found
 
 
 def _spaced(cycles):
@@ -1712,16 +1802,23 @@ def _spaced(cycles):
 @pytest.mark.parametrize("policy", POLICIES)
 def test_spacing_on_a_bus_holds_a_call_back_whole(lengths, policy):
     """Spacing for an update bus holds a call back whole: no operation
-    starts earlier than without spacing, and a definition's operations keep
-    their places in each call (mix: b's drive 4 cycles after a's)."""
+    starts earlier than without spacing, and the program is the one written
+    out by hand, spaced (gap on b held back 4 cycles, its drives still 24
+    cycles apart). Late, holding updates back does not settle, and the
+    program, which takes the numbers its calls name as values, is refused as
+    the one written out with them as values is."""
     a, b = lengths.qudits[0], lengths.qudits[1]
     free = events(pulse.compile(bus_mix, schedule=policy).lower(a, b))
-    spaced = events(pulse.compile(bus_mix, schedule=policy, control_system=_spaced(4)).lower(a, b))
+    assert free == events(pulse.compile(bus_mix_by_hand, schedule=policy).lower(a, b, 0.5))
+    spaced, by_hand = _bus_mix_spaced(lengths, policy, 4)
+    assert spaced == by_hand
+    if policy in ("alap", "alap_rcp"):
+        assert "cannot be held back" in spaced and "schedule='asap'" in spaced
+        return
     assert [e[:2] + e[3:] for e in spaced] == [e[:2] + e[3:] for e in free]
     assert all(s[2] >= f[2] for s, f in zip(spaced, free, strict=True))
-    assert _mix_offset(free) == _mix_offset(spaced) == 4
-    # A late schedule leaves nothing to space here.
-    assert (spaced == free) == (policy in ("alap", "alap_rcp"))
+    gap = [e[2] for e in spaced if e[0] == "drive" and e[1] == 1 and e[3] == 16]
+    assert gap == [44, 68]
 
 
 @pulse.kernel
@@ -1774,19 +1871,22 @@ def test_a_held_call_after_an_outcome_on_two_controllers(lengths, policy):
 
 
 @pytest.mark.parametrize("policy", POLICIES)
-def test_spacing_refuses_to_pull_a_call_apart(lengths, policy):
-    """mix drives b 4 cycles after a; a bus that needs 8 cycles between
-    updates cannot space them without moving one drive of the call apart
-    from the other, so spacing says so instead."""
+def test_spacing_a_call_whose_lines_start_apart_respects_the_bus(lengths, policy):
+    """mix drives b 4 cycles after a in its definition; written in place,
+    b's drive starts where b's line is free, so a bus that needs 8 cycles
+    between updates is spaced with nothing pulled apart: the program
+    written out by hand, spaced, which the controller checks accept. Late,
+    the program is refused as the one written out with values is."""
     a, b = lengths.qudits[0], lengths.qudits[1]
-    compiled = pulse.compile(bus_mix, schedule=policy, control_system=_spaced(8))
-    match = (
-        r"schedule='asap'"
-        if policy in ("alap", "alap_rcp")
-        else r"did not settle: .* moves with the drive"
-    )
-    with pytest.raises(CompilationError, match=match):
-        compiled.lower(a, b)
+    spaced, by_hand = _bus_mix_spaced(lengths, policy, 8)
+    assert spaced == by_hand
+    if policy in ("alap", "alap_rcp"):
+        assert "schedule='asap'" in spaced
+        return
+    free = events(pulse.compile(bus_mix, schedule=policy).lower(a, b))
+    assert all(s[2] >= f[2] for s, f in zip(spaced, free, strict=True))
+    mix = [e[2] for e in spaced if e[0] == "drive" and (e[1], e[3]) in ((0, 24), (1, 32))]
+    assert mix == [144, 88]
 
 
 @pulse.kernel
@@ -2147,12 +2247,13 @@ def _tone_then_drive(form):
         )
         a, at = "%r#0", "%r#2"
     else:
+        # Written out by hand: the 8 cycles @f leaves unstated between the
+        # change and the drive are not written.
         body += (
             "    %p = arith.constant 0.5 : f64\n"
             "    %at1 = pulse.shift_phase %at, %p : !t, f64 -> !t\n"
-            + _wait("%a1", 8, "%a2", "v")
             + _square("f", 40)
-            + "    %a3, %at2 = pulse.drive %a2, %wf, %at1 : !d, !pulse.waveform, !t -> !d, !t\n"
+            + "    %a3, %at2 = pulse.drive %a1, %wf, %at1 : !d, !pulse.waveform, !t -> !d, !t\n"
         )
         a, at = "%a3", "%at2"
     body += (
@@ -2200,7 +2301,7 @@ def test_a_loaded_call_changes_a_tone_where_its_line_is(plain, program, policy):
     line the caller fetched that tone with, wherever the definition takes it
     among its arguments, and a change of a tone whose line the call does not
     take is made where that line is: the program the changes written out
-    give (the wait a definition's offset stands for aside)."""
+    by hand give, an offset the definition leaves unstated not written."""
     q = plain.qudits[:2]
     found = [
         [

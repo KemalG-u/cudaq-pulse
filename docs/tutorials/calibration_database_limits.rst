@@ -37,7 +37,7 @@ as a wait, below).
 
    import cudaq_pulse as pulse
    from cudaq_pulse import Qudit
-   from cudaq_pulse.ops import drive, get_drive_line, square, wait
+   from cudaq_pulse.ops import call, drive, get_drive_line, square, wait
 
 
    @pulse.kernel
@@ -198,20 +198,18 @@ the grid:
 .. code-block:: text
    :class: output
 
-   drive 0 2 16
-   drive 0 18 40
+   drive 0 0 16
+   drive 0 16 40
 
-The call of ``late`` runs a copy scheduled again for the grid. A copy
-starts each line no earlier than its first operation is written: the
-drive written at cycle 1 starts at the next step of the grid, cycle 2, so
-the copy lasts 18 cycles, and ``x`` starts at cycle 18, on the grid. Each
-line keeps the order of its operations. A gap between two operations of a
-line with no wait in it may close, as it does written out in place.
+The call of ``late`` runs a copy scheduled again for the grid, placed as
+its operations written in place, as on the 2 GHz controller: the gap left
+without a wait closes here too, so the drive starts at cycle 0, on the
+grid, and ``x`` at cycle 16. Each line keeps the order of its operations.
 
-Written as a kernel, the same gate states its gap as a wait of one cycle.
-The 1 GHz controller cannot wait one cycle of the 2 GHz clock, so the
-wait lasts the whole timestep that covers it, 2 cycles, in place as in a
-copy, and the drives are the ones above:
+Written as a kernel, the same gate states its gap as a wait of one cycle,
+and a wait is kept. The 1 GHz controller cannot wait one cycle of the
+2 GHz clock, so the wait lasts the whole timestep that covers it, 2
+cycles, as it does in the same operations written out by hand:
 
 .. code-block:: python
 
@@ -243,8 +241,19 @@ copy, and the drives are the ones above:
        ]
 
 
+   @pulse.kernel
+   def by_hand(q: Qudit):
+       line = get_drive_line(q)
+       wait(line, 1)
+       drive(line, square(16, 0.25))
+       call("x", q, amplitude=0.25)
+
+
+   written = pulse.compile(
+       by_hand, schedule="asap", control_system=one_controller(1.0)
+   ).lower(device.qudits[0])
    print(drives(kept))
-   print(drives(kept) == drives(load(LATE, one_controller(1.0))))
+   print(drives(kept) == drives(written))
 
 .. code-block:: text
    :class: output
@@ -252,9 +261,9 @@ copy, and the drives are the ones above:
    [(0, 2, 16), (0, 18, 40)]
    True
 
-The text and the kernel say the same thing, that the drive starts no
-earlier than cycle 1, and every controller that runs the gate keeps it,
-on its own grid.
+Only the wait says that the drive starts no earlier than cycle 1: a gap
+left without one closes, as it does written out in place, and a wait is
+kept by every controller that runs the gate, on its own grid.
 
 Where the copies are
 --------------------
