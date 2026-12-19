@@ -3010,12 +3010,19 @@ static bool tightOps(mlir::Block &body, std::optional<int64_t> length) {
   mlir::Operation *firstSync = nullptr, *lastLineOp = nullptr;
   mlir::Operation *firstLineOp = nullptr;
   bool timed = false;
+  // A function given more than one line whose first operation on a line is
+  // no sync is taken as not joining them first.
+  bool joined = llvm::count_if(body.getArgumentTypes(), [](mlir::Type type) {
+                  return isLine(type);
+                }) <= 1;
   for (mlir::Operation &op : body.without_terminator()) {
     if (op.getNumRegions() != 0)
       return false;
     bool takes = llvm::any_of(op.getOperandTypes(), isLineOrTone);
     if (!takes)
       continue;
+    if (!firstLineOp && !joined && !mlir::isa<SyncOp>(op))
+      return false;
     if (auto sync = mlir::dyn_cast<SyncOp>(op)) {
       std::optional<int64_t> common;
       for (mlir::Value line : sync->getOperands()) {
@@ -3919,26 +3926,25 @@ bool callsPlacedAsNodes(mlir::func::FuncOp function,
   auto module = function->getParentOfType<mlir::ModuleOp>();
   if (!module || !function.getBody().hasOneBlock())
     return false;
-  for (mlir::Operation &op : function.getBody().front())
-    if (op.getNumRegions() > 0)
+  mlir::Block &block = function.getBody().front();
+  if (llvm::any_of(block,
+                   [](mlir::Operation &op) { return op.getNumRegions() > 0; }))
+    return false;
+  // The function holds no region: its calls are its block's.
+  llvm::SmallDenseMap<mlir::Attribute, bool, 4> named;
+  return llvm::all_of(block, [&](mlir::Operation &op) {
+    auto call = mlir::dyn_cast<CallOp>(op);
+    if (!call)
+      return true;
+    if (call.getStartCycles() || call->hasAttr("pulse.hold_cycles"))
       return false;
-  llvm::DenseMap<mlir::Attribute, bool> named;
-  return !function
-              .walk([&](CallOp call) {
-                if (call.getStartCycles() || call->hasAttr("pulse.hold_cycles"))
-                  return mlir::WalkResult::interrupt();
-                auto [entry, first] =
-                    named.try_emplace(call.getCalleeAttr(), false);
-                if (first)
-                  entry->second =
-                      placedAsNode(call,
-                                   module.lookupSymbol<mlir::func::FuncOp>(
-                                       call.getCalleeAttr()),
-                                   limits);
-                return entry->second ? mlir::WalkResult::advance()
-                                     : mlir::WalkResult::interrupt();
-              })
-              .wasInterrupted();
+    auto [entry, first] = named.try_emplace(call.getCalleeAttr(), false);
+    if (first)
+      entry->second = placedAsNode(
+          call, module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr()),
+          limits);
+    return entry->second;
+  });
 }
 
 namespace {
