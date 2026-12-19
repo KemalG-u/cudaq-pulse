@@ -993,6 +993,26 @@ bool writeChangesInPlace(mlir::func::FuncOp function) {
                   !mlir::isa<SyncOp, ReadoutOp, CallOp, mlir::func::CallOp>(
                       op));
         });
+    // Before the call when the definition makes them before anything it
+    // keeps, as the definition written out by hand puts them; the call
+    // then takes the changed tones.
+    bool before = !whole;
+    if (before) {
+      bool kept = false;
+      for (mlir::Operation &op : body.without_terminator()) {
+        if (needed.contains(&op)) {
+          if (kept && isFrameChange(&op)) {
+            before = false;
+            break;
+          }
+        } else if (isTimedOnLine(op) || isFrameChange(&op) ||
+                   op.getNumRegions() != 0 ||
+                   mlir::isa<SyncOp, ReadoutOp, CallOp, mlir::func::CallOp>(
+                       op)) {
+          kept = true;
+        }
+      }
+    }
     auto first = call->getAttrOfType<mlir::IntegerAttr>(idName);
     auto holds = call->getAttrOfType<mlir::DenseI64ArrayAttr>(holdsName);
     mlir::IRMapping mapping;
@@ -1000,7 +1020,7 @@ bool writeChangesInPlace(mlir::func::FuncOp function) {
          llvm::zip(body.getArguments(), call.getOperands()))
       mapping.map(argument, operand);
     auto returned = body.getTerminator()->getOperands();
-    if (!whole) {
+    if (!whole && !before) {
       // The call goes on first, handing the tones on unchanged.
       for (auto [index, value] : llvm::enumerate(returned)) {
         mlir::Value back = value;
@@ -1016,7 +1036,7 @@ bool writeChangesInPlace(mlir::func::FuncOp function) {
       }
     }
     mlir::OpBuilder builder(call);
-    if (!whole)
+    if (!whole && !before)
       builder.setInsertionPointAfter(call);
     llvm::SmallPtrSet<mlir::Operation *, 8> made;
     for (mlir::Operation &op : body.without_terminator()) {
@@ -1062,8 +1082,31 @@ bool writeChangesInPlace(mlir::func::FuncOp function) {
       else
         call->removeAttr(holdName);
     }
+    // Written before: the call takes each changed tone, which its
+    // definition, without the changes, hands on.
+    if (before) {
+      for (unsigned tone : plan.tones) {
+        mlir::Value changed = body.getArgument(tone);
+        for (mlir::Value value : returned) {
+          mlir::Value back = value;
+          while (mlir::Operation *def = back.getDefiningOp()) {
+            if (!isFrameChange(def))
+              break;
+            back = def->getOperand(0);
+          }
+          if (back == body.getArgument(tone)) {
+            changed = value;
+            break;
+          }
+        }
+        if (mlir::Value made = mapping.lookupOrNull(changed))
+          call->setOperand(tone, made);
+      }
+    }
     // What follows the call takes the changed tones.
     for (auto [index, value] : llvm::enumerate(returned)) {
+      if (before)
+        break;
       mlir::Value changed = mapping.lookupOrNull(value);
       mlir::Value result = call.getResult(index);
       if (!changed || changed == result)
