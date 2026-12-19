@@ -2955,6 +2955,9 @@ struct NamedInPlace {
   /// no gap, its lines joined at both ends (tightOps): written in place,
   /// they are placed as the call placed whole is.
   bool tight = false;
+  /// Whether it times no operation of its own, in a function with no
+  /// region: its calls are left whole.
+  bool untimed = false;
   mlir::func::FuncOp callee;
   /// Its copy under the limits where that is not made for the controllers
   /// of a call's lines, and the copy's name.
@@ -3109,10 +3112,6 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
   llvm::DenseMap<mlir::Operation *, ShapeInPlace> shapes;
   auto partName = mlir::StringAttr::get(context, kCallPartAttr);
   auto holdName = mlir::StringAttr::get(context, "pulse.hold_cycles");
-  auto variableName = mlir::StringAttr::get(context, "classical.variable");
-  auto numberName = mlir::StringAttr::get(context, kReadoutNumberAttr);
-  auto iterationName = mlir::StringAttr::get(context, kReadoutIterationAttr);
-  auto throughName = mlir::StringAttr::get(context, kCallThroughAttr);
   mlir::OpBuilder builder(context);
   mlir::IRMapping mapping;
   llvm::SmallVector<mlir::Operation *> copies;
@@ -3146,7 +3145,7 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
       // the number of cycles the function is timed at (below).
       auto unknown = [&](mlir::Operation &op) {
         auto wait = mlir::dyn_cast<WaitOp>(op);
-        if (!wait || op.hasAttr(variableName) || waitCycles(wait))
+        if (!wait || op.hasAttr("classical.variable") || waitCycles(wait))
           return false;
         mlir::Value length = wait.getDuration();
         if (auto conversion = length.getDefiningOp<DurationFromIntOp>())
@@ -3161,8 +3160,8 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
           llvm::any_of(body,
                        [&](mlir::Operation &op) {
                          return op.getNumRegions() > 0 ||
-                                op.hasAttr(numberName) ||
-                                op.hasAttr(iterationName);
+                                op.hasAttr(kReadoutNumberAttr) ||
+                                op.hasAttr(kReadoutIterationAttr);
                        }) ||
           llvm::none_of(body, [](mlir::Operation &op) {
             return calls::startCycles(&op).has_value();
@@ -3179,8 +3178,18 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
           length = stated.getInt();
         name.tight = tightOps(body, length);
       }
+      // In a function with no region, a function that times no operation
+      // of its own (it changes tones only) is called whole: written in
+      // place, none of its operations would be placed until the call is,
+      // and the call would come apart (foldCallsInPlace).
+      name.untimed =
+          written.inTable && llvm::none_of(body, [](mlir::Operation &op) {
+            return isTimedOnLine(op) ||
+                   pulse::isOneOf<classical::SubmitOp, classical::WaitOp,
+                                  MoveOp>(op);
+          });
     }
-    if (!name.written)
+    if (!name.written || name.untimed)
       continue;
     // A call in no region of a function that fills its lines with no gap
     // is placed whole (wrapCalls), as it is placed written in place.
@@ -3228,7 +3237,7 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
       llvm::DenseMap<mlir::Operation *, int64_t> placeOf;
       for (auto [place, op] : llvm::enumerate(runs.without_terminator())) {
         placeOf[&op] = static_cast<int64_t>(place);
-        shape.notes |= op.hasAttr(throughName);
+        shape.notes |= op.hasAttr(kCallThroughAttr);
         for (mlir::OpOperand &operand : op.getOpOperands())
           if (auto argument =
                   mlir::dyn_cast<mlir::BlockArgument>(operand.get());

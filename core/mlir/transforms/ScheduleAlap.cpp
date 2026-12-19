@@ -16198,35 +16198,6 @@ startCalling(std::unique_ptr<Calling> &calling, mlir::func::FuncOp function,
         count += op->getName().getStringRef() == "pulse.call";
       });
       made.allKept = made.kept.size() == count;
-    } else if (!made.regions) {
-      // In a function with no region, a call of a function that times no
-      // operation of its own is kept whole from the start: written in place
-      // none of its operations is placed until the call is, so it comes
-      // apart (foldCallsInPlace) and the function would be scheduled again
-      // with it kept. No other call there comes apart, and the function is
-      // not copied.
-      auto module = function->getParentOfType<mlir::ModuleOp>();
-      mlir::OperationName callName("pulse.call", function.getContext());
-      llvm::SmallDenseMap<mlir::Attribute, bool, 8> untimed;
-      unsigned number = 0;
-      for (mlir::Operation &op : block) {
-        if (op.getName() != callName)
-          continue;
-        mlir::Attribute name = op.getAttr("callee");
-        auto [it, fresh] = untimed.try_emplace(name, false);
-        if (fresh && module) {
-          auto callee = module.lookupSymbol<mlir::func::FuncOp>(
-              mlir::cast<mlir::FlatSymbolRefAttr>(name));
-          it->second =
-              callee && !callee.isExternal() &&
-              llvm::none_of(callee.getBody().front(), [](mlir::Operation &own) {
-                return isTimedOp(&own);
-              });
-        }
-        if (it->second)
-          made.kept.insert(number);
-        ++number;
-      }
     }
   }
   Calling &state = *calling;
@@ -16296,7 +16267,7 @@ endCalling(Calling &calling, mlir::func::FuncOp function, bool calls,
   if (!calling.before) [[unlikely]] {
     // A function with no region was not copied: a call there of a function
     // that times an operation keeps its operations together, one round of
-    // them, and the others were kept whole from the start (startCalling).
+    // them, and the others are left whole (writeCallsInPlace).
     assert(false && "a call in no loop came apart");
     function.emitError("pulse.call: a call written in place came apart "
                        "outside a loop");
