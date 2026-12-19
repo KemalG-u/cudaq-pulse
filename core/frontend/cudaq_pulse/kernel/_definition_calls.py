@@ -634,6 +634,19 @@ def finished(
         role.program_id = hashlib.blake2b(
             repr((role.program_id, target._definitions_key)).encode(), digest_size=16
         ).hexdigest()
+        # The numbers the calls name are arguments of the module after the
+        # kernel's own floats (a call on a static qudit names one): symbols
+        # of the program as those are, before its slots.
+        symbols = role.symbols
+        held = {each[0] for each in symbols}
+        named = [n for n in vars(builder).get("call_parameters", ()) if n not in held]
+        if named:
+            slots = tuple(each for each in symbols if each[1] == "slot")
+            role.symbols = (
+                *(each for each in symbols if each[1] != "slot"),
+                *((n, "float", n, None) for n in named),
+                *slots,
+            )
     program._fixed = lengths
     program._reload = (
         Recompile(
@@ -650,9 +663,10 @@ def finished(
     )
     program._defaults = floats
     program._own = len(own)
-    if not own and floats:
+    if not own and floats and role is None:
         # No value of the kernel's own: a call of it is the program with the
-        # numbers its calls name.
+        # numbers its calls name. One whose qudits are bound at each call
+        # takes them when it is placed (``_bind_call``), with its carriers.
         return program._with_values(())
     return program
 
@@ -688,6 +702,16 @@ def _with_values(self: Any, values: Any) -> Any:
     return base.__dict__["_with_values"](self, values)
 
 
+def _bind_call(self: Any, values: Any, carriers: Any = (), target: Any = None) -> Any:
+    # A call placed on its qudits gives the kernel's own values; the numbers
+    # the calls name follow them, as in _with_values. Only a call of the
+    # kernel places through here (_relocate): bind() takes every value.
+    if len(values) == self._own:
+        values = [*values, *self._defaults]
+    base = next(c for c in type(self).__mro__[1:] if "_bind_call" in c.__dict__)
+    return base.__dict__["_bind_call"](self, values, carriers, target)
+
+
 def _called_name(base: type) -> str:
     return f"_Called_{base.__module__.replace('.', '_')}_{base.__qualname__}"
 
@@ -720,18 +744,18 @@ def _called_class(base: Any) -> Any:
         if cls is not None:
             return cls
         qualname = _called_name(base)
-        cls = type(
-            qualname,
-            (base,),
-            {
-                "__slots__": ("_fixed", "_reload", "_defaults", "_own"),
-                "__module__": __name__,
-                "__qualname__": qualname,
-                "_with_values": _with_values,
-                "_definition_calls": True,
-                "_pickled_as": _ClassOf(base),
-            },
-        )
+        namespace = {
+            "__slots__": ("_fixed", "_reload", "_defaults", "_own"),
+            "__module__": __name__,
+            "__qualname__": qualname,
+            "_with_values": _with_values,
+            "_definition_calls": True,
+            "_pickled_as": _ClassOf(base),
+        }
+        # A program whose qudits are bound at each call is placed by it.
+        if hasattr(base, "_bind_call"):
+            namespace["_bind_call"] = _bind_call
+        cls = type(qualname, (base,), namespace)
         _CALLED[base] = cls
         globals()[qualname] = cls
     return cls

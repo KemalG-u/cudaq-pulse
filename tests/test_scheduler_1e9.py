@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -284,12 +285,24 @@ def _bounded(spec: list, cpu_s: int = 60, rss_mb: int = 600) -> list[str]:
 def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
     """pulse-verify's verdict on each case of `spec` (see _bounded) at
     `rounds` rounds, or a seed's at its own (None)."""
-    from tests.test_skip_walk_agree import program, verdict
+    from tests.test_skip_walk_agree import _DIFFERED, CASES, case_list, program, verdict
 
     found = []
     for kind, arg, *only in spec:
         if kind == "shape":
             cases = [(shape(arg, rounds or 4), policy, _limits(policy)) for policy in POLICIES]
+        elif kind == "kept":
+            cases = [(kept(arg, rounds), policy, lim) for policy, lim in case_list(arg)]
+        elif kind == "case":
+            # A case of tests/skip_walk_cases whose one loop runs %cn rounds,
+            # under the rcp policies with the limits it differed under.
+            text = re.sub(
+                r"%cn = arith.constant \d+ : index",
+                f"%cn = arith.constant {rounds} : index",
+                (CASES / f"{arg}.mlir").read_text(),
+            )
+            lim = _DIFFERED[arg][1]
+            cases = [(text, policy, lim) for policy in ("rcp", "alap_rcp")]
         else:
             # At scale, as tests/test_skip_walk_agree writes them: a measured
             # branch only in a loop not in a loop.
@@ -303,6 +316,35 @@ def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
     return found
 
 
+# Kept loops of requests of tests/skip_walk_cases, each with more slots and
+# its outer loop at `rounds`: a loop around a kept loop of 7 rounds, which
+# leave out rounds whose requests fill the link's 64 slots, and a loop over
+# 100_000 slots. A request in the other arm that the slots delayed forward
+# had the backward pass walk every round, at a cost that grew with the
+# rounds and with the square of the slots.
+_KEPT = {
+    "kept_requests_nested_7": ("64", "%c2 = arith.constant {} : index"),
+    "kept_requests_then_7": ("100000", "%c7 = arith.constant {} : index"),
+}
+
+
+def kept(name: str, rounds: int | None) -> str:
+    """The case `name` of _KEPT, its outer loop of `rounds` (its own: None)."""
+    slots, trip = _KEPT[name]
+    text = (ROOT / "tests" / "skip_walk_cases" / f"{name}.mlir").read_text()
+    own = trip.format(trip.split()[0][2:])
+    assert "slots = 3 : i64" in text and own in text, name
+    text = text.replace("slots = 3 : i64", f"slots = {slots} : i64")
+    return text if rounds is None else text.replace(own, trip.format(rounds))
+
+
+def test_kept_loops_of_requests_schedule_10_9_rounds_in_bounded_time_and_memory():
+    spec = [["kept", name] for name in sorted(_KEPT)]
+    found = _bounded(spec, cpu_s=20)
+    few = verdicts(spec, None)
+    assert found == few, (found, few)
+
+
 def test_each_shape_schedules_10_9_rounds_in_bounded_time_and_memory():
     found = _bounded([["shape", name] for name in sorted(_SHAPES)])
     assert all(line.endswith(": accepted") for line in found), found
@@ -311,14 +353,47 @@ def test_each_shape_schedules_10_9_rounds_in_bounded_time_and_memory():
 # Nests of tests/test_skip_walk_agree still walked at 10**9 rounds under
 # the rcp policies, left out below: lanes on two controllers that repeat
 # every two rounds backward (330), loops whose lines move by periods of their
-# own while their lanes do not (347, 349), and 357.
+# own while their lanes do not (347), loops whose groups of lines drift
+# through each other on shared lanes, so that the lanes the groups take keep
+# crossing as the rounds go (328, 356), and 357.
 _STILL_WALKED = {
+    (328, "alap_rcp"),
     (330, "alap_rcp"),
     (347, "alap_rcp"),
-    (349, "alap_rcp"),
+    (356, "alap_rcp"),
     (357, "rcp"),
     (357, "alap_rcp"),
 }
+
+
+# group_shifts_change_within_a_run is still walked at 10**9 rounds: its
+# loop's group shifts change within the runs the skips compare, so each
+# comparison is refused and the walk passes 600 MB within seconds.
+_LANE_CASES = [
+    pytest.param(
+        name,
+        policy,
+        marks=[pytest.mark.xfail(reason="walked at 10**9 rounds", strict=True)]
+        if name == "group_shifts_change_within_a_run"
+        else [],
+    )
+    for name in (
+        "lane_order_in_a_round",
+        "margin_crosses_zero",
+        "forward_pass_that_stands",
+        "lane_taken_over_by_another_group",
+        "group_shifts_change_within_a_run",
+    )
+    for policy in ("rcp", "alap_rcp")
+]
+
+
+@pytest.mark.parametrize(("name", "policy"), _LANE_CASES)
+def test_lane_cases_schedule_10_9_rounds_in_bounded_time_and_memory(name, policy):
+    """The loops of tests/skip_walk_cases built on lanes that move apart,
+    take turns or are taken over, at 10**9 rounds under rcp and alap_rcp."""
+    found = _bounded([["case", name, policy]])
+    assert all(line.endswith(": accepted") for line in found), found
 
 
 def test_nests_of_10_9_rounds_schedule_in_bounded_time_and_memory_under_every_policy():

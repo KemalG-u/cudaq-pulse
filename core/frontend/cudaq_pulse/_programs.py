@@ -553,7 +553,10 @@ class _CheckedPlaced(_CheckedPerCall):
     ) -> ScheduledKernel:
         if values.__class__ not in _VALUES_TYPES:
             _values_type(values)
-        return self._bind_call(values, carriers, target)
+        # This class's own, not an override: bind() takes every value, as
+        # _Placed.bind() does (a call's view gets the numbers its calls name
+        # from _bind_call of a program of definition calls).
+        return _CheckedPlaced._bind_call(self, values, carriers, target)
 
     def _bind_call(
         self,

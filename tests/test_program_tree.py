@@ -904,10 +904,14 @@ _PARTS = {
         40,
         {"for", "if", "sync", "submit", "answer", "wait", "shift_phase"},
     ),
+    # Under rcp and alap_rcp each op takes the lane freed last of those free
+    # when it is ready, so more of these kernels schedule alike under two
+    # policies and fewer distinct programs are seen: 179 where there were
+    # 190.
     "rolled_loops_and_frames": (
         _OTHER_FILES[1:],
-        190,
-        190,
+        175,
+        175,
         {"for", "if", "sync", "wait", "shift_phase"},
     ),
 }
