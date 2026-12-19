@@ -59,6 +59,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
+static bool swkDbg() { static bool on = std::getenv("SWK_DBG") != nullptr; return on; }
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -8390,6 +8392,15 @@ private:
     if (before.size() != links.size())
       return false;
     auto now = heldSlots(links, backward);
+    if (swkDbg())
+      for (auto [link, was, is] : llvm::zip(links, before, now)) {
+        std::optional<int64_t> sh = shiftOf(link.second);
+        fprintf(stderr, "   SM shift=%lld last %lld->%lld held:", (long long)sh.value_or(-999), (long long)was.last.value_or(-1), (long long)is.last.value_or(-1));
+        for (size_t i = 0; i < std::min<size_t>(was.held.size(), 12); ++i) fprintf(stderr, " %lld", (long long)was.held[i]);
+        fprintf(stderr, " |");
+        for (size_t i = 0; i < std::min<size_t>(is.held.size(), 12); ++i) fprintf(stderr, " %lld", (long long)is.held[i]);
+        fprintf(stderr, " (%zu,%zu)\n", was.held.size(), is.held.size());
+      }
     for (auto [link, was, is] : llvm::zip(links, before, now)) {
       std::optional<int64_t> shift = shiftOf(link.second);
       if (!shift || !was.last || !is.last || *is.last != *was.last + *shift ||
@@ -8470,6 +8481,8 @@ private:
           }
         }
       }
+      if (swkDbg())
+        fprintf(stderr, "MS backward=%d copies=%lld stride=%lld count=%zu round=%zu stay=%zu from=%zu taken=%zu\n", backward, (long long)copies, (long long)stride, count, round.size(), stay.size(), from, slots.taken.size());
       auto &heap = slots.free;
       for (int64_t at : stay)
         if (kept(at, heap.front())) {
@@ -8571,6 +8584,8 @@ private:
                 llvm::MutableArrayRef<int64_t> bounds, const LoopLinks &links) {
     llvm::SmallVector<int64_t> times = linkTimes(links);
     auto made = jumpRounds(loop, k, 0, -1, pace, carried, bounds, times);
+    if (swkDbg())
+      fprintf(stderr, "JW k=%lld made=%d check=%lld\n", (long long)k, (bool)made, made ? (long long)made->check : -1LL);
     if (!made)
       return made;
     // The slots the rounds jumped over left, for a loop around that moves
@@ -12005,6 +12020,12 @@ private:
         steady = cycle->steady(k, others ? std::optional(shift) : std::nullopt,
                                true);
       }
+      if (swkDbg())
+        fprintf(stderr, "B loop=%p k=%lld shifted=%d shift=%lld rep=%d lb=%d hold=%d moved=%d steady=%d nheld=%zu\n",
+                (void *)loop.getOperation(), (long long)k, shifted, (long long)(shifted ? shift : 0), repeated, lanesBound,
+                shifted ? (int)slotsHoldSteadyState(loop, -shift) : -1,
+                shifted ? (int)slotsMoved(links, slotsBefore, true, [&](llvm::ArrayRef<mlir::Operation *>) { return shift; }) : -1,
+                steady, slotsBefore.empty() ? (size_t)0 : slotsBefore[0].held.size());
       lastShift = shifted ? std::optional<int64_t>(shift) : std::nullopt;
       // Lines that move by periods of their own repeat too, group by group.
       std::optional<GroupShifts> nowGroups;
@@ -12059,6 +12080,8 @@ private:
                                                       ops, true);
                                });
       mixed = others && groupLanesMoved(groupLanes, *groups, *nowGroups);
+      if (swkDbg() && nowGroups)
+        fprintf(stderr, "B  mixedtest k=%lld lastEq=%d others=%d mixed=%d\n", (long long)k, lastGroups == nowGroups, others, mixed);
       // A LaneCycle may stand in for the lanes' part of that test, and only
       // for it, too.
       bool cycleMixed = false;
