@@ -3092,7 +3092,7 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
   written.inTable =
       llvm::none_of(function.getBody().front(),
                     [](mlir::Operation &op) { return op.getNumRegions() > 0; });
-  llvm::SmallVector<CallOp> calls;
+  llvm::SmallVector<CallOp, 32> calls;
   if (written.inTable) {
     for (mlir::Operation &op : function.getBody().front())
       if (auto call = mlir::dyn_cast<CallOp>(op))
@@ -3300,13 +3300,13 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
         copy->removeAttr(kCallThroughAttr);
       copies.push_back(copy);
       calls::setTiming(copy, std::nullopt, std::nullopt, {});
-      if (written.inTable)
-        written.parts[copy] = {slot, static_cast<unsigned>(place)};
-      else
+      if (!written.inTable)
         copy->setAttr(partName, mlir::DenseI64ArrayAttr::get(
                                     context, {static_cast<int64_t>(slot),
                                               static_cast<int64_t>(place)}));
     }
+    if (written.inTable)
+      record.ops.assign(copies.begin(), copies.end());
     for (auto [index, result] : llvm::enumerate(record.results)) {
       mlir::Value from = call->getResult(index);
       if (result.through >= 0) {
@@ -3416,12 +3416,43 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
       mlir::StringAttr::get(function.getContext(), kCallThroughAttr);
   // In the order the function runs them: a call takes what those before
   // it hand on. A function with no region is its block's operations.
+  // In a function with no region each call keeps its operations: where
+  // each call's stand together, and the calls in their order, those are the
+  // runs; else they are looked for in the block, by a table of them.
+  llvm::DenseMap<mlir::Operation *, std::pair<unsigned, unsigned>> table;
+  if (written.inTable) {
+    bool together = true;
+    mlir::Operation *last = nullptr;
+    for (const CallsInPlace::Call &call : written.calls) {
+      if (call.ops.empty() ||
+          (last && !last->isBeforeInBlock(call.ops.front()))) {
+        together = false;
+        break;
+      }
+      for (size_t i = 1; i < call.ops.size() && together; ++i)
+        together = call.ops[i - 1]->getNextNode() == call.ops[i];
+      if (!together)
+        break;
+      last = call.ops.back();
+    }
+    if (together) {
+      for (auto [slot, call] : llvm::enumerate(written.calls))
+        runs.push_back({static_cast<unsigned>(slot),
+                        llvm::SmallVector<mlir::Operation *, 16>(
+                            call.ops.begin(), call.ops.end())});
+    } else {
+      for (auto [slot, call] : llvm::enumerate(written.calls))
+        for (auto [place, op] : llvm::enumerate(call.ops))
+          table[op] = {static_cast<unsigned>(slot),
+                       static_cast<unsigned>(place)};
+    }
+  }
   auto visit = [&](mlir::Operation *op) {
     unsigned number;
     int64_t place;
     if (written.inTable) {
-      auto part = written.parts.find(op);
-      if (part == written.parts.end())
+      auto part = table.find(op);
+      if (part == table.end())
         return;
       number = part->second.first;
       place = part->second.second;
@@ -3443,10 +3474,10 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
     else
       runs.back().ops.push_back(op);
   };
-  if (written.inTable)
+  if (!table.empty())
     for (mlir::Operation &op : function.getBody().front())
       visit(&op);
-  else
+  else if (!written.inTable)
     function.walk<mlir::WalkOrder::PreOrder>(visit);
   for (const Run &run : runs)
     if (run.number >= written.calls.size() ||
@@ -3591,7 +3622,7 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
   };
   // Each call made again, by the number of the call it was.
   llvm::DenseMap<mlir::Operation *, unsigned> madeAgain;
-  llvm::SmallVector<mlir::Operation *> gone;
+  llvm::SmallVector<mlir::Operation *, 32> gone;
   auto destroy = llvm::make_scope_exit([&] {
     for (mlir::Operation *op : gone)
       op->destroy();

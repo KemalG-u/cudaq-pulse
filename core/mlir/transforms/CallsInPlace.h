@@ -51,13 +51,16 @@ struct CallsInPlace {
     llvm::SmallVector<mlir::Value, 8> args;
     llvm::SmallVector<Result, 8> results;
     size_t size = 0;
+    /// In a function that holds no region, the operations written in its
+    /// place, in its function's order. Elsewhere each states its call and
+    /// its place (pulse.call_part).
+    llvm::SmallVector<mlir::Operation *, 8> ops;
   };
   llvm::SmallVector<Call, 0> calls;
-  /// In a function that holds no region: each operation written in place,
-  /// with its call's place in `calls` and its place in its function. Elsewhere
-  /// each states them (pulse.call_part).
+  /// Whether the function holds no region: no operation written in place
+  /// in it is copied or taken away until it is folded, and each call keeps
+  /// its operations (Call::ops).
   bool inTable = false;
-  llvm::DenseMap<mlir::Operation *, std::pair<unsigned, unsigned>> parts;
   /// Whether an operation states what a call handed on to it
   /// (pulse.call_through).
   bool noted = false;
