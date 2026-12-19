@@ -16144,6 +16144,9 @@ struct Calling {
   /// Whether every call is kept from being written in place
   /// (callsKeptUpFront): nothing is then copied to schedule again from.
   bool allKept = false;
+  /// Whether the function holds a region (a loop or a branch): only there
+  /// does a call written in place come apart.
+  bool regions = false;
 };
 
 /// The start of a round of scheduleFunction for a function that holds a
@@ -16184,28 +16187,53 @@ startCalling(std::unique_ptr<Calling> &calling, mlir::func::FuncOp function,
     if (mlir::failed(
             pulse::copiesForGrids(function, made.limited, made.uncertain)))
       return mlir::failure();
-    // Calls kept whole or placed as units from the start, once. A function
-    // with no region has no loop: its calls of a function that times no
-    // operation are left whole by writeCallsInPlace itself.
-    if (units &&
-        llvm::any_of(function.getBody().front(), [](mlir::Operation &op) {
-          return op.getNumRegions() != 0;
-        })) [[unlikely]] {
+    mlir::Block &block = function.getBody().front();
+    made.regions = llvm::any_of(
+        block, [](mlir::Operation &op) { return op.getNumRegions() != 0; });
+    // Calls kept whole or placed as units from the start, once.
+    if (units && made.regions) [[unlikely]] {
       callsKeptUpFront(function, made.limited, made.kept);
       size_t count = 0;
       function.walk([&](mlir::Operation *op) {
         count += op->getName().getStringRef() == "pulse.call";
       });
       made.allKept = made.kept.size() == count;
+    } else if (!made.regions) {
+      // In a function with no region, a call of a function that times no
+      // operation of its own is kept whole from the start: written in place
+      // none of its operations is placed until the call is, so it comes
+      // apart (foldCallsInPlace) and the function would be scheduled again
+      // with it kept. No other call there comes apart, and the function is
+      // not copied.
+      auto module = function->getParentOfType<mlir::ModuleOp>();
+      mlir::OperationName callName("pulse.call", function.getContext());
+      llvm::SmallDenseMap<mlir::Attribute, bool, 8> untimed;
+      unsigned number = 0;
+      for (mlir::Operation &op : block) {
+        if (op.getName() != callName)
+          continue;
+        mlir::Attribute name = op.getAttr("callee");
+        auto [it, fresh] = untimed.try_emplace(name, false);
+        if (fresh && module) {
+          auto callee = module.lookupSymbol<mlir::func::FuncOp>(
+              mlir::cast<mlir::FlatSymbolRefAttr>(name));
+          it->second =
+              callee && !callee.isExternal() &&
+              llvm::none_of(callee.getBody().front(), [](mlir::Operation &own) {
+                return isTimedOp(&own);
+              });
+        }
+        if (it->second)
+          made.kept.insert(number);
+        ++number;
+      }
     }
   }
   Calling &state = *calling;
-  // Only a call in a loop comes apart (foldCallsInPlace), and only then is
-  // the function scheduled again from before its calls were written in
-  // place: a function with no region is not copied.
-  if (!state.allKept &&
-      llvm::any_of(function.getBody().front(),
-                   [](mlir::Operation &op) { return op.getNumRegions() != 0; }))
+  // A call comes apart (foldCallsInPlace) only in a function with a
+  // region, and only then is the function scheduled again from before its
+  // calls were written in place: a function with no region is not copied.
+  if (!state.allKept && state.regions)
     state.before = function.clone();
   state.written.emplace();
   // Without limits, delays or controllers of their own, a call of a
@@ -16266,8 +16294,9 @@ endCalling(Calling &calling, mlir::func::FuncOp function, bool calls,
     return false;
   calling.kept.insert(apart.begin(), apart.end());
   if (!calling.before) [[unlikely]] {
-    // A function with no region was not copied: none of its calls comes
-    // apart (each one's operations stay together, in one round).
+    // A function with no region was not copied: a call there of a function
+    // that times an operation keeps its operations together, one round of
+    // them, and the others were kept whole from the start (startCalling).
     assert(false && "a call in no loop came apart");
     function.emitError("pulse.call: a call written in place came apart "
                        "outside a loop");

@@ -3075,9 +3075,22 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
                                         const llvm::DenseSet<unsigned> &kept,
                                         CallsInPlace &written, bool uncertain,
                                         bool wholeWhenTight) {
+  // A function that holds no region has no loop to take rounds out of: no
+  // operation written in place in it is copied or taken away until it is
+  // folded, and a table says whose each is. Elsewhere each says so itself,
+  // as a round taken out of a loop copies it.
+  written.inTable =
+      llvm::none_of(function.getBody().front(),
+                    [](mlir::Operation &op) { return op.getNumRegions() > 0; });
   llvm::SmallVector<CallOp> calls;
-  function.walk<mlir::WalkOrder::PreOrder>(
-      [&](CallOp call) { calls.push_back(call); });
+  if (written.inTable) {
+    for (mlir::Operation &op : function.getBody().front())
+      if (auto call = mlir::dyn_cast<CallOp>(op))
+        calls.push_back(call);
+  } else {
+    function.walk<mlir::WalkOrder::PreOrder>(
+        [&](CallOp call) { calls.push_back(call); });
+  }
   written.left = calls.size();
   auto module = function->getParentOfType<mlir::ModuleOp>();
   if (!module)
@@ -3090,19 +3103,16 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
   AllocationTracer trace;
   if (uncertain && !limits.empty()) [[unlikely]]
     controllers.emplace(module);
-  // A function that holds no region has no loop to take rounds out of: no
-  // operation written in place in it is copied or taken away until it is
-  // folded, and a table says whose each is. Elsewhere each says so itself,
-  // as a round taken out of a loop copies it.
-  written.inTable =
-      llvm::none_of(function.getBody().front(),
-                    [](mlir::Operation &op) { return op.getNumRegions() > 0; });
   written.calls.reserve(calls.size());
   // Each function a call names, and each a call runs, read once.
   llvm::DenseMap<mlir::Attribute, NamedInPlace> named;
   llvm::DenseMap<mlir::Operation *, ShapeInPlace> shapes;
   auto partName = mlir::StringAttr::get(context, kCallPartAttr);
   auto holdName = mlir::StringAttr::get(context, "pulse.hold_cycles");
+  auto variableName = mlir::StringAttr::get(context, "classical.variable");
+  auto numberName = mlir::StringAttr::get(context, kReadoutNumberAttr);
+  auto iterationName = mlir::StringAttr::get(context, kReadoutIterationAttr);
+  auto throughName = mlir::StringAttr::get(context, kCallThroughAttr);
   mlir::OpBuilder builder(context);
   mlir::IRMapping mapping;
   llvm::SmallVector<mlir::Operation *> copies;
@@ -3136,7 +3146,7 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
       // the number of cycles the function is timed at (below).
       auto unknown = [&](mlir::Operation &op) {
         auto wait = mlir::dyn_cast<WaitOp>(op);
-        if (!wait || op.hasAttr("classical.variable") || waitCycles(wait))
+        if (!wait || op.hasAttr(variableName) || waitCycles(wait))
           return false;
         mlir::Value length = wait.getDuration();
         if (auto conversion = length.getDefiningOp<DurationFromIntOp>())
@@ -3149,10 +3159,10 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
       };
       if (llvm::any_of(body, unknown) ||
           llvm::any_of(body,
-                       [](mlir::Operation &op) {
+                       [&](mlir::Operation &op) {
                          return op.getNumRegions() > 0 ||
-                                op.hasAttr(kReadoutNumberAttr) ||
-                                op.hasAttr(kReadoutIterationAttr);
+                                op.hasAttr(numberName) ||
+                                op.hasAttr(iterationName);
                        }) ||
           llvm::none_of(body, [](mlir::Operation &op) {
             return calls::startCycles(&op).has_value();
@@ -3218,7 +3228,7 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
       llvm::DenseMap<mlir::Operation *, int64_t> placeOf;
       for (auto [place, op] : llvm::enumerate(runs.without_terminator())) {
         placeOf[&op] = static_cast<int64_t>(place);
-        shape.notes |= op.hasAttr(kCallThroughAttr);
+        shape.notes |= op.hasAttr(throughName);
         for (mlir::OpOperand &operand : op.getOpOperands())
           if (auto argument =
                   mlir::dyn_cast<mlir::BlockArgument>(operand.get());
@@ -3618,8 +3628,25 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
     // else it is not the call's (a round of a loop taken apart reads it too).
     // A number is read, not handed on: the calls before this one may read it.
     auto fits = [&](mlir::Value value) {
-      if (!value || !isLive(value) || !reaches(value, run.ops.front()))
+      if (!value)
         return false;
+      if (written.inTable) {
+        // There it is held if it is the function's or made before the call
+        // (it then reaches the call): looked for from the call back.
+        void *wanted = value.getAsOpaquePointer();
+        bool held =
+            llvm::any_of(function.getArguments(), [&](mlir::BlockArgument own) {
+              return own.getAsOpaquePointer() == wanted;
+            });
+        for (mlir::Operation *op = run.ops.front()->getPrevNode(); op && !held;
+             op = op->getPrevNode())
+          for (unsigned i = 0, e = op->getNumResults(); i < e && !held; ++i)
+            held = op->getOpResult(i).getAsOpaquePointer() == wanted;
+        if (!held)
+          return false;
+      } else if (!isLive(value) || !reaches(value, run.ops.front())) {
+        return false;
+      }
       if (!isLineOrTone(value.getType()))
         return true;
       return llvm::all_of(value.getUsers(), [&](mlir::Operation *user) {
@@ -3703,13 +3730,22 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
     for (auto [argument, value] : llvm::enumerate(args))
       if (!value) {
         mlir::Value kept = current(call.args[argument]);
-        for (mlir::Value other : {outside(call.args[argument]), outside(kept)})
-          if (!fits(kept) && other)
+        bool fit = fits(kept);
+        // A function with no region has no loop for a round to be beside.
+        if (!written.inTable) {
+          for (mlir::Value other :
+               {outside(call.args[argument]), outside(kept)})
+            if (!fit && other) {
+              kept = other;
+              fit = fits(kept);
+            }
+        }
+        if (!fit) [[unlikely]]
+          if (mlir::Value other = standing(kept)) {
             kept = other;
-        if (!fits(kept)) [[unlikely]]
-          if (mlir::Value other = standing(kept))
-            kept = other;
-        if (!fits(kept))
+            fit = fits(kept);
+          }
+        if (!fit)
           return {run.number};
         value = kept;
       }

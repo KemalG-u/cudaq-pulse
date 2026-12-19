@@ -1786,6 +1786,23 @@ def _bus_mix_spaced(lengths, policy, cycles):
     return found
 
 
+def _late_spacing_holds_the_call_whole(lengths, policy, cycles, spaced, by_hand):
+    """Late, spacing moves the call whole and the controller checks accept
+    the program, its operations those of the program unspaced; the program
+    written out by hand, whose drives would move apart, is refused."""
+    from cudaq_pulse.controller import check
+
+    a, b = lengths.qudits[0], lengths.qudits[1]
+    assert isinstance(by_hand, str)
+    assert "cannot be held back" in by_hand and "schedule='asap'" in by_hand
+    machine = _spaced(cycles)
+    program = pulse.compile(bus_mix, schedule=policy, control_system=machine).lower(a, b)
+    assert events(program) == spaced
+    assert check(program, machine.controllers[0]) == []
+    free = events(pulse.compile(bus_mix, schedule=policy).lower(a, b))
+    assert sorted(e[:2] + e[3:] for e in spaced) == sorted(e[:2] + e[3:] for e in free)
+
+
 def _spaced(cycles):
     from cudaq_pulse.controller import UpdateBus
 
@@ -1800,17 +1817,16 @@ def test_spacing_on_a_bus_holds_a_call_back_whole(lengths, policy):
     """Spacing for an update bus holds a call back whole: no operation
     starts earlier than without spacing, and the program is the one written
     out by hand, spaced (gap on b held back 4 cycles, its drives still 24
-    cycles apart). Late, holding updates back does not settle, and the
-    program, which takes the numbers its calls name as values, is refused as
-    the one written out with them as values is."""
+    cycles apart). Late, the call is moved whole
+    (_late_spacing_holds_the_call_whole)."""
     a, b = lengths.qudits[0], lengths.qudits[1]
     free = events(pulse.compile(bus_mix, schedule=policy).lower(a, b))
     assert free == events(pulse.compile(bus_mix_by_hand, schedule=policy).lower(a, b, 0.5))
     spaced, by_hand = _bus_mix_spaced(lengths, policy, 4)
-    assert spaced == by_hand
     if policy in ("alap", "alap_rcp"):
-        assert "cannot be held back" in spaced and "schedule='asap'" in spaced
+        _late_spacing_holds_the_call_whole(lengths, policy, 4, spaced, by_hand)
         return
+    assert spaced == by_hand
     assert [e[:2] + e[3:] for e in spaced] == [e[:2] + e[3:] for e in free]
     assert all(s[2] >= f[2] for s, f in zip(spaced, free, strict=True))
     gap = [e[2] for e in spaced if e[0] == "drive" and e[1] == 1 and e[3] == 16]
@@ -1872,13 +1888,13 @@ def test_spacing_a_call_whose_lines_start_apart_respects_the_bus(lengths, policy
     b's drive starts where b's line is free, so a bus that needs 8 cycles
     between updates is spaced with nothing pulled apart: the program
     written out by hand, spaced, which the controller checks accept. Late,
-    the program is refused as the one written out with values is."""
+    the call is moved whole (_late_spacing_holds_the_call_whole)."""
     a, b = lengths.qudits[0], lengths.qudits[1]
     spaced, by_hand = _bus_mix_spaced(lengths, policy, 8)
-    assert spaced == by_hand
     if policy in ("alap", "alap_rcp"):
-        assert "schedule='asap'" in spaced
+        _late_spacing_holds_the_call_whole(lengths, policy, 8, spaced, by_hand)
         return
+    assert spaced == by_hand
     free = events(pulse.compile(bus_mix, schedule=policy).lower(a, b))
     assert all(s[2] >= f[2] for s, f in zip(spaced, free, strict=True))
     mix = [e[2] for e in spaced if e[0] == "drive" and (e[1], e[3]) in ((0, 24), (1, 32))]
