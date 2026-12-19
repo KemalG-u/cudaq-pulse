@@ -328,7 +328,7 @@ def rebuilt_compiled(kernel: Any, options: Any, quantum_system: Any, general: An
 # kernel for other line delays reads: an unpickled program is compiled anew.
 _NATIVE = frozenset({"_module", "_text", "_lock", "_concrete_module", "_unspaced", "__weakref__"})
 # What a program keeps between its exports, which it builds again.
-_KEPT = frozenset({"_export_parts", "_kept_last", "_ties"})
+_KEPT = frozenset({"_export_parts", "_kept_last"})
 _slots: dict[type, tuple[str, ...]] = {}
 
 

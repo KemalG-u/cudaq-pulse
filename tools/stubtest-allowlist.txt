@@ -12,7 +12,7 @@ cudaq_pulse\.backends\._walk_native\.Program\.__init__
 # PEP 695 generic classes carry __type_params__ at runtime, which stubtest
 # looks for in the stub even when the stub is the same source.
 cudaq_pulse\.kernel\._kernel\.(CompiledKernel|Kernel)\.__type_params__
-cudaq_pulse\.classical\.(Answer|ClassicalFunction|Pending)\.__type_params__
+cudaq_pulse\.classical\.(Answer|ClassicalFunction|Pending|_timed\._TimedFunction)\.__type_params__
 # Type checkers see pulse.Bits as list[int]; at runtime it is a list subclass
 # that marks the items as bits.
 cudaq_pulse\.classical\.Bits

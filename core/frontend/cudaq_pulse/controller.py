@@ -1218,11 +1218,7 @@ def _walk(
                 # share hardware together); a check's walks every loop whole.
                 # The ties are found before the lock is taken, which finding
                 # them takes; kept from the last export of this module.
-                kept: tuple[Any, Any] | None
-                try:
-                    kept = lowered._ties
-                except AttributeError:
-                    kept = None
+                kept = _kept_ties(lowered)
                 tied = kept[1] if kept is not None and kept[0] is module else _tied(lowered)
                 with lowered._lock:
                     if own is None:
@@ -1366,7 +1362,7 @@ def _tied(
     that several of them share (found once per system); found once per
     program and placement."""
     module = lowered._concrete()
-    kept: tuple[Any, Any] | None = getattr(lowered, "_ties", None)
+    kept = _kept_ties(lowered)
     if kept is not None and kept[0] is module:
         found: tuple[tuple[tuple[int, ...], ...], tuple[tuple[int, ...], ...]] | None = kept[1]
         return found
@@ -1381,11 +1377,20 @@ def _tied(
             # In the order the walks number lines (coupling lines apart).
             rows = [row for row in module.lines() if row[0] != "coupling"]
         ties = _ties_of(rows, controllers, machine)
-    try:
-        lowered._ties = (module, ties)
-    except AttributeError:
-        pass
+    with _parts_lock:
+        held = getattr(lowered, "_export_parts", None)
+        try:
+            lowered._export_parts = (None if held is None else held[0], (module, ties))
+        except AttributeError:
+            pass
     return ties
+
+
+def _kept_ties(lowered: ScheduledKernel) -> tuple[Any, Any] | None:
+    """The ties *lowered* keeps (``_tied``), with the module they were found
+    in: the second of its ``_export_parts``."""
+    held = getattr(lowered, "_export_parts", None)
+    return None if held is None else held[1]
 
 
 def _ties_of(
@@ -2649,7 +2654,7 @@ _CONVERTED = ("frame_updates", "waveform")
 class _Parts:
     """What the exports of each controller's part of one program share: the
     program walked in program cycles and checked against the whole control
-    system, once. A program keeps it (``ScheduledKernel._export_parts``)
+    system, once. A program keeps it (first of ``ScheduledKernel._export_parts``)
     until every controller's part has been exported, and each export copies
     the events it takes, so that what it returns shares nothing with the
     next. Once the check fails, only the violations and what chooses the
@@ -2822,7 +2827,8 @@ def _shared_parts(lowered: ScheduledKernel, system: Any) -> _Parts:
     """The ``_Parts`` of *lowered*: the one it keeps for its key, else new,
     kept when its control system has more than one controller."""
     with _parts_lock:
-        kept: _Parts | None = getattr(lowered, "_export_parts", None)
+        held = getattr(lowered, "_export_parts", None)
+    kept: _Parts | None = None if held is None else held[0]
     if kept is not None:
         key = _parts_key(lowered)
         if all(a is b for a, b in zip(kept.key, key, strict=True)):
@@ -2830,7 +2836,8 @@ def _shared_parts(lowered: ScheduledKernel, system: Any) -> _Parts:
     shared = _Parts(lowered, system)
     if len(system.controllers) > 1:
         with _parts_lock:
-            lowered._export_parts = shared
+            held = getattr(lowered, "_export_parts", None)
+            lowered._export_parts = (shared, None if held is None else held[1])
     return shared
 
 
@@ -2839,8 +2846,12 @@ def _exported(lowered: ScheduledKernel, shared: _Parts, index: int, count: int) 
     every part is, *lowered* keeps *shared* no longer."""
     with _parts_lock:
         shared.exported.add(index)
-        if len(shared.exported) == count and getattr(lowered, "_export_parts", None) is shared:
-            del lowered._export_parts
+        held = getattr(lowered, "_export_parts", None)
+        if len(shared.exported) == count and held is not None and held[0] is shared:
+            if held[1] is None:
+                del lowered._export_parts
+            else:
+                lowered._export_parts = (None, held[1])
 
 
 def _copied(value: Any, memo: dict[int, Any]) -> Any:

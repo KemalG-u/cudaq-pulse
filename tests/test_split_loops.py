@@ -690,7 +690,7 @@ def test_placements_that_tie_their_lines_apart_name_their_own_symbols():
             assert loops == (2 if a == 2 else 0)
             assert (flat, unrolled, loops) == alone[(a, b)], (order, a)
             # The ties of a placement are found once, on its first export.
-            assert lowered._ties[1] is controller._tied(lowered)
+            assert controller._kept_ties(lowered)[1] is controller._tied(lowered)
 
 
 def test_the_ties_of_a_placement_are_found_once(monkeypatch):

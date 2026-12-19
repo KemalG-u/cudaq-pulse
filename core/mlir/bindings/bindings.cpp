@@ -7159,6 +7159,12 @@ public:
           kernel_->callValues.reset();
         }
         sourceCalls_ = true;
+        // The waits spacing placed pulses with (withHeldCalls) stay in the
+        // module it schedules again from, and out of the program.
+        if ((*module_)->hasAttr(kSpacingWaitsAttr)) [[unlikely]] {
+          cudaq_pulse::dropSpacingWaits(*module_);
+          (*module_)->removeAttr(kSpacingWaitsAttr);
+        }
       }
       return placed;
     }
@@ -10189,17 +10195,24 @@ public:
     int64_t next = 0;
     std::map<int64_t, int64_t> own;
     std::vector<int64_t> spans;
+    // The calls moved ahead whole (a negative number of any of their
+    // operations), by the most cycles any of them is.
+    llvm::SmallVector<std::tuple<pulse::CallOp, mlir::func::FuncOp, int64_t>>
+        ahead;
     main.walk([&](mlir::Operation *op) {
       if (auto call = mlir::dyn_cast<pulse::CallOp>(op)) {
         auto callee =
             symbols.lookup<mlir::func::FuncOp>(call.getCalleeAttr().getAttr());
         int64_t count = callee ? countOf(callee) : 0;
-        int64_t most = 0;
+        int64_t most = 0, least = 0;
         llvm::SmallVector<int64_t> locals;
         for (int64_t id = next; id < next + count; ++id) {
           locals.push_back(heldBy(id));
           most = std::max(most, locals.back());
+          least = std::min(least, locals.back());
         }
+        if (least < 0 && callee)
+          ahead.emplace_back(call, callee, -least);
         // A change the schedule writes in place (writeChangesInPlace) is
         // held back on its own.
         if (most > 0)
@@ -10229,9 +10242,16 @@ public:
       else
         op->removeAttr("pulse.hold_cycles");
     });
-    // A drive or readout of main moved ahead (a negative number); a call
-    // is not.
-    bool ahead = cudaq_pulse::waitAfterHeld(*copy, own);
+    // A drive or readout of main moved ahead (a negative number), and a
+    // call moved ahead whole: a wait after it on each line it uses.
+    bool waits = cudaq_pulse::waitAfterHeld(*copy, own);
+    for (auto [call, callee, cycles] : ahead)
+      waits |= cudaq_pulse::waitAfterCall(call, callee, cycles);
+    // Kept in the module a call schedules again from, so that each schedule
+    // places the moves, and taken out of each module it schedules
+    // (schedule()).
+    if (waits)
+      (*copy)->setAttr(kSpacingWaitsAttr, mlir::UnitAttr::get(ctx_.get()));
     PulseModule result(ctx_, std::move(copy));
     result.shape_ = shape_;
     result.saysCouplingLines_ = saysCouplingLines_;
@@ -10241,11 +10261,6 @@ public:
     result.callState().heldCalls = std::move(spans);
     scheduleAgain(result, true, policy, maxDrives, maxReadouts, readoutLatency,
                   switchPenalty, "pulse scheduling failed");
-    if (ahead) {
-      cudaq_pulse::dropSpacingWaits(*result.module_);
-      if (result.source_)
-        cudaq_pulse::dropSpacingWaits(*result.source_);
-    }
     // The numbers of a call's changes the schedule wrote in place: held
     // each on its own, not with the call.
     (*result.module_)->walk([&](mlir::Operation *op) {
@@ -10257,14 +10272,14 @@ public:
     return result;
   }
 
-  /// This module scheduled again from its module before scheduling, each
-  /// drive, readout and frame change numbered in walk order
-  /// (`pulse.op_id`, which controller_program() gives with `ids`) and held
-  /// back as `holds` gives by number (`pulse.hold_cycles`: the cycles its
-  /// line stays idle before it), every other hold removed. A negative
-  /// number moves a drive or a readout ahead instead: a wait after it
-  /// places it (waitAfterHeld) and is removed once the module is scheduled
-  /// (dropSpacingWaits).
+  /// Marks a module that holds the waits spacing places pulses with
+  /// (withHeldCalls): each schedule() of it takes them out of the program.
+  static constexpr const char *kSpacingWaitsAttr = "pulse.spacing_waits";
+
+  /// Whether this module is scheduled again from its calls (sourceCalls_):
+  /// spacing it keeps its moves in the module it is scheduled again from.
+  bool keeps_calls() const { return sourceCalls_; }
+
   /// Of each call with_holds held back whole, the number of its first
   /// operation and how many it has, flat; empty for a module without calls.
   const std::vector<int64_t> &held_calls() const {
@@ -10277,6 +10292,19 @@ public:
     return kernel_ ? kernel_->inPlace : noCalls();
   }
 
+  /// This module scheduled again from its module before scheduling, each
+  /// drive, readout and frame change numbered in walk order
+  /// (`pulse.op_id`, which controller_program() gives with `ids`) and held
+  /// back as `holds` gives by number (`pulse.hold_cycles`: the cycles its
+  /// line stays idle before it), every other hold removed. A negative
+  /// number moves a drive or a readout ahead instead: a wait after it
+  /// places it (waitAfterHeld) and is removed once the module is scheduled
+  /// (dropSpacingWaits). In a module of calls (withHeldCalls) a call held
+  /// back whole moves ahead whole by the most negative number of its
+  /// operations, a wait after it on each line it uses (waitAfterCall), and
+  /// the waits stay in the result's source(), so that a call of the
+  /// program, which schedules it again from there, places the moves; each
+  /// schedule() takes them out of the program it gives (kSpacingWaitsAttr).
   PulseModule with_holds(const std::map<int64_t, int64_t> &holds,
                          const std::string &policy, int64_t maxDrives,
                          int64_t maxReadouts, int64_t readoutLatency,
@@ -18324,6 +18352,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("written_in_place", &PulseModule::written_in_place,
            "Of the numbers held_calls spans, those of a call's changes "
            "written in place, each held on its own")
+      .def("keeps_calls", &PulseModule::keeps_calls,
+           "Whether the module is scheduled again from its calls, which keep "
+           "the moves spacing makes")
       .def("held_calls", &PulseModule::held_calls,
            "Of each call with_holds held back whole, the number of its first "
            "operation and how many it has, flat")

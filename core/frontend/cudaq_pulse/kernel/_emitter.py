@@ -38,7 +38,7 @@ from itertools import compress, count
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from .._errors import NotFoundError, PulseError, _hide
-from ..classical import ClassicalFunction
+from ..classical import _ATTRIBUTES_NOT_KEPT, _CLASSES, ClassicalFunction
 from . import _bytecode_normalize as bc
 from ._bytecode_normalize import (
     BINARY,
@@ -222,8 +222,10 @@ _RESULT = Future.result
 
 # The classes whose attributes the trace does not keep for the guard: a
 # kernel reads a module's as chains (``math.pi``), a container's are its
-# methods, and a classical function's and its futures' do not change.
-_ATTRIBUTES_NOT_KEPT = frozenset({types.ModuleType, dict, list, ClassicalFunction, Future})
+# methods, and a classical function's and its futures' do not change. One
+# set with classical's, which holds its classes (classical._timed's too,
+# when it loads); the trace's loop binds this same object.
+_ATTRIBUTES_NOT_KEPT.update((types.ModuleType, dict, list, Future))
 
 
 # Whether *value* is a branch condition computed from an answer.
@@ -1916,7 +1918,7 @@ class PulseIREmitter:
         _contains: int = bc.CONTAINS,
         _hashed: frozenset[type] = _HASHED,
         _iter_slots: int = ITER_SLOTS,
-        _not_kept: frozenset[type] = _ATTRIBUTES_NOT_KEPT,
+        _not_kept: set[type] = _ATTRIBUTES_NOT_KEPT,
     ) -> Any:
         instrs = prog.instrs
         stack = self.stack
@@ -3700,12 +3702,10 @@ class PulseIREmitter:
             if owner.__class__ is Future and callable_val.__func__ is _RESULT:
                 self.stack.append(_trace_take(self.b, owner, call_args, kwargs))
                 return
-        elif callable_val.__class__ is ClassicalFunction:
-            raise CompilationError(
-                f"in a kernel, call {callable_val.name}.submit(...) and take the answer "
-                f"with .result(); calling {callable_val.name}(...) runs it on the host",
-                code="unsupported_construct",
-            )
+        elif callable_val.__class__ in _CLASSES:
+            from ._emit_errors import host_call
+
+            raise host_call(callable_val)
 
         inner = getattr(callable_val, "__pulse_kernel_fn__", None)
         if inner is not None:
@@ -3742,13 +3742,18 @@ class PulseIREmitter:
             and callable_val.__func__.__class__ is types.FunctionType
         ):
             fn = callable_val.__func__
-            if _takes_ir(call_args, kwargs) or _uses_pulse_ops(fn, owner=callable_val.__self__):
+            # A submit() a class of classical function names as a request
+            # (classical._timed), off the path of the calls a kernel makes most.
+            if owner.__class__ in _CLASSES and fn is owner.__class__._kernel_submit:  # type: ignore[attr-defined]
+                self.stack.append(_trace_submit(self.b, owner, call_args, kwargs))
+                return
+            if _takes_ir(call_args, kwargs) or _uses_pulse_ops(fn, owner=owner):
                 if self._dict_items is not None:
                     self._dict_items.setdefault(fn, fn)
-                self._inline_helper(fn, [callable_val.__self__, *call_args], kwargs)
+                self._inline_helper(fn, [owner, *call_args], kwargs)
                 return
             # Run as plain Python below: it may read any attribute of its object.
-            self._keep_attributes(callable_val.__self__)
+            self._keep_attributes(owner)
         if (
             callable_val.__class__ is functools.partial
             and callable_val.func.__class__ is types.FunctionType
@@ -4273,25 +4278,9 @@ class PulseIREmitter:
                 from ._line_calibration import LineCalibrations
 
                 return LineCalibrations(self, chan.held).get_calibration
-        if value.vtype == "qref":
-            from ._emit_errors import qudit_attribute_error
+        from ._emit_errors import value_attribute_error
 
-            raise qudit_attribute_error(self.locals, value, name)
-        word = _TYPE_WORDS.get(value.vtype, value.vtype)
-        article = "an" if word[0] in "aeiou" else "a"
-        hint = "its attributes are" if value.vtype in _LINE_TYPES else "only a line has attributes,"
-        close = None
-        if value.vtype in _LINE_TYPES:
-            from .._errors import _closest
-
-            close = _closest(name, ("tone", "tones", "get_calibration"))
-        raise CompilationError(
-            f"{article} {word} has no attribute {name!r}",
-            code="unknown_attribute",
-            fix=f"{hint} tone, tones and get_calibration",
-            did_you_mean=close,
-            misspelled=None if close is None else name,
-        )
+        raise value_attribute_error(self.locals, value, name)
 
     # ── Pulse IR emission ────────────────────────────────────────────
 

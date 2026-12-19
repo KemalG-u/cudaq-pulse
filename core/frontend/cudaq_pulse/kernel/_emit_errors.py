@@ -110,6 +110,27 @@ def _qudit_name(local_vars: dict[str, Any], qudit: IRValue) -> str | None:
     return None
 
 
+def value_attribute_error(
+    local_vars: dict[str, Any], value: IRValue, name: str
+) -> CompilationError:
+    """The error for ``value.name``, an attribute an IR value does not have."""
+    if value.vtype == "qref":
+        return qudit_attribute_error(local_vars, value, name)
+    word = _TYPE_WORDS.get(value.vtype, value.vtype)
+    article = "an" if word[0] in "aeiou" else "a"
+    hint = "its attributes are" if value.vtype in _LINE_TYPES else "only a line has attributes,"
+    close = None
+    if value.vtype in _LINE_TYPES:
+        close = _closest(name, ("tone", "tones", "get_calibration"))
+    return CompilationError(
+        f"{article} {word} has no attribute {name!r}",
+        code="unknown_attribute",
+        fix=f"{hint} tone, tones and get_calibration",
+        did_you_mean=close,
+        misspelled=None if close is None else name,
+    )
+
+
 def qudit_attribute_error(
     local_vars: dict[str, Any], qudit: IRValue, attr: str
 ) -> CompilationError:
@@ -273,6 +294,15 @@ def line_op_arity_error(fname: str, count: int) -> CompilationError:
         f"argument{'' if count == 1 else 's'}"
     )
     return CompilationError(message, code="wrong_argument")
+
+
+def host_call(function: Any) -> CompilationError:
+    """A classical function called in a kernel, not submitted."""
+    return CompilationError(
+        f"in a kernel, call {function.name}.submit(...) and take the answer "
+        f"with .result(); calling {function.name}(...) runs it on the host",
+        code="unsupported_construct",
+    )
 
 
 def compiled_kernel_call(compiled: Any) -> CompilationError:

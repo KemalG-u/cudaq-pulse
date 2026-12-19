@@ -74,6 +74,20 @@ def _loaded(code: str, tmp_path: Path, modules: tuple[str, ...] = _HEAVY) -> lis
     return ast.literal_eval(result.stdout.strip().splitlines()[-1])
 
 
+def test_only_a_function_declared_with_a_timeout_loads_its_class(tmp_path):
+    # A plain classical function, compiled and run on the host, never loads
+    # classical._timed; declaring one with a timeout does.
+    timed = ("cudaq_pulse.classical._timed",)
+    code = _PROGRAM + "assert decode.submit([1]).result() == [1]\n"
+    assert _loaded(code, tmp_path, timed) == []
+    code += (
+        "@p.classical(max_latency_ns=400, latency_mode='timeout', timeout_ns=250)\n"
+        "def late(x: float) -> float:\n"
+        "    return x\n"
+    )
+    assert _loaded(code, tmp_path, timed) == list(timed)
+
+
 def test_devices_and_a_classical_program_load_no_heavy_module(tmp_path):
     code = (
         _PROGRAM
@@ -761,7 +775,12 @@ _FIRST_COMPILE = {
     # the builder's _arm_lines and, from the first if on, the call of
     # kernel/_arm_lines.first_fetch, loaded there; a kernel without ifs
     # runs the test only.
-    "cudaq_pulse.kernel._emitter": 31_398,
+    # Less 91 nodes (31,398 -> 31,307): the errors for an attribute an IR
+    # value does not have and for calling a classical function without
+    # submit() are in kernel/_emit_errors.py, loaded there; a submit() a class
+    # names as a request (classical._timed, for a function declared with a
+    # timeout) is asked of a method's class where its function is at hand.
+    "cudaq_pulse.kernel._emitter": 31_307,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
