@@ -16019,6 +16019,11 @@ static bool placesCallUnits(mlir::func::FuncOp function,
   if (!module || pulse::programBudget(module) ||
       module->hasAttr(kProgramLimitsAttr) || pulse::blocksOnCalls(module))
     return false;
+  // A function with no region holds no loop.
+  if (llvm::none_of(function.getBody().front(), [](mlir::Operation &op) {
+        return op.getNumRegions() != 0;
+      }))
+    return true;
   return !function
               .walk([](mlir::scf::ForOp loop) {
                 return loop->hasAttr(kStatedPeriodAttr)

@@ -20,9 +20,9 @@
 
 namespace pulse {
 
-/// Each call written in place, by its number among the calls of the
-/// function (in the order of a walk): what makes the call again, and how
-/// its operands and results come back from its operations.
+/// Each call written in place, in the order of a walk of the function:
+/// what makes the call again, and how its operands and results come back
+/// from its operations.
 struct CallsInPlace {
   struct Result {
     /// The argument the function returns there as it took it, or -1.
@@ -36,6 +36,10 @@ struct CallsInPlace {
     /// is put back; then the call put back, which a round taken out of a
     /// loop makes again as a copy.
     mlir::Operation *op = nullptr;
+    /// Its number among the function's calls (in a walk of it): its
+    /// operations and notes name it by its place among the calls written
+    /// in place.
+    unsigned number = 0;
     bool back = false;
     mlir::func::FuncOp function;
     /// For each argument of the function, the first operation of its body
@@ -50,8 +54,8 @@ struct CallsInPlace {
   };
   llvm::SmallVector<Call, 0> calls;
   /// In a function that holds no region: each operation written in place,
-  /// with its call's number and its place in its function. Elsewhere each
-  /// states them (pulse.call_part).
+  /// with its call's place in `calls` and its place in its function. Elsewhere
+  /// each states them (pulse.call_part).
   bool inTable = false;
   llvm::DenseMap<mlir::Operation *, std::pair<unsigned, unsigned>> parts;
   /// Whether an operation states what a call handed on to it
@@ -87,8 +91,8 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
                                         bool wholeWhenTight = false);
 
 /// On an operation that takes what a call written in place returned of an
-/// argument as it took it: (the call's number, the result, the operand),
-/// three numbers for each.
+/// argument as it took it: (the call's place in `calls`, the result, the
+/// operand), three numbers for each.
 constexpr llvm::StringLiteral kCallThroughAttr = "pulse.call_through";
 
 /// Before `loop`'s last round is written out after it, or before `loop`,

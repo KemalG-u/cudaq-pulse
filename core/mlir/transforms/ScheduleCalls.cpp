@@ -2925,8 +2925,8 @@ mlir::FailureOr<bool> copiesForDelays(mlir::func::FuncOp function) {
   return made;
 }
 
-/// On each operation written in place of a call: (the call's number, the
-/// operation's place in its function's body).
+/// On each operation written in place of a call: (the call's place among those
+/// written in place, the operation's place in its function's body).
 constexpr llvm::StringLiteral kCallPartAttr = "pulse.call_part";
 // kCallThroughAttr (CallsInPlace.h): a call written in place hands its notes
 // on to what takes the value next.
@@ -3034,7 +3034,14 @@ static bool tightOps(mlir::Block &body, std::optional<int64_t> length) {
     if (!start)
       return false;
     timed = true;
-    int64_t end = *start + calls::durationCycles(&op).value_or(0);
+    // A length the definition does not fix (a wait for a value it takes)
+    // is not known to fill its line.
+    std::optional<int64_t> duration = calls::durationCycles(&op);
+    if (!duration)
+      return false;
+    if (auto wait = mlir::dyn_cast<WaitOp>(op); wait && !waitCycles(wait))
+      return false;
+    int64_t end = *start + *duration;
     for (mlir::Value operand : op.getOperands()) {
       if (!isLineOrTone(operand.getType()))
         continue;
@@ -3106,7 +3113,6 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
   AllocationTracer trace;
   if (uncertain && !limits.empty()) [[unlikely]]
     controllers.emplace(module);
-  written.calls.reserve(calls.size());
   // Each function a call names, and each a call runs, read once.
   llvm::DenseMap<mlir::Attribute, NamedInPlace> named;
   llvm::DenseMap<mlir::Operation *, ShapeInPlace> shapes;
@@ -3117,7 +3123,6 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
   llvm::SmallVector<mlir::Operation *> copies;
   bool any = false;
   for (auto [number, call] : llvm::enumerate(calls)) {
-    written.calls.emplace_back();
     // A call spacing for an update bus holds back is held back whole: its
     // wrapper places it (wrapCalls).
     if (kept.contains(static_cast<unsigned>(number)) || call.getStartCycles() ||
@@ -3130,6 +3135,17 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
           module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr());
       if (!callee || callee.isExternal())
         continue;
+      // In a function with no region every call is in no region: one of a
+      // function that fills its lines is left whole before anything else is
+      // read of the function (wrapCalls checks it is placeable).
+      if (wholeWhenTight && written.inTable) {
+        std::optional<int64_t> length;
+        if (auto stated =
+                callee->getAttrOfType<mlir::IntegerAttr>(kLengthCyclesAttr))
+          length = stated.getInt();
+        if (tightOps(callee.getBody().front(), length))
+          continue;
+      }
       {
         // A call that cannot be placed is left to wrapCalls, which says why.
         mlir::ScopedDiagnosticHandler quiet(
@@ -3171,7 +3187,7 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
       name.callee = callee;
       name.overLimits =
           !limits.empty() && !fitsLimits(pulsesOf(callee), limits);
-      if (wholeWhenTight && name.givenWaits.empty()) {
+      if (wholeWhenTight && !written.inTable && name.givenWaits.empty()) {
         std::optional<int64_t> length;
         if (auto stated =
                 callee->getAttrOfType<mlir::IntegerAttr>(kLengthCyclesAttr))
@@ -3258,7 +3274,11 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
         }
       }
     }
-    CallsInPlace::Call &record = written.calls.back();
+    // Its place among the calls written in place, which their operations
+    // and notes name it by.
+    auto slot = static_cast<unsigned>(written.calls.size());
+    CallsInPlace::Call &record = written.calls.emplace_back();
+    record.number = static_cast<unsigned>(number);
     record.function = callee;
     record.takenBy = shape.takenBy;
     record.results = shape.results;
@@ -3281,21 +3301,20 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
       copies.push_back(copy);
       calls::setTiming(copy, std::nullopt, std::nullopt, {});
       if (written.inTable)
-        written.parts[copy] = {static_cast<unsigned>(number),
-                               static_cast<unsigned>(place)};
+        written.parts[copy] = {slot, static_cast<unsigned>(place)};
       else
         copy->setAttr(partName, mlir::DenseI64ArrayAttr::get(
-                                    context, {static_cast<int64_t>(number),
+                                    context, {static_cast<int64_t>(slot),
                                               static_cast<int64_t>(place)}));
     }
     for (auto [index, result] : llvm::enumerate(record.results)) {
       mlir::Value from = call->getResult(index);
       if (result.through >= 0) {
         // A line or tone is used once: what takes it now took the result.
-        auto note = [&, number = number, index = index,
+        auto note = [&, slot = slot, index = index,
                      &result = result](mlir::OpOperand &use) {
           written.noted = true;
-          noteThrough(use.getOwner(), static_cast<int64_t>(number),
+          noteThrough(use.getOwner(), static_cast<int64_t>(slot),
                       static_cast<int64_t>(index), use.getOperandNumber());
           for (size_t k = 0; k + 2 < notes.size(); k += 3)
             if (notes[k + 2] == result.through)
@@ -3385,6 +3404,14 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
   // than the fold does.
   llvm::SmallVector<Run, 4> runs;
   llvm::DenseSet<unsigned> failed;
+  // The numbers of the calls at `slots` among those written in place.
+  auto numbers = [&](auto &&slots) {
+    llvm::SmallVector<unsigned> found;
+    for (unsigned slot : slots)
+      found.push_back(slot < written.calls.size() ? written.calls[slot].number
+                                                  : slot);
+    return found;
+  };
   auto throughName =
       mlir::StringAttr::get(function.getContext(), kCallThroughAttr);
   // In the order the function runs them: a call takes what those before
@@ -3426,7 +3453,7 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
         run.ops.size() != written.calls[run.number].size)
       failed.insert(run.number);
   if (!failed.empty())
-    return {failed.begin(), failed.end()};
+    return numbers(failed);
   struct Folded {
     const Run *run;
     int64_t start = 0, duration = 0;
@@ -3511,7 +3538,7 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
     made.duration = end;
   }
   if (!failed.empty())
-    return {failed.begin(), failed.end()};
+    return numbers(failed);
   // A value of a run that a call made of it now stands for, by the value:
   // a call's argument kept from before may be one (compared, never read).
   llvm::DenseMap<void *, mlir::Value> replaced;
@@ -3755,7 +3782,7 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
             fit = fits(kept);
           }
         if (!fit)
-          return {run.number};
+          return numbers(llvm::ArrayRef<unsigned>(run.number));
         value = kept;
       }
     // The call is put back; a round taken out of a loop makes it again as a
