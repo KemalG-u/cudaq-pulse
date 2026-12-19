@@ -753,7 +753,15 @@ _FIRST_COMPILE = {
     # not a tuple or list (a range, a zip, a generator) and the error for one
     # that cannot be are in kernel/_unpack.py, loaded there; the tracer keeps
     # the name its loop calls, which gives way to it at its first use.
-    "cudaq_pulse.kernel._emitter": 31_371,
+    # And 1 node (31,371 -> 31,372): "call" among the ops whose keywords are
+    # handed over as one argument, read wherever an op is called with
+    # keywords; the call's record and its checks are in
+    # kernel/_definition_calls.py, loaded there.
+    # And 26 nodes (31,372 -> 31,398): on a line's first fetch, the test of
+    # the builder's _arm_lines and, from the first if on, the call of
+    # kernel/_arm_lines.first_fetch, loaded there; a kernel without ifs
+    # runs the test only.
+    "cudaq_pulse.kernel._emitter": 31_398,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
@@ -786,7 +794,16 @@ _FIRST_COMPILE = {
     # test of its slot, the import and the call, only for a symbolic value;
     # the builder's sigmas (a class attribute, a list once it has one) and
     # their count in a checkpoint, which a rollback cuts them back to.
-    "cudaq_pulse.kernel.packed_ir_builder": 12_011,
+    # And 4 nodes (12,011 -> 12,015): definition_calls, the class attribute
+    # every compile reads to tell a trace that called a definition by name;
+    # the record's opcode and the code that writes it are in
+    # kernel/_definition_calls.py.
+    # And 7 nodes (12,015 -> 12,022): _arm_lines, a class attribute None that
+    # an if makes a dict, which tells the tracer to hand a line's first
+    # fetch to kernel/_arm_lines.py from the first if on.
+    # And 8 nodes (12,022 -> 12,030): the "mark" each if and loop region
+    # gets as it opens, an object a checkpoint's copy of the region keeps.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_030,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}

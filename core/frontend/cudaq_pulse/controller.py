@@ -59,7 +59,7 @@ import os
 import sys
 import threading
 import types
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
@@ -1142,6 +1142,7 @@ def _walk(
     summary: tuple[list[tuple[int, ...]], list[tuple[int, int, int]] | None] | None = None,
     segments: list[Any] | None = None,
     phases: list[Any] | None = None,
+    split: list[int] | None = None,
 ) -> tuple[
     list[Any],
     list[dict[str, Any]],
@@ -1170,7 +1171,10 @@ def _walk(
     violations of what they compute at run time. *slots* gets the
     runtime-qudit slot of each line (-1 for none). With *summary* and no
     *own*, a list *phases* gets each drive's phase in exact turns
-    (``_line_limits._Phases``)."""
+    (``_line_limits._Phases``). With a list *split* and no *summary*, the
+    walk of an export: a loop whose lines fall into groups that repeat at
+    different periods lists each group's rounds in turn, and *split* gets
+    how many it walked so (a check walks every loop whole)."""
     if values:
         if lowered.parameters:
             raise InvalidValueError(
@@ -1209,25 +1213,64 @@ def _walk(
             frames: dict[str, Any] = {}
         else:
             # A check (without *values*) needs no value the export cannot name.
-            with lowered._lock:
-                if own is None:
-                    lines, events, frames = module.controller_program(
-                        _PARAMETERS,
-                        _AMPLITUDES,
-                        lowered.classical != (),
-                        slots=slots,
-                        exportable=values,
-                    )
-                else:
-                    ratio = own.ratio
-                    lines, events, frames, off_grid = module.controller_program(
-                        _PARAMETERS,
-                        _AMPLITUDES,
-                        lowered.classical != (),
-                        own=(ratio.numerator, ratio.denominator, own.grid),
-                        slots=slots,
-                        exportable=values,
-                    )
+            if split is not None:
+                # The walk of an export splits loops (keeping the lines that
+                # share hardware together); a check's walks every loop whole.
+                # The ties are found before the lock is taken, which finding
+                # them takes; kept from the last export of this module.
+                kept: tuple[Any, Any] | None
+                try:
+                    kept = lowered._ties
+                except AttributeError:
+                    kept = None
+                tied = kept[1] if kept is not None and kept[0] is module else _tied(lowered)
+                with lowered._lock:
+                    if own is None:
+                        # Positional: the export's walk passes every argument.
+                        lines, events, frames = module.controller_program_split(
+                            _PARAMETERS,
+                            _AMPLITUDES,
+                            lowered.classical != (),
+                            False,
+                            None,
+                            None,
+                            slots,
+                            values,
+                            split,
+                            tied,
+                        )
+                    else:
+                        ratio = own.ratio
+                        lines, events, frames, off_grid = module.controller_program_split(
+                            _PARAMETERS,
+                            _AMPLITUDES,
+                            lowered.classical != (),
+                            own=(ratio.numerator, ratio.denominator, own.grid),
+                            slots=slots,
+                            exportable=values,
+                            split=split,
+                            tied=tied,
+                        )
+            else:
+                with lowered._lock:
+                    if own is None:
+                        lines, events, frames = module.controller_program(
+                            _PARAMETERS,
+                            _AMPLITUDES,
+                            lowered.classical != (),
+                            slots=slots,
+                            exportable=values,
+                        )
+                    else:
+                        ratio = own.ratio
+                        lines, events, frames, off_grid = module.controller_program(
+                            _PARAMETERS,
+                            _AMPLITUDES,
+                            lowered.classical != (),
+                            own=(ratio.numerator, ratio.denominator, own.grid),
+                            slots=slots,
+                            exportable=values,
+                        )
     except ValueError as refused:
         _infinite_waveform(refused)
         raise
@@ -1272,11 +1315,12 @@ def _check_walk(lowered: ScheduledKernel, phases: list[Any]) -> tuple[list[Any],
 
 def _walk_structured(
     lowered: ScheduledKernel, table: _Waveforms, slots: list[int] | None = None
-) -> tuple[list[Any], list[dict[str, Any]], dict[str, Any], tuple[()], list[str]]:
+) -> tuple[list[Any], list[dict[str, Any]], dict[str, Any], Any, list[str]]:
     """``_walk`` for format /2, on the program clock: the lines as (role,
     qudit), loops whose iterations repeat stay loops, and events give their
     waveform's index in *table*. *slots* gets each line's runtime-qudit
-    slot (-1 for none)."""
+    slot (-1 for none). Fourth, the first drive or readout on a tone not
+    known before the program runs (kind, line, cycle), or None."""
     if lowered.parameters:
         raise InvalidValueError(
             "the module has float parameters "
@@ -1285,18 +1329,138 @@ def _walk_structured(
     if lowered._role is not None and lowered._unbound():
         raise InvalidValueError("the module has runtime qudits; lower it with handles first")
     module = lowered._concrete()
+    # Found before the lock is taken, which finding them takes.
+    tied = _tied(lowered)
     with lowered._lock:
-        lines, events, frames = module.controller_program(
+        lines, events, frames = module.controller_program_split(
             _PARAMETERS,
             _AMPLITUDES,
             lowered.classical != (),
             True,
             table,
             slots=slots,
+            split=[],
+            tied=tied,
         )
     if any("runtime" in event for event in _played(events)):
         table.inline(events)
-    return lines, events, frames, (), []
+    # For a tone's frequency, then its phase, the first event on one not
+    # known before the program runs and the capability it needs
+    # (_UnknownTones), kept out of the export.
+    unknown = frames.pop("first_unknown_tone", None)
+    return lines, events, frames, unknown, []
+
+
+def _tied(
+    lowered: ScheduledKernel,
+) -> tuple[tuple[tuple[int, ...], ...], tuple[tuple[int, ...], ...]] | None:
+    """The lines and links of *lowered* that share hardware, which the walk
+    of an export keeps in one group of a loop it splits: (sets of line
+    indices, sets of link ids). A line of the control system that reaches
+    several qudits is one output for all their handles (each handle of a
+    qudit it reaches, if the qudit has other lines of the role too); the
+    readout lines of one detector share it; the links of one processor
+    share it. The lines of an ``UpdateBus`` are not tied: a bus spaces
+    their updates, which leaves their order to the program. ``None`` for
+    none, as on a control system that has no line, detector or processor
+    that several of them share (found once per system); found once per
+    program and placement."""
+    module = lowered._concrete()
+    kept: tuple[Any, Any] | None = getattr(lowered, "_ties", None)
+    if kept is not None and kept[0] is module:
+        found: tuple[tuple[tuple[int, ...], ...], tuple[tuple[int, ...], ...]] | None = kept[1]
+        return found
+    machine = lowered.options.machine
+    controllers = machine.__dict__.get("_tie_sources", _NO_TIE_SOURCES)
+    if controllers is _NO_TIE_SOURCES:
+        controllers = _tie_sources(machine)
+        object.__setattr__(machine, "_tie_sources", controllers)
+    ties = None
+    if controllers:
+        with lowered._lock:
+            # In the order the walks number lines (coupling lines apart).
+            rows = [row for row in module.lines() if row[0] != "coupling"]
+        ties = _ties_of(rows, controllers, machine)
+    try:
+        lowered._ties = (module, ties)
+    except AttributeError:
+        pass
+    return ties
+
+
+def _ties_of(
+    rows: Sequence[Any], controllers: Sequence[Any], machine: Any
+) -> tuple[tuple[tuple[int, ...], ...], tuple[tuple[int, ...], ...]] | None:
+    """``_tied`` of the lines *rows* ((role, qudits) by line number) on
+    *controllers*, the controllers of *machine* that may tie some."""
+    by_handle: dict[tuple[str, int], list[int]] = {}
+    for n, (role, qudits) in enumerate(rows):
+        by_handle.setdefault((role, qudits[0]), []).append(n)
+    parent = list(range(len(rows)))
+
+    def root(n: int) -> int:
+        while parent[n] != n:
+            parent[n] = parent[parent[n]]
+            n = parent[n]
+        return n
+
+    def tie(numbers: Sequence[int]) -> None:
+        for n in numbers[1:]:
+            parent[root(n)] = root(numbers[0])
+
+    links: list[tuple[int, ...]] = []
+    for controller in controllers:
+        for each in (*controller.drive_lines, *controller.readout_lines):
+            reached = getattr(each, "qudits", ())
+            if len(reached) > 1:
+                role = each._role
+                tie([n for q in set(reached) for n in by_handle.get((role, q), ())])
+        detectors: Mapping[int, int] = controller.detectors
+        if detectors:
+            by: dict[int, list[int]] = {}
+            for qudit, detector in detectors.items():
+                by.setdefault(detector, []).extend(by_handle.get(("readout", qudit), ()))
+            for numbers in by.values():
+                tie(numbers)
+        for processor in controller.processors:
+            ids = sorted(
+                {
+                    machine.link_id(link)
+                    for link in processor.links
+                    if not isinstance(link, str) or link in machine.link_names
+                }
+            )
+            if len(ids) > 1:
+                links.append(tuple(ids))
+    sets: dict[int, list[int]] = {}
+    for n in range(len(rows)):
+        sets.setdefault(root(n), []).append(n)
+    lines = tuple(tuple(numbers) for numbers in sets.values() if len(numbers) > 1)
+    if not lines and not links:
+        return None
+    return lines, tuple(links)
+
+
+# Not yet found (``_tie_sources``).
+_NO_TIE_SOURCES: Any = object()
+
+
+def _tie_sources(machine: Any) -> tuple[Any, ...]:
+    """The controllers of *machine* whose hardware some lines or links may
+    share (``_tied``): with a line of several qudits, a detector of several
+    qudits or a processor of several links."""
+    system = machine._system
+    if system is not None:
+        controllers: Sequence[Any] = system.controllers
+    else:
+        controllers = () if machine.controller is None else (machine.controller,)
+    return tuple(
+        c
+        for c in controllers
+        if len(set(c.detectors.values())) < len(c.detectors)
+        or any(len(p.links) > 1 for p in c.processors)
+        or any(len(getattr(each, "qudits", ())) > 1 for each in (*c.drive_lines, *c.readout_lines))
+    )
 
 
 def _computes_at_run_time(lowered: ScheduledKernel) -> bool:
@@ -1463,13 +1627,19 @@ def _export(
                 )
             if controller is not None:
                 _controller_index(controller, 1)
-            program = _export_structured(lowered, sample_rate_ghz, emulation, role)
+            program, unknown = _export_structured(lowered, sample_rate_ghz, emulation, role)
+            if system.controllers and unknown is not None:
+                bare = getattr(system._machine, "_bare", False)
+                _refuse_unknown_tones(lowered, unknown, system.controllers[0], bare)
             if not system._shares:
                 return program
             return system._shares.structured(program, system, lowered)  # type: ignore[no-any-return]
         if controller is not None:
             _controller_index(controller, 1)
-        return _export_structured(lowered, sample_rate_ghz, emulation, role)
+        program, unknown = _export_structured(lowered, sample_rate_ghz, emulation, role)
+        if limits is not None and unknown is not None:
+            _refuse_unknown_tones(lowered, unknown, limits, True)
+        return program
     plan: _ExportPlan | None = None
     slots: list[int] | None = None
     if system is not None or role is not None or controller is not None:
@@ -1477,28 +1647,31 @@ def _export(
             return _export_part(lowered, sample_rate_ghz, controller)
         if controller is not None:
             _controller_index(controller, 1)
-        if role is not None:
-            plan = role.export_plan
-            if plan is None:
-                slots = []
+        if role is not None and not role.export_plan:
+            slots = []
     clocks = (lowered._generic or lowered).clocks
     native = None if clocks is None else _native_clock(clocks)
     # In the controller's own cycles from here on.
-    lines, events, frames, off, problems = _walk(lowered, True, native, True, slots)
+    # A loop split by the walk is listed one group of lines at a time, as
+    # format /2 writes it; the checks walk it whole.
+    split: list[int] | None = [] if system is None or len(system.controllers) == 1 else None
+    lines, events, frames, off, problems = _walk(lowered, True, native, True, slots, split=split)
+    walked = None if split and split[0] else (lines, events, frames, off, problems)
     if system is not None:
         if system._one_box:
             assert limits is not None
-            _check_at_export(lowered, limits, clocks, (lines, events, frames, off, problems))
+            _check_at_export(lowered, limits, clocks, walked)
         else:
+            whole = walked or _walk(lowered, True, native, True, None)
             violations = system._violations(
-                lowered, lines, events, clocks, off, problems, True, None, None
+                lowered, whole[0], whole[1], clocks, whole[3], whole[4], True, None, None
             )
             if violations:
                 raise _limit_error(lowered, violations)
         if system._shares:
             tone_slots = system._shares.flat(system, lines, events, lowered)
     elif limits is not None:
-        _check_at_export(lowered, limits, clocks, (lines, events, frames, off, problems))
+        _check_at_export(lowered, limits, clocks, walked)
     if clocks is None:
         clock = lowered.quantum_system.clock_ghz
     else:
@@ -1525,11 +1698,13 @@ def _export(
         "limits": None if limits is None else limits._as_limits(export=True),
     }
     if role is not None:
-        if plan is None or len(plan[1]) != len(events):
+        key = _walk_key(lowered, split is not None)
+        plan = _cached_plan(role, key, events)
+        if plan is None:
             if slots is None:
                 slots = []
                 lines = _walk(lowered, own=native, slots=slots)[0]
-            plan = _export_plan(lowered, role, slots, lines, events)
+            plan = _export_plan(lowered, role, slots, lines, events, key)
         program["program_id"] = role.program_id
         program["symbols"] = _symbols(lowered, plan[0])
         for event, template in zip(events, plan[1], strict=True):
@@ -1602,6 +1777,118 @@ def _slot_names(events: Sequence[Mapping[str, Any]], role: Any) -> dict[int, str
     }
 
 
+# What format /2 leaves unknown (``_structured_unknown_tone``): for a tone's
+# frequency, then its phase, where some drive or readout is at one not known,
+# the capability that needs and the first such (its kind, line and cycle, a
+# loop body's of its first iteration).
+_UnknownTones = list[tuple[str, str, int, int | None]]
+
+
+def _refuse_unknown_tones(
+    lowered: ScheduledKernel, unknown: _UnknownTones, limits: Controller, bare: bool
+) -> None:
+    """Raises ``ControllerLimitError`` when a format /2 program plays a tone
+    whose frequency or phase it does not know (``null``: known only while
+    the program runs) and its one controller *limits* lacks the capability
+    that needs, ``runtime_frequency`` or ``runtime_phase``, as format /1
+    refuses such a drive. *unknown*: what the native walk found unknown.
+    *bare*: the controller is the one compile() was given, not a whole
+    system's."""
+    texts = _unknown_tone_texts(unknown, limits.supports, bare)
+    if texts:
+        raise _limit_error(lowered, texts)
+
+
+def _unknown_tone_texts(
+    unknown: _UnknownTones,
+    supports: Sequence[str] | None,
+    bare: bool,
+    noted: Collection[str] = (),
+) -> list[str]:
+    """What ``_refuse_unknown_tones`` says of *unknown* on a controller that
+    *supports* those capabilities, which lower() says too: for each
+    capability a tone needs and the controller lacks, the first drive or
+    readout that needs it; of a program too long to tell
+    (``_structured_unknown_tone``), that it is refused without both. A capability some
+    text of *noted* already names is not said again."""
+    from ._system import _DESCRIBE
+
+    if supports is None:
+        return []
+    lacking = [
+        capability
+        for capability, *_ in unknown
+        if capability not in supports and not any(f"'{capability}'" in t for t in noted)
+    ]
+    if not lacking:
+        return []
+    named = " and ".join(repr(capability) for capability in lacking)
+    if not unknown[0][1]:
+        refused = (
+            "controllers[0]: the program computes at run time, and its version=2 walk "
+            "holds too many records to tell which tones it knows before it runs, so it is "
+            "refused unless the controller supports both 'runtime_frequency' and "
+            "'runtime_phase'"
+        )
+        if bare:
+            return [
+                f"{refused}; the one Controller compile() was given does not support {named}; "
+                f"give its loops fewer rounds, or {_DESCRIBE}"
+            ]
+        return [
+            f"{refused}; the controller does not support {named}; give its loops fewer "
+            "rounds, or run it on a controller that supports both"
+        ]
+    texts: list[str] = []
+    for capability, kind, line, at in unknown:
+        if capability not in lacking:
+            continue
+        where = f"the {kind} on line {line}"
+        if at is not None:
+            where += f" at cycle {at}"
+        needs = f"controllers[0]: {where} needs '{capability}'"
+        if bare:
+            texts.append(
+                f"{needs}, which the one Controller compile() was given does not support; write "
+                f"that part of the program without '{capability}', or {_DESCRIBE}"
+            )
+        else:
+            texts.append(
+                f"{needs}, which the controller does not support; run that part of the program "
+                f"on a controller that supports it, or write it without '{capability}'"
+            )
+    return texts
+
+
+def _structured_unknown_tone(lowered: ScheduledKernel) -> _UnknownTones | None:
+    """What format /2 of *lowered* would leave unknown (as
+    ``_walk_structured`` finds it): for a tone's frequency, then its phase,
+    the capability it needs and the first drive or readout at one not known,
+    from the walk the export makes and keeps for the module; None where it
+    knows every tone, or where format /2 is not written for the program,
+    whose export refuses it. A walk that holds more records than the check
+    plays (a loop written out round by round) is too long to tell: None
+    where the check plays the program out against that limit, both
+    capabilities, each with ``("", -1, None)``, where it computes at run
+    time, which the check plays out without it."""
+    if lowered.parameters or (lowered._role is not None and lowered._unbound()):
+        return None
+    generic = lowered._generic or lowered
+    clocks = generic.clocks
+    on_program_clock = clocks is None or (
+        clocks.owners is None and clocks.controllers[0].ratio == 1
+    )
+    if not on_program_clock or generic.fine_delays is not None:
+        return None
+    module = lowered._concrete()
+    try:
+        with lowered._lock:
+            found = module.unknown_tone(lowered.classical != ())
+    except (UnsupportedError, NotImplementedError, OverflowError):
+        return None
+    return list(found) or None
+
+
 def _check_at_export(
     lowered: ScheduledKernel,
     limits: Controller,
@@ -1623,10 +1910,13 @@ def _check_at_export(
 
 def _export_structured(
     lowered: ScheduledKernel, sample_rate_ghz: float | None, emulation: Any, role: Any = None
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], Any]:
     """``export`` in format ``cudaq-pulse.controller/2``; with the *role* of
     a module of list or qudit parameters, its symbols as format /1 gives
-    them."""
+    them. Second, for a tone's frequency, then its phase, where some drive
+    or readout is at one not known before the program runs, the capability
+    that needs and the first such: a list of (capability, kind, line,
+    cycle); None where every tone is known."""
     from . import _clocks
 
     waveforms = _Waveforms()
@@ -1641,7 +1931,7 @@ def _export_structured(
             "delays; export version 1 for this machine"
         )
     slots: list[int] | None = None if role is None else []
-    raw_lines, events, frames, _, _ = _walk_structured(lowered, waveforms, slots)
+    raw_lines, events, frames, unknown, _ = _walk_structured(lowered, waveforms, slots)
     if limits is not None:
         _check_at_export(lowered, limits, clocks, None)
     own = None if clocks is None else clocks.controllers[0]
@@ -1712,7 +2002,7 @@ def _export_structured(
     }
     program["programs"] = {}
     program["bindings"] = {}
-    return program
+    return program, unknown
 
 
 def _on_timesteps(
@@ -2385,11 +2675,16 @@ class _Parts:
         "exported",
         "program",
         "lock",
+        "split",
     )
 
     def __init__(self, lowered: ScheduledKernel, system: Any) -> None:
         self.key = _parts_key(lowered)
-        self.lines, self.events, self.frames, _, _ = _walk(lowered, slots=None)
+        # The export of one controller lists a split loop one group of lines
+        # at a time, as format /2 writes it; its check walks it whole.
+        split: list[int] | None = [] if len(system.controllers) == 1 else None
+        self.lines, self.events, self.frames, _, _ = _walk(lowered, slots=None, split=split)
+        self.split = bool(split and split[0])
         self.owners, _ = system._owners(self.lines)
         self.parts: list[list[int]] | None
         self.scanned: _Scanned | None
@@ -2434,6 +2729,11 @@ class _Parts:
 
     def _checked(self, lowered: ScheduledKernel, system: Any, clocks: Any) -> list[str]:
         events = self.events
+        lines, scanned = self.lines, self.scanned
+        if self.split:
+            # A walk of every loop whole, which the checks read in order.
+            lines, events, _, _, _ = _walk(lowered, slots=None)
+            scanned = None
         # The checks count each controller's events in its cycles, in place (a
         # controller on another clock, or timing in steps what is computed at
         # run time): each event's times and its frame updates' and waveform's.
@@ -2452,9 +2752,12 @@ class _Parts:
         # again, where it is given those events and not copies of them. It
         # is not kept past the check: a check made again scans.
         violations: list[str] = system._violations(
-            lowered, self.lines, checked, clocks, (), (), True, None, None, self.scanned
+            lowered, lines, checked, clocks, (), (), True, None, None, scanned
         )
         self.scanned = None
+        # What follows reads the export's events, in the walk's order (a split
+        # loop one group at a time), not those the check read.
+        events = self.events
         if violations:
             self.calls()
             self.lines, self.events, self.frames, self.owners, self.parts = [], [], {}, [], []
@@ -2466,11 +2769,12 @@ class _Parts:
             self.tone_slots = system._shares.flat(system, self.lines, events, lowered)
         role = lowered._role
         if role is not None:
-            plan = role.export_plan
-            if plan is None or len(plan[1]) != len(events):
+            key = _walk_key(lowered, len(system.controllers) == 1)
+            plan = _cached_plan(role, key, events)
+            if plan is None:
                 slots: list[int] = []
                 walked = _walk(lowered, slots=slots)[0]
-                plan = _export_plan(lowered, role, slots, walked, events)
+                plan = _export_plan(lowered, role, slots, walked, events, key)
             self.plan = plan
         count = len(system.controllers)
         self.members = [[] for _ in range(count)]
@@ -2712,6 +3016,8 @@ def _symbols(
 _ExportPlan = tuple[
     list[tuple[dict[str, Any], int, int]],
     list[tuple[dict[str, Any], tuple[str, ...]] | None],
+    # Each event's kind and line (_shape).
+    list[tuple[str, Any]],
 ]
 
 
@@ -2769,12 +3075,21 @@ def _structured_symbols(
     on, as format /1 gives them; an event of a loop's body, those of any of
     its iterations. They come from the module the role compiled; a loop
     that rolls only at this call's values is ``UnsupportedError``."""
-    structured = role.structured
+    segments = lowered.classical != ()
+    # The loops the walk of this call's values walked again with, split at
+    # phase changes they hold back otherwise: the module the role compiled,
+    # whose values are not known, walks with the same. And the walk of an
+    # export, which splits loops by the placement's ties (_walk_key).
+    concrete = lowered._concrete()
+    key = _walk_key(lowered, True)
+    with lowered._lock:
+        promoted = tuple(concrete.rolled_promoted(segments, key))
+    structured = role.structured.get((promoted, key))
     if structured is None:
         with lowered._lock:
-            found = lowered._module.controller_rolled_dependencies()
+            found = lowered._module.controller_rolled_dependencies(segments, list(promoted), key)
         named = _named_dependencies(role, [item for _, _, item in found])
-        structured = role.structured = [
+        structured = role.structured[(promoted, key)] = [
             (_KINDS.get(kind, kind), trips, symbols)
             for (kind, trips, _), symbols in zip(found, named, strict=True)
         ]
@@ -2812,16 +3127,23 @@ def _export_plan(
     slots: Sequence[int],
     lines: Sequence[Mapping[str, Any]],
     events: list[dict[str, Any]],
+    key: Any,
 ) -> _ExportPlan:
-    """What a role's exports share, built once per role from a call's
-    *events*, its *lines* and their runtime-qudit *slots*."""
+    """What a role's exports share, built once per role and walk (*key*,
+    ``_walk_key``) from a call's *events*, its *lines* and their
+    runtime-qudit *slots*: the walk of what the events depend on splits
+    loops as the export's walk does."""
     symbols = _symbol_plan(role, slots, lines)
-    dependencies = role.dependencies
+    dependencies = role.dependencies.get(key)
     if dependencies is None:
         with lowered._lock:
-            found = lowered._module.controller_dependencies()
-        dependencies = role.dependencies = _named_dependencies(role, found)
-    aligned = len(dependencies) == len(events)
+            found = lowered._module.controller_dependencies(key)
+        named = _named_dependencies(role, [item for _, _, item in found])
+        dependencies = role.dependencies[key] = [
+            (kind, line, symbols_of)
+            for (kind, line, _), symbols_of in zip(found, named, strict=True)
+        ]
+    aligned = _aligned(dependencies, events)
     templates: list[tuple[dict[str, Any], tuple[str, ...]] | None] = []
     for index, event in enumerate(events):
         template: dict[str, Any] = {}
@@ -2830,12 +3152,50 @@ def _export_plan(
             if 0 <= line < len(slots) and slots[line] >= 0:
                 template["qudit"] = f"s{slots[line]}"
         if aligned:
-            template.update(dependencies[index])
+            template.update(dependencies[index][2])
         lists = tuple(k for k, v in template.items() if type(v) is list)
         templates.append((template, lists) if template else None)
-    plan: _ExportPlan = (symbols, templates)
-    role.export_plan = plan
+    plan: _ExportPlan = (symbols, templates, _shape(events))
+    role.export_plan[key] = plan
     return plan
+
+
+def _aligned(
+    dependencies: Sequence[tuple[str, int, Any]], events: Sequence[Mapping[str, Any]]
+) -> bool:
+    """Whether each event takes what the event of the walk in its place
+    depends on: the same kind of event, on the same line (none: -1 in the
+    walk, ``None`` in the export)."""
+    return len(dependencies) == len(events) and all(
+        kind == event["kind"]
+        and (kind not in _ON_LINE or line == event["line"] or (line < 0 and event["line"] is None))
+        for (kind, line, _), event in zip(dependencies, events, strict=True)
+    )
+
+
+def _shape(events: Sequence[Mapping[str, Any]]) -> list[tuple[str, Any]]:
+    """Each event's kind and line: what a role's plan is laid out by."""
+    return [(event["kind"], event["line"]) for event in events]
+
+
+def _cached_plan(role: Any, key: Any, events: Sequence[Mapping[str, Any]]) -> _ExportPlan | None:
+    """The plan of *role* for walk *key*, if laid out as *events* are."""
+    plan: _ExportPlan | None = role.export_plan.get(key)
+    if plan is None or len(plan[1]) != len(events):
+        return None
+    # Each event's kind and line, compared in place: nothing built per export.
+    for (kind, line), event in zip(plan[2], events, strict=True):
+        if kind != event["kind"] or line != event["line"]:
+            return None
+    return plan
+
+
+def _walk_key(lowered: ScheduledKernel, split: bool) -> Any:
+    """What the walk of an export of *lowered* splits loops by: ``None`` for
+    a walk that splits none, else its ties (``_tied``; none: empty)."""
+    if not split:
+        return None
+    return _tied(lowered) or ((), ())
 
 
 # ── Checks ───────────────────────────────────────────────────────────────────

@@ -260,8 +260,8 @@ def _trace_condition(*args: Any, **kwargs: Any) -> Any:
 def _load_pulse_functions() -> None:
     from .. import ops
 
-    # Every op a kernel calls by name, those without a row too (acquire and
-    # get_coupling_line, which _emit_pulse_call hands over, and
+    # Every op a kernel calls by name, those without a row too (acquire,
+    # call and get_coupling_line, which _emit_pulse_call hands over, and
     # round_duration, which it computes while tracing).
     loaded = {getattr(ops, name): name for name in KERNEL_OPS}
     loaded[ops.round_duration] = "round_duration"
@@ -4335,6 +4335,11 @@ class PulseIREmitter:
                     return line.value, tone.value
                 lines.log.append((fname, call_args[0]))
                 line_op = True
+                if getattr(self.b, "_arm_lines", None) is not None:
+                    # A first fetch from the first if on (_arm_lines).
+                    from ._arm_lines import first_fetch
+
+                    first_fetch(self, (call_args[0].vid, fname), fname)
             self._acquired[0] += 1
 
         if value_count == -1:
@@ -4370,7 +4375,8 @@ class PulseIREmitter:
                             raise no_broadcast_line(len(call_args))
                         from ._emit_errors import arity_error
 
-                        raise arity_error(fname, value_count, attr_names, len(call_args))
+                        # A waveform asked for by its area (kernel/_area.py) comes here.
+                        return arity_error(fname, value_count, attr_names, call_args, self)
                     optional = (last, call_args[-1])
                     call_args = call_args[:-1]
             # Operands must have their op's types. A line or tone read from a
@@ -4800,12 +4806,14 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
     bound = _bound(fn, args, kwargs)
     if bound.kwargs:
         keywords = dict(bound.kwargs)
+        if getattr(fn, "__name__", None) in ("move", "get_move_line", "call"):
+            # Every keyword of call is a value of the definition, tone= too
+            # (kernel/_definition_calls.py); move takes no tone.
+            from ._moves import Keywords
+
+            return [*bound.args, Keywords(keywords)]
         tone = keywords.pop("tone", None)
         if keywords:
-            if getattr(fn, "__name__", None) in ("move", "get_move_line"):
-                from ._moves import Keywords
-
-                return [*bound.args, Keywords(keywords)]
             if "line" in keywords and getattr(fn, "__name__", None) in _ACQUIRES:
                 # line= where no line has a name, transition or Rabi scale
                 # (_named_lines takes line= before the call binds where one
@@ -4813,10 +4821,10 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
                 from .._named_lines import LineKeywordError
 
                 raise LineKeywordError(fn.__name__, list(bound.args), keywords["line"])
-            raise CompilationError(
-                f"{getattr(fn, '__name__', fn)}: keyword-only parameters",
-                code="wrong_argument",
-            )
+            # A waveform constructor's area=, tone= and qudit= (kernel/_area.py).
+            from ._area import keyword_only
+
+            return keyword_only(fn, bound)
         return list(bound.args) if tone is None else [*bound.args, tone]
     return list(bound.args)
 

@@ -915,7 +915,9 @@ def test_a_branch_on_each_of_many_qudits_is_walked_in_linear_time():
 
         runs[n] = run
     timings = native_seconds_each(
-        runs, methods=("controller_events", "controller_program"), repeats=3
+        runs,
+        methods=("controller_events", "controller_program", "controller_program_split"),
+        repeats=3,
     )
     # 8x the branches: 8x the time when linear, 64x when quadratic.
     assert timings[512] < 24 * timings[64], timings

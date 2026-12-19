@@ -708,6 +708,10 @@ def _decode(code: CodeType) -> DecodedCode:
     in_genexpr = code.co_name == "<genexpr>" and bool(code.co_flags & _CO_GENERATOR)
     drop_pop = False
     next_protected = 0
+    # Where a try body or a with statement starts, in order: each
+    # instruction tests only the next of them.
+    marks = sorted({*protected, *with_starts})
+    next_mark = 0
 
     out: list[list[Any]] = []
     positions: list[Position | None] = []
@@ -739,22 +743,25 @@ def _decode(code: CodeType) -> DecodedCode:
                 continue
             cleanup = 0
 
-        marked = len(out)
-        while next_protected < len(protected) and protected[next_protected] <= off:
-            next_protected += 1
-            notes[len(out)] = ("try",)
-            out.append([UNSUPPORTED, _TRY_MESSAGE])
+        if next_mark < len(marks) and marks[next_mark] <= off:
+            while next_mark < len(marks) and marks[next_mark] <= off:
+                next_mark += 1
+            marked = len(out)
+            while next_protected < len(protected) and protected[next_protected] <= off:
+                next_protected += 1
+                notes[len(out)] = ("try",)
+                out.append([UNSUPPORTED, _TRY_MESSAGE])
 
-        if off in with_starts and len(out) == marked:
-            # Refuse a with statement where its expression starts, not at the
-            # opcode that enters the manager: the expression's side effects
-            # would run first, and its errors would be the ones the user sees.
-            # (The body's own marker, above, is the one when a try body begins
-            # with the statement.) A jump to the statement lands on the marker,
-            # for index_at was set before it.
-            notes[len(out)] = ("try",)
-            out.append([UNSUPPORTED, _TRY_MESSAGE])
-            positions.append(with_starts[off])
+            if off in with_starts and len(out) == marked:
+                # Refuse a with statement where its expression starts, not at the
+                # opcode that enters the manager: the expression's side effects
+                # would run first, and its errors would be the ones the user sees.
+                # (The body's own marker, above, is the one when a try body begins
+                # with the statement.) A jump to the statement lands on the marker,
+                # for index_at was set before it.
+                notes[len(out)] = ("try",)
+                out.append([UNSUPPORTED, _TRY_MESSAGE])
+                positions.append(with_starts[off])
 
         if name == "PUSH_NULL" and off in iterator_slots:
             # 3.15 runs list(genexpr) inline: a FOR_ITER over the generator,

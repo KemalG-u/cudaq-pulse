@@ -278,13 +278,26 @@ def _events_same_but_rounds(runs: list[dict[str, Any]]) -> None:
 def test_a_loop_whose_lines_move_apart_schedules_1e8_rounds_as_1e3(name):
     # The child finishing within its limits is the bound on memory and time,
     # whether the export writes the loop out, keeps it, or refuses it.
-    big = _same_but_rounds(name, synced=False)[2]
+    runs = _same_but_rounds(name, synced=False)
+    big = runs[2]
     if name == "measured_if":
         # Format /2 writes this loop out once per round, and refuses to write
-        # 1e8 rounds out, at once; its first round is peeled off or not.
+        # 1e8 rounds out, at once. It counts the rounds it would write out:
+        # all but those before, which the export lists one by one where a
+        # change in them is held back (at most 4096).
         assert "refused" in big, big.get("events", [])[:3]
         assert "iterations do not repeat one period apart" in big["refused"]
-        assert re.search(r"this one's (100000000|99999999) iterations", big["refused"])
+        found = re.search(r"this one's (\d+) iterations", big["refused"])
+        assert found and 10**8 - 4096 <= int(found.group(1)) <= 10**8, big["refused"]
+    elif name.startswith("self_held"):
+        # Line 0 drives every 30 cycles and line 1 waits every 25: format /2
+        # writes one loop per line, each of every round but the first that
+        # is peeled off, the same at each number of rounds.
+        assert all("events" in run for run in runs), [run.get("refused") for run in runs]
+        _events_same_but_rounds(runs)
+        loops = [e for e in runs[2]["events"] if e["kind"] == "loop"]
+        assert len(loops) == 2, runs[2]["events"]
+        assert all(loop["trips"] in (10**8, 10**8 - 1) for loop in loops)
 
 
 @pytest.mark.parametrize("name", ["measured_if", "self_held", "self_held_sp"])
@@ -292,14 +305,19 @@ def test_a_loop_synced_every_round_exports_1e8_rounds_as_1e3(name):
     runs = _same_but_rounds(name, synced=True)
     assert all("events" in run for run in runs), [run.get("refused") for run in runs]
     _events_same_but_rounds(runs)
-    (loop,) = [e for e in runs[2]["events"] if e["kind"] == "loop"]
-    assert loop["trips"] in (10**8, 10**8 - 1)
+    # A loop whose rounds stop holding back a change is exported in parts
+    # (once per change, at most 4096 rounds before the last): the last is
+    # the rest of the 1e8 rounds.
+    *_, loop = [e for e in runs[2]["events"] if e["kind"] == "loop"]
+    assert 10**8 - 4096 <= loop["trips"] <= 10**8
 
 
 def test_the_export_writes_out_a_loop_of_a_few_rounds_whose_lines_move_apart():
-    few = _in_a_child("self_held", 1000, synced=False)
+    # Below the bound, the loop format /2 refuses at 1e8 rounds is written
+    # out round by round.
+    few = _in_a_child("measured_if", 1000, synced=False)
     assert "events" in few, few.get("refused")
-    assert sum(e["kind"] == "play" for e in few["events"]) == 1001
+    assert not any(e["kind"] == "loop" and e["trips"] >= 999 for e in few["events"])
 
 
 def _lowered(name: str, rounds: int, unroll: int, schedule: str) -> Any:
@@ -349,6 +367,11 @@ def _flat(name: str, unroll: int, schedule: str) -> list[tuple[Any, ...]]:
 _SCHEDULES = ["asap", "alap", "rcp", "alap_rcp"]
 
 
+def _by_line(events: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    """*events* (``_flat``), each line's in their order."""
+    return sorted(events, key=lambda event: -1 if event[1] is None else event[1])
+
+
 @pytest.mark.parametrize("schedule", _SCHEDULES)
 @pytest.mark.parametrize("name", ["measured_if", "self_held", "self_held_sp"])
 def test_a_loop_whose_lines_move_apart_kept_schedules_as_unrolled(name, schedule):
@@ -357,10 +380,12 @@ def test_a_loop_whose_lines_move_apart_kept_schedules_as_unrolled(name, schedule
     # phase too up to the sync after the loop. (After it a tone the loop set
     # a phase on while a drive held it plays another phase kept than
     # unrolled, on main as here: the tone timing work's.)
+    # The kept loop of self_held and self_held_sp is split: format /1 lists
+    # each line's rounds in turn, so each line's events are compared.
     kept = _flat(name, 0, schedule)
     unrolled = _flat(name, 10**6, schedule)
     after = max(i for i, event in enumerate(kept) if event[0] == "sync")
-    assert kept[:after] == unrolled[:after]
+    assert _by_line(kept[:after]) == _by_line(unrolled[:after])
     assert [e[:5] for e in kept[after:]] == [e[:5] for e in unrolled[after:]]
 
 
@@ -416,7 +441,7 @@ def k(qs):
 
 @pytest.mark.level3
 @pytest.mark.parametrize("name", sorted(_WRITTEN_OUT))
-def test_the_export_writes_out_what_main_writes_out(name):
+def test_the_export_writes_out_only_the_lines_that_do_not_repeat(name):
     import cudaq_pulse as pulse
 
     from tests._handles import ladder_target
@@ -442,8 +467,10 @@ def test_the_export_writes_out_what_main_writes_out(name):
     def count(items: list[dict[str, Any]]) -> int:
         return sum(1 + (count(e["body"]) if e["kind"] == "loop" else 0) for e in items)
 
-    # At run time 5 events a round, past the bound; nested, the inner loop's
-    # 3 events a round written out twice, in the outer round peeled off and
-    # in the outer loop's body, with a sync after each and the loop and the
-    # drive after it.
-    assert count(events) == (5 * 1_000_000 if name == "run_time" else 6 * 750_000 + 4)
+    # At run time, the readout line and the drive line its branch changes
+    # are written out, 3 events a round, past the bound, and line 1 (2
+    # events a round, another period) is a loop of its own. Nested, the
+    # inner loop's lines move by periods of their own: each line is a loop
+    # of its own, in the outer round peeled off and in the outer loop's
+    # body, so nothing is written out.
+    assert count(events) == (3 * 1_000_000 + 3 if name == "run_time" else 15)

@@ -129,8 +129,10 @@ class _Role:
         self.used: tuple[int, ...] = ()
         self.every: tuple[int, ...] = ()
         self.program_id = ""
-        # The symbols each exported event's fields depend on, once exported.
-        self.dependencies: list[dict[str, list[str]]] | None = None
+        # By the walk of an export (controller._walk_key: a placement's
+        # ties), each exported event's kind and line (-1: none) and the
+        # symbols its fields depend on, once exported.
+        self.dependencies: dict[Any, list[tuple[str, int, dict[str, list[str]]]]] = {}
         # The qudits a call uses, by its carriers (at most _PLACEMENTS).
         self.placed: dict[tuple[int, ...], tuple[int, ...]] = {}
         # A call without float values is its carriers and quantum system: its view,
@@ -139,10 +141,16 @@ class _Role:
         # The module with a placement's carriers bound and its float
         # arguments kept, for simulations (the latest _PLACED_MODULES).
         self.modules: dict[tuple[tuple[int, ...], QuantumSystem], Any] = {}
-        # What every export shares, built by the first (controller._export_plan).
-        self.export_plan: Any = None
-        # The format /2 export's: each event's kind, trips and symbols.
-        self.structured: list[tuple[str, int, dict[str, list[str]]]] | None = None
+        # By the walk of an export, what every export walked so shares, built
+        # by the first (controller._export_plan).
+        self.export_plan: dict[Any, Any] = {}
+        # The format /2 export's: each event's kind, trips and symbols, by
+        # the loops its walk walked again with and the walk of an export
+        # (controller._structured_symbols).
+        self.structured: dict[
+            tuple[tuple[tuple[int, str, int], ...], Any],
+            list[tuple[str, int, dict[str, list[str]]]],
+        ] = {}
 
     def __reduce__(self) -> tuple[Any, ...]:
         # Without what its calls made, which holds native modules.

@@ -97,13 +97,15 @@ __all__ = [
 
 
 class NoQuantumSystemError(NoProcessQuantumSystemError):
-    """A kernel was called without qudit handles and was not compiled for a
-    quantum system, so it has no quantum system to run on. The process quantum system is never used
-    for a kernel call."""
+    """A kernel was called without qudit handles, reads none from its globals
+    or closures, and was not compiled for a quantum system, so it has no
+    quantum system to run on. The process quantum system is never used for a
+    kernel call."""
 
 
 class QuantumSystemMismatchError(PulseError, RuntimeError):
-    """A kernel call mixes handles of different quantum systems, or of an unpinned one."""
+    """A kernel call mixes handles of different quantum systems, passed or read
+    from the kernel's globals and closures, or of an unpinned one."""
 
 
 _public_name(NoQuantumSystemError, QuantumSystemMismatchError)
@@ -499,6 +501,10 @@ class QuantumSystem:
     # What a kernel whose qudits are runtime parameters depends on, made by
     # the first such kernel (_programs._structure).
     _structure: str | None = None
+    # The calibration definitions, as (name, text) pairs: part of what a
+    # compiled kernel that calls one reads (kernel/_definition_calls.py), so
+    # of the keys of its caches. Empty for a system without definitions.
+    _definitions_key: tuple[tuple[str, str], ...] = ()
 
     def __init__(
         self,

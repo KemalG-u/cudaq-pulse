@@ -120,6 +120,9 @@ for policy in POLICIES:
         case(f"{name}_{policy}", compiled.lower(Q[0], Q[1]).mlir("pulse"))
 
 # asap and rcp peel the first iteration of the feedback loop off.
+# The drive of drifts moves by its own length, then by the readout's: asap
+# rolls each part into a loop of its own with one iteration between (3
+# readouts), and alap, rcp and alap_rcp roll the two parts (2).
 # CHECK-LABEL: // CASE: feedback_asap{{$}}
 # CHECK-COUNT-3: pulse.readout{{ }}
 # CHECK-NOT:   pulse.readout{{ }}
@@ -127,7 +130,7 @@ for policy in POLICIES:
 # CHECK-COUNT-6: pulse.readout{{ }}
 # CHECK-NOT:   pulse.readout{{ }}
 # CHECK-LABEL: // CASE: drifts_asap{{$}}
-# CHECK-COUNT-12: pulse.readout{{ }}
+# CHECK-COUNT-3: pulse.readout{{ }}
 # CHECK-NOT:   pulse.readout{{ }}
 # CHECK-LABEL: // CASE: answered_asap{{$}}
 # CHECK-COUNT-1: pulse.readout{{ }}
@@ -140,7 +143,7 @@ for policy in POLICIES:
 # CHECK-COUNT-5: pulse.readout{{ }}
 # CHECK-NOT:   pulse.readout{{ }}
 # CHECK-LABEL: // CASE: drifts_alap{{$}}
-# CHECK-COUNT-1: pulse.readout{{ }}
+# CHECK-COUNT-2: pulse.readout{{ }}
 # CHECK-NOT:   pulse.readout{{ }}
 # CHECK-LABEL: // CASE: answered_alap{{$}}
 # CHECK-COUNT-1: pulse.readout{{ }}
@@ -153,7 +156,7 @@ for policy in POLICIES:
 # CHECK-COUNT-6: pulse.readout{{ }}
 # CHECK-NOT:   pulse.readout{{ }}
 # CHECK-LABEL: // CASE: drifts_rcp{{$}}
-# CHECK-COUNT-12: pulse.readout{{ }}
+# CHECK-COUNT-2: pulse.readout{{ }}
 # CHECK-NOT:   pulse.readout{{ }}
 # CHECK-LABEL: // CASE: answered_rcp{{$}}
 # CHECK-COUNT-6: pulse.readout{{ }}
@@ -166,7 +169,7 @@ for policy in POLICIES:
 # CHECK-COUNT-5: pulse.readout{{ }}
 # CHECK-NOT:   pulse.readout{{ }}
 # CHECK-LABEL: // CASE: drifts_alap_rcp{{$}}
-# CHECK-COUNT-1: pulse.readout{{ }}
+# CHECK-COUNT-2: pulse.readout{{ }}
 # CHECK-NOT:   pulse.readout{{ }}
 # CHECK-LABEL: // CASE: answered_alap_rcp{{$}}
 # CHECK-COUNT-6: pulse.readout{{ }}

@@ -455,13 +455,14 @@ def test_a_length_off_its_controllers_grid_fails_to_compile_naming_the_line_and_
     qpu = _mixed()
     with pytest.raises(ControllerLimitError) as caught:
         pulse.compile(off_grid, quantum_system=qpu).lower(qpu.qudits[0])
-    drive, wait = caught.value.violations
+    # The wait of 5 lasts the 3 timesteps that cover it; the drive's
+    # length is refused.
+    (drive,) = caught.value.violations
     assert drive == (
         "line d0 moves in timesteps of 2 cycles; 41 cycles isn't a whole number of "
         "timesteps (the drive at cycle 0; pulse.round_duration(line, 41) gives 42, or "
         "40 rounding down)"
     )
-    assert wait.startswith("line d0 moves in timesteps of 2 cycles; 5 cycles isn't")
     with pytest.raises(ControllerLimitError, match="line d2 moves in timesteps of 4 cycles"):
         pulse.compile(off_grid, quantum_system=qpu).lower(qpu.qudits[2])
 

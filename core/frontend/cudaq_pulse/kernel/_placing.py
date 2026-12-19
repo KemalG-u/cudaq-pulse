@@ -9,8 +9,10 @@ the first such kernel.
 from __future__ import annotations
 
 import threading
+import weakref
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from functools import partial
+from typing import TYPE_CHECKING, Any, cast
 
 from .._device import Qudit, Register
 from .._errors import InvalidTypeError, _hide
@@ -24,7 +26,6 @@ from ._kernel import (
     _Dispatcher,
     _Entry,
     _execute,
-    _no_device,
     _passed_twice,
     _pin_mismatch,
     _QuditTwiceError,
@@ -109,7 +110,7 @@ class _Placing(_Dispatcher):
             return pin
         if found is not None:
             return found
-        raise _no_device(kernel.__name__)
+        return self._captured(kernel)
 
     def _key(self, target: QuantumSystem, values: tuple[Any, ...]) -> Any:
         kernel = self.kernel
@@ -145,8 +146,27 @@ class _Placing(_Dispatcher):
 
                     return _entry_for(entry, target)
                 return entry
+            if kernel._capture is not None:
+                # Only a kernel that read its quantum system pays for this.
+                settled = self._settle(kernel, values, target)
+                if settled is not target:
+                    target = settled
+                    key = self._key(target, values)
+                    entry = self._entries.get(key)
+                    if entry is not None and entry.guard.check():
+                        if target._drift:
+                            from ..quantum_systems.drift import _entry_for
+
+                            return _entry_for(entry, target)
+                        return entry
             entry = kernel._specialize(values, target, self.options)
             self.misses += 1
+            if "_key" not in vars(self) and getattr(
+                type(entry.lowered.generic), "_definition_calls", False
+            ):
+                # A kernel that calls definitions runs the system's own: from
+                # now on its programs are keyed by them too.
+                self._key = partial(_keyed_by_definitions, weakref.ref(self))  # type: ignore[method-assign]
             # Tracing may have made float parameters static.
             key = self._key(target, values)
             if target._drift:
@@ -174,6 +194,17 @@ class _Placing(_Dispatcher):
         if entry.runtime:
             return entry.lowered._with_values(kernel._runtime_values(values, entry.runtime))
         return entry.lowered
+
+
+def _keyed_by_definitions(
+    held: weakref.ref[_Placing], target: QuantumSystem, values: tuple[Any, ...]
+) -> Any:
+    """``_Placing._key`` of a kernel that calls definitions: with the
+    system's definitions, which its programs run. The dispatcher is held
+    weakly: its own ``_key`` would otherwise keep it alive in a cycle."""
+    # Alive: it is the dispatcher looking itself up.
+    dispatcher = cast("_Placing", held())
+    return (type(dispatcher)._key(dispatcher, target, values), target._definitions_key)
 
 
 def _relocate(

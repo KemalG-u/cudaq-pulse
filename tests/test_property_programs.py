@@ -291,6 +291,33 @@ def test_every_pass_list_keeps_the_simulated_state_under_each_policy(drawn, poli
     )
 
 
+# The example the test above shrank to: fused drives held a length without a
+# start, which pulse-verify reads as a scheduled operation without a start.
+_THREE_FUSED_DRIVES = """\
+def program(q0):
+    d0 = get_drive_line(q0)
+    drive(d0, square(8, 0.05))
+    drive(d0, square(8, 0.05))
+    drive(d0, square(8, 0.05))
+"""
+
+
+@pytest.mark.parametrize(
+    "passes",
+    [
+        (pulse.Pass.FUSE_PULSES, pulse.Pass.VERIFY),
+        (pulse.Pass.FUSE_PULSES, pulse.Pass.HOIST_LOOP_INVARIANTS, pulse.Pass.VERIFY),
+    ],
+)
+@pytest.mark.parametrize("policy", POLICIES)
+def test_fused_drives_stay_unscheduled_until_the_schedule(policy, passes):
+    kernel = _kernel(_THREE_FUSED_DRIVES)
+    _assert_same_state(
+        _simulated(kernel, (0,), schedule=policy, passes=()),
+        _simulated(kernel, (0,), schedule=policy, passes=passes),
+    )
+
+
 _RESULT = re.compile(r"(%[\w#]+) = pulse\.readout ")
 _IS_SET = re.compile(r"(%[\w#]+) = pulse\.is_set (%[\w#]+)")
 _IF = re.compile(r"scf\.if (%[\w#]+)")

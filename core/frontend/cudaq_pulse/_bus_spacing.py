@@ -53,9 +53,22 @@ def spaced(
     spacing (``compiler.with_line_delays``)."""
     try:
         return _held_back(module, controllers, target, schedule_args)
-    except CompilationError:
-        if schedule_args[0] not in _LATE or _scheduled_again(module, checked_per_call):
+    except CompilationError as error:
+        if schedule_args[0] not in _LATE:
             raise
+        if _scheduled_again(module, checked_per_call):
+            if "classical.submit" in module.print():
+                raise
+            # A call of the program schedules it again from its ops, which
+            # would lose the waits that spacing from the end places.
+            raise CompilationError(
+                f"{error}. Under {schedule_args[0]!r} a program that takes values or qudits when "
+                "called (a float argument of the kernel, a number a call of a definition names, "
+                "or a qudit bound at each call) is spaced "
+                "only by holding updates back, which does not settle here; compile it with "
+                "schedule='asap' or 'rcp', or space the updates with waits or syncs",
+                code="limit_exceeded",
+            ) from None
         found = _from_the_end(module, controllers, target, schedule_args)
         if found is None:
             raise
@@ -133,6 +146,20 @@ def _from_the_end(
     return None
 
 
+def _one_call(spans: Sequence[int], op: int, other: int, apart: Sequence[int] = ()) -> bool:
+    """Whether ops *op* and *other*, two of them, are in one call that
+    ``with_holds`` held back whole (*spans*: each call's first op and count;
+    *apart*: the numbers of a call's changes written in place, each held
+    on its own)."""
+    if op == other or op in apart or other in apart:
+        return False
+    for index in range(0, len(spans), 2):
+        first, count = spans[index], spans[index + 1]
+        if first <= op < first + count:
+            return first <= other < first + count
+    return False
+
+
 def _held_back(
     module: Any,
     controllers: Sequence[Controller],
@@ -149,12 +176,13 @@ def _held_back(
     places them, and can change which later pulses are updates (a retuned
     tone gains phase over the delay), so each round checks the whole
     program again. *module* itself when nothing clashes; a
-    ``CompilationError`` when an update cannot move or the rounds do not
-    settle."""
+    ``CompilationError`` when an update cannot move, moves with the update
+    before it (a call is held back whole, its pulses kept at their places in
+    it), or the rounds do not settle."""
     clock = target.clock_ghz
     cycles = _bus_cycles(controllers, clock)
     holds: dict[int, int] = {}
-    last: tuple[int, int] | None = None
+    last: tuple[int, int, int, int] | None = None
     for _ in range(MAX_ROUNDS):
         # Scheduled again from the same module, with its ops numbered.
         current = module.with_holds(holds, *schedule_args)
@@ -173,15 +201,32 @@ def _held_back(
             return current if holds else module
         index, event, need, previous = first
         op = ids[event["index"]]
-        if op < 0 or last == (op, event["start_cycles"]):
+        start, gap = event["start_cycles"], event["start_cycles"] - previous["start_cycles"]
+        before = ids[previous["index"]]
+        if op < 0 or (last is not None and last[:2] == (op, start)):
             raise CompilationError(
                 f"Controller.space_updates: the {event['kind']} on line {event['line']} at "
-                f"{event['start_cycles']} cannot be held back to space update bus {index}, "
+                f"{start} cannot be held back to space update bus {index}, "
                 f"{need} cycles after the {previous['kind']} on line {previous['line']} at "
                 f"{previous['start_cycles']}; space them with a wait or a sync",
                 code="limit_exceeded",
             )
-        last = (op, event["start_cycles"])
+        # Held back, it took the update before it along, both in one call
+        # held back whole: holding it again would not space them.
+        if (
+            last is not None
+            and last == (op, last[1], gap, before)
+            and _one_call(current.held_calls(), op, before, current.written_in_place())
+        ):
+            raise CompilationError(
+                f"Controller.space_updates: spacing the updates of the update buses did not "
+                f"settle: the {event['kind']} on line {event['line']} at {start}, held back "
+                f"to space update bus {index}, moves with the {previous['kind']} on line "
+                f"{previous['line']} {gap} cycles before it (one call holds both); space them "
+                f"with a wait or a sync",
+                code="limit_exceeded",
+            )
+        last = (op, start, gap, before)
         holds[op] = holds.get(op, 0) + need
     raise CompilationError(
         f"Controller.space_updates: spacing the updates of the update buses did not settle "

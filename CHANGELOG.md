@@ -13,6 +13,67 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **A kernel runs a calibration definition by name: `call("cz", aux, data,
+  amplitude=0.21, plateau=62)`.** The call fetches the lines the definition
+  plays on, as `get_drive_line`, `get_readout_line` and `get_coupling_line`
+  fetch them, for the lines the control system has of each qudit, and runs
+  the definition as one unit: the program is the one `pulse.load` gives for
+  a module that calls the definition by hand, under every policy, in rolled
+  loops and in arms of a branch on a measurement, under resource limits and
+  on delayed lines. It returns the definition's measurements. A number a
+  call gives is a value of the program named after its qudits, the
+  definition and the value (`X2__D4.cz.amplitude`), which `rebind` changes
+  by that name; a length (an `i64`, or an `f64` the definition waits or
+  plays for) is put in, and its `rebind` compiles the kernel again. A float
+  argument of the kernel keeps its name, also where the definition takes it
+  as a length, and a number computed from it is named after the call; a
+  length is a whole number of cycles. Two calls that give one name different
+  numbers, or one name to two values, are refused, naming both, and so is a
+  call whose value changes with a loop variable. Such a program pickles (as
+  a pickle earlier versions do not read); `rebind_definitions` refuses it,
+  as its calls are written out. A compiled kernel that calls a definition is
+  compiled again for a system with other definitions. New example
+  `transmon/transmon_surface17_flux_cz_call.py`; the calibration guide has a
+  section on it.
+
+- **A kernel takes its quantum system from the handles it reads.** A kernel
+  that reads qudit handles, or a quantum system, from a global or a closure
+  (`system.qudits[0]` with `system = pulse.systems.transmon_surface17()` a
+  global) runs on that quantum system when called without handles, as if the
+  handles had been passed: `rabi()`, `rabi.lower()` and `pulse.compile(rabi)`
+  no longer raise `NoQuantumSystemError`. The global is read at each call, so
+  bound to another quantum system (another drift age too), or to a helper
+  that reads another's handles, it moves the next call there, compiled once
+  for it; a call that finds every value it read before searches nothing. A call without handles to a kernel that reads handles of two
+  quantum systems raises `QuantumSystemMismatchError`, naming both and the
+  global or closure that holds each. A kernel that names a qudit by a handle
+  of a quantum system other than the one it compiles for (the passed
+  handles' or `quantum_system=`'s) raises `QuantumSystemMismatchError` too,
+  naming both, where it raised `CompilationError` before. A kernel that
+  passes handles as arguments compiles and runs as before, with no added
+  work.
+- **Ask for a rotation: `area=` on the waveform constructors.**
+  `gaussian`, `square`, `drag`, `cosine`, `tanh_ramp`, `gaussian_square`,
+  `custom` and `custom_samples` take `area=`, a rotation in radians on the
+  transition of `tone=` (`d.tone`, `d.tones[(1, 2)]`), and solve the numbers
+  not given from the qudit's Rabi rate: with a duration, the amplitude; with
+  an amplitude, the shortest whole-cycle length under it, the amplitude then
+  trimmed; with neither, the shortest pulse whose spectrum stays within 1% of
+  its area from the qudit's anharmonicity out, within the controller's
+  `max_amplitude`. `gaussian(40 * pulse.ns, area=math.pi, tone=d.tone)` on
+  `transmon_surface17` qudit 0 is its shipped X. The waveform holds the
+  solved numbers, so prints, exports (unchanged formats), arithmetic and
+  measured `if`s see an ordinary waveform; a float argument as the area is a
+  runtime value, and a sweep compiles once, its length too when solved
+  (rounded up to whole cycles in the module). Driven at another tone or on a
+  line of another rate of its qudit, the waveform is scaled to make the same
+  rotation there; driven on another qudit's line it is refused, and `qudit=`
+  picks the qudit on a broadcast line whose qudits' rates differ. `Drive.rabi_rate_rad_per_ns`
+  gives the rate a drive's amplitude makes, which the solver integrates
+  along the envelope, and `DragPulse(area_rad=...)` tunes a calibration to
+  its own rotation, a per-gate residual on top of the qudit's rate, which
+  system files write when it is set. See "Ask for a rotation" in the
+  operations guide.
 - **A simulation scaling benchmark, `benchmarks/simulation/simulate_scaling.py`.**
   It times `pulse.simulate` on the CPU backend against the number of qudits,
   the levels per qudit, the program's rounds and the shots, at one pinned
@@ -1930,8 +1991,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   round took about 22 us and 2.5 KB a round and was refused past 2,000,000
   records; violations past 10,000 are built when read, as for any program.
   The check walks every execution, up to the 2,000,000 records above,
-  where the check of the other limits does (as the slew check of a drive
-  line does for a loop that changes a tone), and where the coupling lines'
+  where the check of the other limits does (as for a controller that blocks
+  on calls), and where the coupling lines'
   rounds cannot be read from a few of them: a loop's rounds overlap in time
   on a coupling line, another pulse on the line plays while its later
   rounds run, a loop moves a coupling line by other than whole timesteps or
@@ -2176,6 +2237,48 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   simulator is unchanged.
 
 ### Changed
+
+- **`pulse.load` refuses an `f64` value that sets a length and is not a whole
+  number of cycles.** `values={"g": 12.5}` for a value a definition waits
+  for was truncated to 12 cycles by the definition; it is now refused,
+  naming the value, as a kernel's `call` refuses it. A `rebind` of such a
+  value is checked the same way.
+- **A kept loop whose lines repeat at different periods stays rolled in
+  format `/2`.** When nothing in a loop's body orders one group of its lines
+  against another (no sync, shared tone, or readout or value one reads from
+  the other), the groups share no hardware (one physical line, one
+  detector, the links of one processor) and they move by different periods
+  on a control system of one controller, format `/2` writes
+  one `loop` event per group, one after the other, each with its own
+  `period_cycles`, where it wrote every round out. Format `/1` lists each
+  group's rounds in turn, as it lists two loops written one after the other,
+  so `unroll()` still gives format `/1` exactly; each line's events, times
+  and phases are the same as before. A loop of 1e8 rounds whose drive line
+  drives every 30 cycles while another line idles every 25 wrote 3e8
+  events; it now exports a handful at once, on a controller without
+  `max_instructions` (one with it still counts every round of such a loop
+  when the program compiles and exports). Tones and branches keep the
+  numbers the whole loop gave them. A loop of one group, or whose groups
+  share a period, exports as before; one whose lines share hardware, or on
+  a system of several controllers, is written out as before, within the
+  bound of 4,194,304 events format /2 now sets.
+- **The CPU backend adapts its step on large registers.** Without a
+  `dt_ns`, a register too large to keep its RK4 maps (more than 4 levels in
+  all) takes Dormand-Prince 5(4) steps where they cost less than the fixed
+  default step: each step is held to an error of at most 1e-12 plus 1e-10
+  times the state's largest entry, starts from the default step, and ends on
+  the edges of pulses and of the clock cycles they play in. Where the
+  adaptive steps cost more than fixed ones, over their last six, the
+  simulation goes back to fixed steps from the next point of their grid.
+  Small registers keep their kept maps, flat stretches their exact
+  propagators, and a given `dt_ns` its fixed steps; `simulate_map` keeps
+  the fixed default step for every state, so that its map is the same
+  whether its states run in batches or one at a time. Measured on CI
+  (Linux x86-64, py3.12) against main: a pumped `cat_chain:1` hold of
+  300 ns, 6.66 s to 0.25 s (error against a 0.01 ns reference 1.2e-11);
+  `examples/cat/stabilized_cat.py` 36.0 s to 1.76 s; the cat tab of the
+  simulation size tutorial at 80 levels 14.0 s to 0.32 s; the flux CZ
+  tutorial unchanged.
 
 - **A controller description reports every problem at once, each at its
   key and line.** A bad value stopped the reading at the first one, without
@@ -3394,6 +3497,63 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`fuse_pulses` no longer leaves a fused drive half scheduled.** Fusing
+  drives before the schedule gave the fused drive a length but no start, so
+  `verify` or `hoist_loop_invariants` after it failed with "a scheduled
+  operation needs start_cycles". The fused drive is now unscheduled like
+  the drives it replaces. On a scheduled program, two drives fuse only
+  where the second starts as the first ends: one pulse would play through
+  a gap between them.
+- **Loops of 10^9 rounds schedule in constant time under `rcp` and
+  `alap_rcp` as well.** A loop around one that states its period, on two
+  controllers, was walked round by round under the rcp policies (41 s at
+  10,000 rounds, with four ops written out per round): lines that move by
+  periods of their own were not grouped under resources on several
+  controllers, and a group that repeats only every few rounds was regrouped
+  by the wrong count. A loop whose lanes settle only after a drive held
+  before it ends is now compared again after 1, 2, 4, ... more rounds,
+  instead of being walked to its end. A measured if in an inner loop next
+  to a classical call now schedules in constant time under `asap` and
+  `rcp`; under `alap` and `alap_rcp` it is still walked.
+- **A loop scheduled by leaving repeating iterations out gets the schedule,
+  or the refusal, that walking every iteration gets.** Programs with a loop
+  that states its period (`pulse.period_cycles`) could differ: under
+  `alap_rcp` most events of a round moved, a loop in such a round started 6
+  or 8 cycles late, and some programs were refused one way and accepted the
+  other. Ops in a loop inside a round are now held to the round's bound for
+  every iteration left out, a skip over several rounds is checked against
+  the periods it passes, and a branch's results at the end of a loop left
+  out end the schedule where walking ends it. A loop that states its period
+  inside one that states its own keeps both: it was refused unless its
+  rounds were back to back. Loops of 10^8 rounds still schedule in constant
+  time.
+- **Phases undone shift by shift come back to exactly 0 in the export.**
+  Two constant phase shifts before one drive were folded into it as their
+  sum in double. The export counts each phase value rounded once to 2^-128
+  turn, and a sum such as pi / 2 + pi / 2 = pi is one count off the two
+  values' counts, so undoing them one at a time later left a phase of
+  +-2 pi * 2^-128 (1.8e-38) where 0 is right. The memory-gadgets example
+  listed 25 of its 168 phases so. A second shift now folds into a drive
+  only when the sum is exact in those counts, and stays a shift otherwise.
+
+- **A definition scheduled again for a coarser timestep keeps where each
+  line starts.** A timed definition whose first pulse on a line starts some
+  cycles in, with nothing before it on that line, lost that offset in the
+  copy made for a line whose controller starts operations on a coarser
+  grid: called at cycle 8, a gate whose second line first pulses at offset
+  4 played that pulse at 8 on a timestep of 8, not at 16. The copy now
+  starts each line no earlier than its first operation is written, rounded
+  up to the line's grid. A gap between two operations of a line with no
+  wait in it may still close, as it does written out in place.
+
+- **A wait on a line with a coarser timestep lasts whole timesteps.** A
+  wait of a constant length that is not a multiple of its line's grid now
+  lasts the whole timesteps that cover it, in place as in a copy of a
+  definition, so kept calls and the same operations written out agree. A
+  wait of 1 cycle on a grid of 2 lasts 2, where it used to be refused; a
+  first pulse left 1 cycle in and the same gap as a wait of 1 give the same
+  drives.
+
 - **A kernel with its own `schedule=` in an arm of an `if` on another
   controller's readout waits for the outcome to reach its controller.** Its
   block started once the outcome reached the controller that made the
@@ -3495,6 +3655,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   first call that takes IQ points on. A program whose IQ answers choose its
   branches (a measured `if` on a discriminated point) follows the branches
   the corrected points choose, and can follow more of them than before.
+- **A coupling that states its own operator at strength 0 no longer sets
+  the simulation's step.** Its static term is no term, yet the default step
+  and the check of a `dt_ns` passed counted it at the rate the operator
+  turns at: a pumped `cat_chain:1` hold was taken to turn at 1 GHz, and
+  `dt_ns=1.0` warned of it although the result differs from the default
+  step's by 1.2e-11. The default step also leaves out the coupling of a
+  buffer that `CatModel(buffer="eliminated")` leaves out, and so does the
+  check of a `dt_ns` passed: the elimination bounds its own steps and takes
+  a given step only as a further bound. Where a pulse on a coupling line gives a
+  term that turns, at baseband or as a pump's kept half, which turns at
+  `|w| - f` and may be faster than the static term, the step where it plays
+  keeps 20 steps per period of that term.
+
+- **The slew check reads a kept loop that sets or turns its tone's phase
+  from five rounds.** A `set_phase`, or a `shift_phase` not folded into the
+  next drive, in a kept loop made the check of `max_slew_per_ns` build one
+  drive per round: 100,002 drives and 1.05 s for 100,000 rounds, and a
+  memory blow-up at 1e8. It now takes each round's phase from the walk's
+  exact turns, as for a loop without them: as many drives at 1e8 rounds as
+  at 1e3, and the violations a walk of every round finds. Where two drives
+  of one line at one frequency, of more than five rounds, touch and turn by
+  different amounts each round (two of its tones, one turned and one not),
+  the step where they touch differs from round to round, and the loop is
+  walked round by round (drives that touch nothing step only from and into
+  idle, and are not): five rounds
+  missed such a violation in the fourth round, also on a loop whose turn is
+  folded into its drive. So is a loop whose phase the walk knows without
+  its exact turns.
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the
@@ -3755,6 +3943,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   It now divides by sqrt(upper) on a ladder's transition (a qudit with a
   carrier per transition keeps 1) and takes the drive scale that
   `drive_amplitude_scale` gives.
+- **A branch on a bit a loop carries waits for the readout it was read
+  from.** A value computed from a measurement and carried to the next
+  round of an `scf.for` (a bit read with `pulse.is_set`, say), or out of
+  the loop, had no time of its own, so a drive conditioned on it was placed
+  as if the bit were known at once: under asap, the drive of round k of a
+  loop that reads out for 64 cycles started at 40 * k, before the readout
+  of the round before ended at 64 * k. It now waits for that readout's end
+  and the feedback latency under every policy, as it does when the
+  measurement itself is carried.
 - **`OscillatorModel` and `TransmonModel` document their own energies.**
   Their `energies_hz` showed `SimulationModel`'s docstring, which says the
   levels are evenly spaced. Each now states its ladder,
@@ -3873,6 +4070,57 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Before, it started before the outcome, except after a loop whose rounds
   the pass skipped.
 
+- **A drive in a measured if no longer makes a detuned tone unknown.** A
+  tone whose frequency a float parameter shifts (`shift_frequency(d.tone,
+  f)`), followed by a measured if whose arm drives that tone (a conditional
+  reset), lost its frequency and phase after the if. Each later drive on it
+  then needed `runtime_frequency` and `runtime_phase`, so `lower` and
+  `generic.bind` refused the program on a controller without them. A kept
+  loop of such rounds was also exported with its first round peeled off and
+  null tones. Both arms leave the tone at one frequency on one phase line: a
+  drive plays on its tone and changes nothing about it. The phase after the
+  if is now known, and a kept loop of conditional resets stays one loop with
+  each drive's phase and its step per round. Other kept loops whose phases
+  become known but do not step alike from round to round are written out in
+  the `version=2` export, so a controller with `runtime_frequency`,
+  `runtime_phase` and a `max_pulses` limit counts more pulses for them than
+  before. A tone change that starts while one arm may still be driving its
+  tone takes effect at a cycle that depends on the outcome, so its tone's
+  phase stays unknown (except after a phase shift, or a phase set on a tone
+  at its own frequency) while its frequency stays known, so it needs
+  `runtime_phase`; a tone change inside a measured if still needs
+  `runtime_phase`, and `runtime_frequency` too where it changes the
+  frequency. Arms that leave a tone at one frequency but at different phases
+  likewise keep its frequency, so a later phase set after both arms makes it
+  known again. This also applies to a tone at its own frequency, whose later
+  phase was listed for one outcome only. In the `version=2` export, a kept
+  loop moves every round on as its rounds the export walks do; where a tone
+  change in them takes effect after its start (round 0's change starts
+  inside a drive) unlike in the next round, the loop moved that tone on
+  wrongly. Such a loop is now split where its rounds start being held back
+  alike: a round held back alone is listed before the loop, and a loop whose
+  rounds are held back until their start passes a drive's end is listed in
+  two parts, the second from its `first_iteration` (a few rounds: one by
+  one). Each keeps its phases, at a cost that does not grow with the number
+  of rounds; the check `lower` runs splits such a loop the same way instead
+  of playing it out, so a loop of 10**8 rounds lowers and exports in
+  milliseconds. Each split ends the holding of one change, so a loop splits
+  at most once per change in its body, however many rounds it has. A loop
+  whose changes are held back otherwise is written out up to 4096 rounds,
+  and past that leaves the tone's phase null. A kept loop that sets a tone's
+  phase and then retunes it lists its first two rounds before the loop,
+  since round 1 reads the frequency round 0 started at. On a controller
+  without `runtime_frequency` and `runtime_phase`, the `version=2` export
+  now refuses a drive or readout whose tone it does not know, as `version=1`
+  does; a controller that lacks either is refused for export as before.
+  Where that export would write a tone's frequency or phase null, `lower`
+  and the check it runs ask for the capability of each null field the
+  controller lacks (`runtime_frequency` for a frequency, `runtime_phase` for
+  a phase), naming the first drive or readout that needs it, with the
+  message the export refuses it with; a controller with both accepts it as
+  before. A program that computes at run time and whose `version=2` walk
+  holds too many records to tell its tones is refused unless the controller
+  supports both.
 - **`pulse.load(..., values=...)` of a function that holds a coupling line,
   on a controller with limits.** Where the controller stated `supports` or
   `max_amplitude` and a value the function is given turns a tone (or sets

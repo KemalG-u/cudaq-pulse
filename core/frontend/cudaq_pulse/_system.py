@@ -2104,11 +2104,16 @@ class ControlSystem:
         # The indices of the controllers that block on calls.
         _blocking: tuple[int, ...] = field(init=False)
         _shares: ClassVar[Any]
+        _fixed_tones: ClassVar[bool]
     else:
         # False, or with a line that reaches several qudits what writes its
         # programs' exports: the _shared_lines module, or with a broadcast
         # line _broadcast_lines; set only then. Not a field.
         _shares = False
+        # Whether its one controller lacks runtime_frequency or
+        # runtime_phase, so a check reads the version=2 export's tones
+        # (_unknown_in_export); set only then. Not a field.
+        _fixed_tones = False
 
     def __repr__(self) -> str:
         return _non_default_repr(self)
@@ -2281,6 +2286,9 @@ class ControlSystem:
         )
         links: dict[int | str, Link] = {name: link for name, link in self.links.items()}
         one = controllers[0] if single else None
+        if one is not None and one.supports is not None:
+            if any(capability not in one.supports for _, capability in _RUNTIME_TONE):
+                object.__setattr__(self, "_fixed_tones", True)
         # Programs are checked against the system as one controller (or,
         # without controllers, against its lanes only) when that controller
         # plays every line, supports everything, computes nothing, and no
@@ -3297,7 +3305,42 @@ class ControlSystem:
                     need(index, "call" if kind == "submit" else "answer", event)
                 verb = "sends the measurements of" if kind == "submit" else "answers"
                 self._reach(lowered, event, callers, verb, found)
+        if self._fixed_tones and unresolved is None:
+            self._unknown_in_export(lowered, events, lacked, found)
         return found
+
+    def _unknown_in_export(
+        self,
+        lowered: ScheduledKernel,
+        events: Sequence[Mapping[str, Any]],
+        lacked: set[str],
+        found: list[str],
+    ) -> None:
+        """A program the one controller plays without ``runtime_frequency``
+        or ``runtime_phase`` needs it all the same where format /2 writes a
+        tone whose frequency or phase it does not know: a loop that holds
+        back the phase changes of a tone otherwise from round to round, of
+        more rounds than the export walks out, leaves it so. Noted in
+        *found* as the export refuses it, from the walk the export makes and
+        keeps; a capability the check already notes is not noted again."""
+        from .controller import _structured_unknown_tone, _unknown_tone_texts
+
+        supports = self.controllers[0].supports or ()
+        if all(
+            capability in supports or any(f"'{capability}'" in text for text in lacked)
+            for _, capability in _RUNTIME_TONE
+        ):
+            return
+        if not any(event["kind"] in _PLAYED for event in events):
+            return
+        unknown = _structured_unknown_tone(lowered)
+        if unknown is None:
+            return
+        bare = getattr(self._machine, "_bare", False)
+        for text in _unknown_tone_texts(unknown, supports, bare, lacked):
+            if text not in lacked:
+                lacked.add(text)
+                found.append(text)
 
     def _parts(
         self, events: Sequence[Mapping[str, Any]], owners: Sequence[int | None]
@@ -4004,7 +4047,9 @@ def _calibration_data(calibrations: Mapping[Any, Any]) -> list[dict[str, Any]]:
         entry: dict[str, Any] = {"gate": str.__str__(gate)}
         if transition is not None:
             entry["transition"] = list(transition)
-        entry.update(zip(pulse._fields, map(_json_number, pulse._values), strict=True))
+        # A DragPulse without area_rad holds no value for it: written as
+        # before the field.
+        entry.update(zip(pulse._fields, map(_json_number, pulse._values), strict=False))
         data.append(entry)
     return data
 

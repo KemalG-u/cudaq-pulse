@@ -5,15 +5,17 @@
 // known exactly: qudit 3's line moves 32 cycles an inner round and qudit 1's
 // 40, but each outer round places their inner rounds 40 apart. The backward
 // pass skips the first two inner rounds once the last two repeat; the loop
-// is written as when every round is simulated: the first two inner rounds
-// peeled, the last two a loop (rounds 2 to 4), in every outer round and in
-// the last, not every inner round written out.
+// is written as small as the starts of every round simulated allow: in
+// every outer round but the last the inner rounds all move 40 cycles and
+// stay one loop, and in the last only the first round, which moves apart,
+// is written out before a loop of the other three, not every inner round
+// written out.
 // RUN: cudaq-pulse-opt %s "--pulse-schedule-rcp=max-drives=2 max-readouts=1 alap" --pulse-verify | FileCheck %s
 
 // CHECK: scf.for %{{.*}} = %c0 to %c5 step
-// CHECK: scf.for %{{.*}} = %c2{{.*}} to %c4{{.*}} step
+// CHECK: scf.for %{{.*}} = %c0{{.*}} to %c4{{.*}} step
 // CHECK: period_cycles = array<i64: 160, 40>
-// CHECK: scf.for %{{.*}} = %c2{{.*}} to %c4{{.*}} step
+// CHECK: scf.for %{{.*}} = %c1{{.*}} to %c4{{.*}} step
 // CHECK: period_cycles = array<i64: 32>
 module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 1000000, lines = [#pulse.line<drive, qudits = [1], controller = 1>, #pulse.line<drive, qudits = [3], controller = 1>], controllers = [#pulse.controller<grid_cycles = 3>, #pulse.controller<>]>} {
   func.func @kernel() {

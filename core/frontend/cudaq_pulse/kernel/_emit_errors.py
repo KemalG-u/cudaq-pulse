@@ -194,13 +194,17 @@ _WAVEFORM_CONSTRUCTORS = _WAVEFORMS - {"custom"}
 
 
 def arity_error(
-    fname: str, value_count: int, params: tuple[str, ...], count: int
-) -> CompilationError:
-    """The error for op *fname*, which takes *value_count* values and the
-    attributes *params*, given *count* positional arguments."""
+    fname: str, value_count: int, params: tuple[str, ...], call_args: list[Any], em: Any
+) -> tuple[Any, ...]:
+    """Raise the error for op *fname*, which takes *value_count* values and
+    the attributes *params*, given *call_args*; or, for a waveform asked for
+    by its area (``_area.keyword_only``), emit it and return its results."""
+    count = len(call_args)
+    if count and call_args[0].__class__ is _area_call():
+        return (call_args[0].emit(em),)
     if fname in _WAVEFORM_CONSTRUCTORS:
-        return waveform_arity_error(fname, params, count)
-    return CompilationError(
+        raise waveform_arity_error(fname, params, count)
+    raise CompilationError(
         f"{fname}: expected {value_count + len(params)} args, got {count}",
         code="wrong_argument",
     )
@@ -461,14 +465,21 @@ def call_error(
 
 def unknown_op(emitter: Any, fname: str, call_args: list[Any]) -> tuple[Any, ...]:
     """What ``_emit_pulse_call`` does for a name the op table has not:
-    ``"acquire"`` is traced by kernel/_acquire.py; ``"subscript"`` is the
-    read the tracer's loop hands over when Python refused it (a dict keyed
-    by qudit handles read with one of the kernel's qudits gives the handle
-    and its entry, ``_qudit_handles``); any other name is an error."""
+    ``"acquire"`` is traced by kernel/_acquire.py and ``"call"`` by
+    kernel/_definition_calls.py; ``"subscript"`` is the read the tracer's
+    loop hands over when Python refused it (a dict keyed by qudit handles
+    read with one of the kernel's qudits gives the handle and its entry,
+    ``_qudit_handles``); any other name is an error."""
     if fname == "subscript":
         from ._qudit_handles import subscripted
 
         return subscripted(emitter, *call_args)
+    if fname == "call":
+        # call(name, *qudits, **values): its values come last
+        # (``_emitter._bind_positional``).
+        from ._definition_calls import traced
+
+        return traced(emitter, call_args)
     if fname == "acquire":
         # Its arguments are not those of an op table row (kernel/_acquire.py).
         from ._acquire import traced_acquire
@@ -588,3 +599,10 @@ def add_source_note(e: BaseException, heading: str | None = None) -> None:
         e._traced_at = (filename, lineno, text, prog.code.co_name)  # type: ignore[attr-defined]
     except AttributeError:
         pass
+
+
+def _area_call() -> Any:
+    # kernel/_area.py's AreaCall, which only a keyword call loads.
+    from ._area import AreaCall
+
+    return AreaCall
