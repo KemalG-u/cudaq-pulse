@@ -209,7 +209,8 @@ static bool testJumpChecks() {
 
 /// Test only: under CUDAQ_PULSE_TEST_COUNT_SKIPS, read once as the library
 /// loads, how many times the passes left rounds of a loop out in the
-/// function scheduled (a steady loop extrapolated, a jump, a LaneCycle's or
+/// function scheduled (a steady loop extrapolated, a loop whose groups move
+/// by shifts of their own extrapolated to its end, a jump, a LaneCycle's or
 /// the groups' skip), written on the function as `pulse.test_skips`.
 static const bool testCountSkips =
     std::getenv("CUDAQ_PULSE_TEST_COUNT_SKIPS") != nullptr;
@@ -2039,6 +2040,13 @@ struct NoOwnedCounts {};
 /// The most iterations after which a loop's iterations may repeat for the
 /// scheduler to run that many in each (see Scheduler::regroup).
 constexpr int64_t kMostRegrouped = 8;
+/// The most iterations after which a loop's iterations may repeat for the
+/// scheduler to run that many in each, where each group of its carried
+/// values moves by a shift of its own over each run of them and by the same
+/// shifts, iteration by iteration, as in the run before (noteRecent): under
+/// resources, groups that take lanes in turn change each other's shifts
+/// from one iteration to the next and repeat only once the lanes do.
+constexpr int64_t kMostGroupsRegrouped = 16;
 /// The fewest iterations a loop skips when its iterations move by whole
 /// steps of the grids its own ops start on but not of every grid, or its
 /// lanes on several controllers repeat only as times: skipping fewer takes
@@ -2062,7 +2070,7 @@ constexpr int64_t kOwnedRegroupRuns = 4;
 constexpr int64_t kMostRegroupedInAll = 16;
 
 /// The carried times after each of a loop's last iterations simulated, up
-/// to the most two runs of kMostRegrouped iterations compare.
+/// to the most two runs of kMostGroupsRegrouped iterations compare.
 class RecentStates {
 public:
   void push(llvm::ArrayRef<int64_t> state) {
@@ -2082,10 +2090,10 @@ public:
   int64_t pushed = 0;
 
   /// How many states before the last one it keeps.
-  static constexpr int64_t kKept = 2 * kMostRegrouped;
+  static constexpr int64_t kKept = 2 * kMostGroupsRegrouped;
 
 private:
-  static constexpr size_t kSize = 2 * kMostRegrouped + 1;
+  static constexpr size_t kSize = 2 * kMostGroupsRegrouped + 1;
   llvm::SmallVector<llvm::SmallVector<int64_t, 8>, 0> states;
   size_t next = 0;
 };
@@ -7322,15 +7330,28 @@ private:
                         std::max<int64_t>(1, regroupedBy.lookup(loop)));
   }
 
+  /// The most iterations of `loop` regrouping may run in each now where
+  /// its groups move by shifts of their own (kMostGroupsRegrouped): more
+  /// than mostRegrouped only under resources.
+  int64_t mostGroupsRegrouped(mlir::scf::ForOp loop) const {
+    if (!resources.enabled)
+      return mostRegrouped(loop);
+    return std::min(kMostGroupsRegrouped,
+                    kMostRegroupedInAll /
+                        std::max<int64_t>(1, regroupedBy.lookup(loop)));
+  }
+
   /// Note the carried times after an iteration of `loop` that did not
   /// repeat the one before, with `left` iterations after it; if the last
   /// two runs of some fewer than kMostRegrouped iterations, from two on,
   /// each moved every timed value by one shift the way the pass runs
   /// (`sign`), whole steps of every grid, and more than two such runs are
-  /// left, ask for the loop to be regrouped by that many. Only shifts of
-  /// every grid: a loop regrouped on shifts of its own grids alone is not
-  /// skipped any sooner, and its regrouped rounds take longer to schedule;
-  /// but for one whose lanes may repeat only with their owners
+  /// left, ask for the loop to be regrouped by that many; the same where
+  /// each group moved by a shift of its own, iteration by iteration as in
+  /// the run before, over runs of up to mostGroupsRegrouped iterations.
+  /// Only shifts of every grid: a loop regrouped on shifts of its own grids
+  /// alone is not skipped any sooner, and its regrouped rounds take longer
+  /// to schedule; but for one whose lanes may repeat only with their owners
   /// (regroupsOwned), which is skipped only once regrouped.
   /// Whether each of the last `n` iterations noted in `recent` moved each
   /// group of `groups` as the iteration `n` before it did. Two runs of `n`
@@ -7367,12 +7388,13 @@ private:
       return;
     const LoopGroups *groups = nullptr;
     bool grouped = false;
-    int64_t most = mostRegrouped(loop);
-    for (int64_t n = 2; n <= most && 2 * n < recent.pushed; ++n) {
+    int64_t most = mostRegrouped(loop), mostGroups = mostGroupsRegrouped(loop);
+    for (int64_t n = 2; n <= mostGroups && 2 * n < recent.pushed; ++n) {
       if (left < 2 * n)
         return;
       int64_t first, second;
-      if (uniformShift(recent.before(2 * n), recent.before(n), kinds, first) &&
+      if (n <= most &&
+          uniformShift(recent.before(2 * n), recent.before(n), kinds, first) &&
           uniformShift(recent.before(n), state, kinds, second) &&
           first == second && sign * first > 0 &&
           (!Gridded || first % grid.lcm() == 0 ||
@@ -7530,7 +7552,7 @@ private:
       // of runs.
       int64_t runs =
           std::min<int64_t>(kOwnedRegroupRuns, (recent.pushed - 1) / n);
-      runs = std::min<int64_t>(runs, RecentStates::kKept / n);
+      runs = std::min<int64_t>(runs, 2 * kMostRegrouped / n);
       if (runs < 2)
         return false;
       for (int64_t run = 2; run < runs; ++run) {
@@ -10669,6 +10691,8 @@ private:
                     llvm::ArrayRef(iteration))
               noteEnd(found->second.back().start + (*distances)[group], 0);
           }
+          if (k + 1 < count)
+            noteSkip();
           extrapolations.push_back(
               {loop, 0, opPeriods(*groups, *lastGroups, 1)});
           endsSkipped = true;
@@ -11285,6 +11309,8 @@ private:
                     llvm::ArrayRef(iteration))
               noteEnd(found->second.back().start + (*distances)[group], 0);
           }
+          if (k + 1 < count)
+            noteSkip();
           extrapolations.push_back(
               {loop, 0, opPeriods(*groups, *lastGroups, 1)});
           endsSkipped = true;
@@ -12950,6 +12976,8 @@ private:
                           return (*distances)[*group];
                   return std::nullopt;
                 });
+          if (copies > 0)
+            noteSkip();
           extrapolations.push_back(
               {loop, 0, opPeriods(*groups, *lastGroups, -1)});
           if (first) {

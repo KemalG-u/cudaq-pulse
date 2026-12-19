@@ -17,7 +17,9 @@ both ways and gives the same events, or the same refusal, both ways:
 - random programs of loops that state their period, alone and nested (on the
   inner loop, the outer one or both), over controllers whose lines have
   delays, with calls, readouts and lines held late around them, and a line
-  the loop plays on used right after it, under the four policies.
+  the loop plays on used right after it, under the four policies;
+- random loops of drives and waits on drive lines that take turns on fewer
+  drive lanes (drive_lines), under the rcp policies.
 """
 
 from __future__ import annotations
@@ -589,6 +591,117 @@ def verdict(text: str, policy: str, limits: dict) -> str:
         return next((line.strip() for line in lines if "loc(" in line), str(error))
 
 
+def drive_lines(family: int, seed: int) -> tuple[str, dict]:
+    """A random loop of drives and waits on two to four drive lines, each its
+    own group, on two to four drive lanes, and two drives on each line after
+    it, with the lane limits. Family 1 and 2 draw each line's ops freely (2:
+    more lines and lanes); 3 and 4 make each line's round a multiple of one
+    base, so that the lines' rounds share periods (4: longer multiples, whose
+    lanes repeat only after many rounds)."""
+    r = random.Random(f"{family}:{seed}")
+    lines = r.choice([2, 3, 4]) if family != 1 else r.choice([2, 2, 3])
+    lanes = r.choice([2, 3, 4]) if lines > 2 and family != 1 else 2
+    trips = r.choice([40, 120])
+    seqs: list[list[tuple[str, int]]] = []
+    for _ in range(lines):
+        ops: list[tuple[str, int]] = []
+        if family >= 3:
+            period = r.randint(4, 12) * r.choice([1, 2, 2, 3] if family == 3 else [2, 3, 4, 5])
+            used = 0
+            for _ in range(r.randint(1, 3)):
+                d = r.randint(1, max(1, period // 3))
+                if used + d >= period:
+                    break
+                if r.random() < 0.3 and used + d + 1 < period:
+                    w = r.randint(1, max(1, (period - used - d) // 2))
+                    ops.append(("w", w))
+                    used += w
+                ops.append(("d", d))
+                used += d
+            if not any(k == "d" for k, _ in ops):
+                ops.append(("d", 1))
+                used += 1
+            if used < period:
+                ops.append(("w", period - used))
+        else:
+            for _ in range(r.randint(1, 4 if family == 2 else 3)):
+                ops.append(("w", r.randint(1, 12)) if r.random() < 0.4 else ("d", r.randint(1, 6)))
+            if not any(k == "d" for k, _ in ops):
+                ops.append(("d", r.randint(1, 6)))
+        seqs.append(ops)
+    at = [0] * lines
+    order = []
+    while any(at[line] < len(seqs[line]) for line in range(lines)):
+        line = r.choice([line for line in range(lines) if at[line] < len(seqs[line])])
+        order.append((line, seqs[line][at[line]]))
+        at[line] += 1
+    after = r.choice([5, 30])
+    lengths = sorted({k for ops in seqs for t, k in ops if t == "d"} | {after})
+    waits = sorted({k for ops in seqs for t, k in ops if t == "w"})
+    out = [
+        "!d = !pulse.drive_line",
+        "!t = !pulse.tone",
+        "!w = !pulse.waveform",
+        "module attributes {pulse.control_system = #pulse.control_system<"
+        "clock_period_fs = 1000000, lines = ["
+        + ", ".join(
+            f"#pulse.line<drive, qudits = [{line}], controller = 0>" for line in range(lines)
+        )
+        + "]>} {",
+        "  func.func @kernel() {",
+    ]
+    for line in range(lines):
+        out.append(f"    %q{line} = pulse.qudit_alloc {{qudit = {line} : i64}} : !pulse.qudit")
+        out.append(
+            f"    %l{line}, %t{line} = pulse.get_drive_line %q{line} : (!pulse.qudit) -> (!d, !t)"
+        )
+    out += [
+        "    %c0 = arith.constant 0 : index",
+        "    %c1 = arith.constant 1 : index",
+        f"    %cn = arith.constant {trips} : index",
+        "    %amp = arith.constant 0.1 : f64",
+        "    %zz = arith.constant 0.0 : f64",
+    ]
+    for n in lengths:
+        out.append(f"    %n{n} = arith.constant {n} : i64")
+        out.append(f"    %w{n} = pulse.square %n{n}, %amp, %zz : i64, f64, f64 -> !w")
+    for n in waits:
+        out.append(f"    %i{n} = arith.constant {n} : i64")
+        out.append(f"    %p{n} = pulse.duration_from_int %i{n} : (i64) -> !pulse.duration")
+    args = ", ".join(f"%a{line} = %l{line}, %u{line} = %t{line}" for line in range(lines))
+    types = ", ".join("!d, !t" for _ in range(lines))
+    out.append(
+        f"    %o:{2 * lines} = scf.for %i = %c0 to %cn step %c1 iter_args({args}) -> ({types}) {{"
+    )
+    now = {line: (f"%a{line}", f"%u{line}") for line in range(lines)}
+    for c, (line, (t, k)) in enumerate(order, 1):
+        d, tone = now[line]
+        if t == "w":
+            out.append(f"      %x{c} = pulse.wait {d}, %p{k} : (!d, !pulse.duration) -> !d")
+            now[line] = (f"%x{c}", tone)
+        else:
+            out.append(
+                f"      %x{c}, %y{c} = pulse.drive {d}, %w{k}, {tone} : !d, !w, !t -> !d, !t"
+            )
+            now[line] = (f"%x{c}", f"%y{c}")
+    out.append(
+        "      scf.yield "
+        + ", ".join(f"{now[line][0]}, {now[line][1]}" for line in range(lines))
+        + f" : {types}"
+    )
+    out.append("    }")
+    for rep in range(2):
+        for line in range(lines):
+            d = f"%o#{2 * line}" if rep == 0 else f"%e{line}_0"
+            tone = f"%o#{2 * line + 1}" if rep == 0 else f"%f{line}_0"
+            out.append(
+                f"    %e{line}_{rep}, %f{line}_{rep} = pulse.drive {d}, %w{after}, {tone}"
+                " : !d, !w, !t -> !d, !t"
+            )
+    out += ["    return", "  }", "}"]
+    return "\n".join(out) + "\n", {"max_drives": lanes, "max_readouts": 1}
+
+
 def programs(spec: list) -> list[tuple[str, str, dict]]:
     """The cases of `spec`: ["file", name], ["nested", inner, outer], ["seed", n],
     ["file-huge", name] (the file with its loops of 1000 rounds at 10**9),
@@ -596,7 +709,8 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
     alap), ["huge-few", n] (those cases at their own rounds), ["long", n]
     (held_long(n)) or
     ["grouped", n] (grouped_in_a_round(n)) or ["lanes", lines, lanes, n]
-    (many_lanes(lines, lanes, n), under the rcp policies)."""
+    (many_lanes(lines, lanes, n), under the rcp policies) or ["drive-lines",
+    family, n] (drive_lines(family, n), under the rcp policies)."""
     out = []
     for kind, *args in spec:
         if kind in ("file", "file-huge"):
@@ -619,6 +733,9 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
             lines, lanes, trips = args
             text = many_lanes(lines, lanes, trips)
             limits = {"max_drives": lanes, "max_readouts": 1}
+            out += [(text, policy, limits) for policy in ("rcp", "alap_rcp")]
+        elif kind == "drive-lines":
+            text, limits = drive_lines(*args)
             out += [(text, policy, limits) for policy in ("rcp", "alap_rcp")]
         else:
             huge = kind in ("huge", "huge-few")
@@ -683,14 +800,17 @@ def test_programs_that_differed_schedule_alike_skipped_and_walked(name):
 
 
 # Cases built to need a skip that went wrong: each must still skip, or it
-# shows nothing. margin_crosses_zero is not among them: its skip is the one
-# now refused, and no counted skip is left at 120 or 10**4 rounds.
+# shows nothing; the ones whose skip at their own trip count is refused now
+# at the rounds given. margin_crosses_zero's groups are extrapolated to the
+# loop's end; group_shifts_change_within_a_run's loop is first regrouped by
+# the rounds its groups' shifts repeat after.
 _MUST_SKIP = {
     "lane_order_in_a_round": None,
     "off_grid_call_apart": None,
+    "margin_crosses_zero": 10**4,
     "forward_pass_that_stands": None,
     "lane_taken_over_by_another_group": None,
-    "group_shifts_change_within_a_run": None,
+    "group_shifts_change_within_a_run": 10**4,
 }
 
 
@@ -825,6 +945,17 @@ def test_a_loop_past_2_61_cycles_is_refused():
 
 def test_stated_period_nests_schedule_alike_skipped_and_walked():
     compare([["seed", seed] for seed in range(320, 360)])
+
+
+@pytest.mark.parametrize("family", [1, 2, 3, 4])
+def test_random_drive_line_loops_schedule_alike_skipped_and_walked(family):
+    compare([["drive-lines", family, seed] for seed in range(150)])
+
+
+@pytest.mark.level2
+@pytest.mark.parametrize("family", [1, 2, 3, 4])
+def test_more_random_drive_line_loops_schedule_alike_skipped_and_walked(family):
+    compare([["drive-lines", family, seed] for seed in range(150, 1000)])
 
 
 @pytest.mark.level2
