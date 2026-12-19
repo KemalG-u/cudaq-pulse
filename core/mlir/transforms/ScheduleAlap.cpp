@@ -16184,8 +16184,13 @@ startCalling(std::unique_ptr<Calling> &calling, mlir::func::FuncOp function,
     if (mlir::failed(
             pulse::copiesForGrids(function, made.limited, made.uncertain)))
       return mlir::failure();
-    // Calls kept whole or placed as units from the start, once.
-    if (units) [[unlikely]] {
+    // Calls kept whole or placed as units from the start, once. A function
+    // with no region has no loop: its calls of a function that times no
+    // operation are left whole by writeCallsInPlace itself.
+    if (units &&
+        llvm::any_of(function.getBody().front(), [](mlir::Operation &op) {
+          return op.getNumRegions() != 0;
+        })) [[unlikely]] {
       callsKeptUpFront(function, made.limited, made.kept);
       size_t count = 0;
       function.walk([&](mlir::Operation *op) {
@@ -16195,11 +16200,22 @@ startCalling(std::unique_ptr<Calling> &calling, mlir::func::FuncOp function,
     }
   }
   Calling &state = *calling;
-  if (!state.allKept)
+  // Only a call in a loop comes apart (foldCallsInPlace), and only then is
+  // the function scheduled again from before its calls were written in
+  // place: a function with no region is not copied.
+  if (!state.allKept &&
+      llvm::any_of(function.getBody().front(),
+                   [](mlir::Operation &op) { return op.getNumRegions() != 0; }))
     state.before = function.clone();
   state.written.emplace();
-  mlir::FailureOr<bool> wrote = pulse::writeCallsInPlace(
-      function, state.limited, state.kept, *state.written, state.uncertain);
+  // Without limits, delays or controllers of their own, a call of a
+  // function that fills its lines with no gap is placed whole, as written
+  // in place it would be.
+  bool wholeWhenTight = !resources.enabled && !clocks.delayed() &&
+                        !state.controllers.enabled() && !state.uncertain;
+  mlir::FailureOr<bool> wrote =
+      pulse::writeCallsInPlace(function, state.limited, state.kept,
+                               *state.written, state.uncertain, wholeWhenTight);
   if (mlir::failed(wrote))
     return mlir::failure();
   state.wrote = *wrote;
@@ -16249,6 +16265,14 @@ endCalling(Calling &calling, mlir::func::FuncOp function, bool calls,
   if (apart.empty())
     return false;
   calling.kept.insert(apart.begin(), apart.end());
+  if (!calling.before) [[unlikely]] {
+    // A function with no region was not copied: none of its calls comes
+    // apart (each one's operations stay together, in one round).
+    assert(false && "a call in no loop came apart");
+    function.emitError("pulse.call: a call written in place came apart "
+                       "outside a loop");
+    return mlir::failure();
+  }
   function.getBody().takeBody(calling.before->getBody());
   return true;
 }

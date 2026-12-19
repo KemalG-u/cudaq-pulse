@@ -75,13 +75,16 @@ struct CallsInPlace {
 /// unless its number is in `kept`; under resource limits `limits` (drives,
 /// readouts, switch penalty, feedback latency) a function with more pulses
 /// at once than may run at once is taken as its copy under them (with
-/// `uncertain`, the copy for the controllers of the call's lines). False when
-/// no call was written; a failure, with an error, where a copy cannot be
-/// made.
+/// `uncertain`, the copy for the controllers of the call's lines). With
+/// `wholeWhenTight`, a call in no region of a function whose operations fill
+/// its lines with no gap, joined at both ends, is left to wrapCalls: placed
+/// whole, it is placed as written in place. False when no call was written;
+/// a failure, with an error, where a copy cannot be made.
 mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
                                         llvm::ArrayRef<int64_t> limits,
                                         const llvm::DenseSet<unsigned> &kept,
-                                        CallsInPlace &written, bool uncertain);
+                                        CallsInPlace &written, bool uncertain,
+                                        bool wholeWhenTight = false);
 
 /// On an operation that takes what a call written in place returned of an
 /// argument as it took it: (the call's number, the result, the operand),

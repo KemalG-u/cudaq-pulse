@@ -1425,10 +1425,18 @@ void unwrapCall(ScheduleBlockOp block) {
     call.setStartCycles(*start);
     call.setDurationCycles(length.getInt());
     call.setPeriodCycles(calls::periodCycles(block));
+  }
+  // A call placed as one unit (in a loop) states the unit's marks: read by
+  // name only on such a call, a name looked up being hashed.
+  bool unit = llvm::any_of(call->getDiscardableAttrs(), [](auto named) {
+    return named.getName().getValue().starts_with(kCallUnitAttr);
+  });
+  if (unit) [[unlikely]] {
     // A call placed as one unit states where its operations start in it
     // (op_starts) where that is not where its function has them.
-    if (auto placed = call->getAttrOfType<mlir::DenseI64ArrayAttr>(
-            kCallUnitStartsAttr)) [[unlikely]] {
+    auto placed =
+        call->getAttrOfType<mlir::DenseI64ArrayAttr>(kCallUnitStartsAttr);
+    if (placed && calls::startCycles(block)) {
       auto module = block->getParentOfType<mlir::ModuleOp>();
       auto callee =
           module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr());
@@ -1437,10 +1445,10 @@ void unwrapCall(ScheduleBlockOp block) {
       call.setDurationCycles(found.end);
       call.setOpStarts(found.at);
     }
+    call->removeAttr(kCallUnitAttr);
+    call->removeAttr(kCallUnitStartsAttr);
+    call->removeAttr(kCallUnitFixedAttr);
   }
-  call->removeAttr(kCallUnitAttr);
-  call->removeAttr(kCallUnitStartsAttr);
-  call->removeAttr(kCallUnitFixedAttr);
   mlir::Operation *yield = body.getTerminator();
   llvm::SmallVector<mlir::Value> results(yield->getOperands());
   yield->erase();
@@ -2943,6 +2951,10 @@ struct NamedInPlace {
   bool written = false;
   /// Whether it has more pulses at once than may run at once.
   bool overLimits = false;
+  /// Whether its operations fill its lines from its start to its end with
+  /// no gap, its lines joined at both ends (tightOps): written in place,
+  /// they are placed as the call placed whole is.
+  bool tight = false;
   mlir::func::FuncOp callee;
   /// Its copy under the limits where that is not made for the controllers
   /// of a call's lines, and the copy's name.
@@ -2978,10 +2990,91 @@ void handNotesOn(mlir::scf::ForOp loop) {
                   use.getOperandNumber());
 }
 
+/// Whether the operations of `body` (a function timed at `length`
+/// cycles, when it states it) start each line and tone where the one
+/// before ends, from 0 to its end, with no gap: one line, or more joined
+/// by a sync of them all first and last. Written in place, such operations
+/// start together and end together wherever the call is, so they are
+/// placed as the call placed whole is, under a schedule without limits.
+static bool tightOps(mlir::Block &body, std::optional<int64_t> length) {
+  auto root = [](mlir::Value value) {
+    while (mlir::Value before = linearPredecessor(value))
+      value = before;
+    return value;
+  };
+  llvm::SmallDenseMap<mlir::Value, int64_t, 8> at;
+  llvm::SmallVector<mlir::Value, 4> lines;
+  mlir::Operation *firstSync = nullptr, *lastLineOp = nullptr;
+  mlir::Operation *firstLineOp = nullptr;
+  bool timed = false;
+  for (mlir::Operation &op : body.without_terminator()) {
+    if (op.getNumRegions() != 0)
+      return false;
+    bool takes = llvm::any_of(op.getOperandTypes(), isLineOrTone);
+    if (!takes)
+      continue;
+    if (auto sync = mlir::dyn_cast<SyncOp>(op)) {
+      std::optional<int64_t> common;
+      for (mlir::Value line : sync->getOperands()) {
+        int64_t cursor = at.lookup(root(line));
+        if (common && *common != cursor)
+          return false;
+        common = cursor;
+      }
+      if (!firstLineOp)
+        firstSync = &op;
+      firstLineOp = firstLineOp ? firstLineOp : &op;
+      lastLineOp = &op;
+      continue;
+    }
+    std::optional<int64_t> start = calls::startCycles(&op);
+    if (!start)
+      return false;
+    timed = true;
+    int64_t end = *start + calls::durationCycles(&op).value_or(0);
+    for (mlir::Value operand : op.getOperands()) {
+      if (!isLineOrTone(operand.getType()))
+        continue;
+      mlir::Value of = root(operand);
+      if (at.lookup(of) != *start)
+        return false;
+      at[of] = end;
+      if (isLine(of.getType()) && !llvm::is_contained(lines, of))
+        lines.push_back(of);
+    }
+    firstLineOp = firstLineOp ? firstLineOp : &op;
+    lastLineOp = &op;
+  }
+  if (!timed || lines.empty())
+    return false;
+  std::optional<int64_t> end = length;
+  for (auto [value, cursor] : at) {
+    if (end && *end != cursor)
+      return false;
+    end = cursor;
+  }
+  if (lines.size() == 1)
+    return true;
+  auto joinsAll = [&](mlir::Operation *op) {
+    auto sync = mlir::dyn_cast_or_null<SyncOp>(op);
+    if (!sync)
+      return false;
+    llvm::SmallVector<mlir::Value, 4> joined;
+    for (mlir::Value line : sync->getOperands())
+      joined.push_back(root(line));
+    return llvm::all_of(lines, [&](mlir::Value line) {
+      return llvm::is_contained(joined, line);
+    });
+  };
+  return firstSync == firstLineOp && joinsAll(firstSync) &&
+         joinsAll(lastLineOp);
+}
+
 mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
                                         llvm::ArrayRef<int64_t> limits,
                                         const llvm::DenseSet<unsigned> &kept,
-                                        CallsInPlace &written, bool uncertain) {
+                                        CallsInPlace &written, bool uncertain,
+                                        bool wholeWhenTight) {
   llvm::SmallVector<CallOp> calls;
   function.walk<mlir::WalkOrder::PreOrder>(
       [&](CallOp call) { calls.push_back(call); });
@@ -3009,6 +3102,7 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
   llvm::DenseMap<mlir::Attribute, NamedInPlace> named;
   llvm::DenseMap<mlir::Operation *, ShapeInPlace> shapes;
   auto partName = mlir::StringAttr::get(context, kCallPartAttr);
+  auto holdName = mlir::StringAttr::get(context, "pulse.hold_cycles");
   mlir::OpBuilder builder(context);
   mlir::IRMapping mapping;
   llvm::SmallVector<mlir::Operation *> copies;
@@ -3018,7 +3112,7 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
     // A call spacing for an update bus holds back is held back whole: its
     // wrapper places it (wrapCalls).
     if (kept.contains(static_cast<unsigned>(number)) || call.getStartCycles() ||
-        call->hasAttr("pulse.hold_cycles"))
+        call->hasAttr(holdName))
       continue;
     auto [entry, first] = named.try_emplace(call.getCalleeAttr());
     NamedInPlace &name = entry->second;
@@ -3068,8 +3162,19 @@ mlir::FailureOr<bool> writeCallsInPlace(mlir::func::FuncOp function,
       name.callee = callee;
       name.overLimits =
           !limits.empty() && !fitsLimits(pulsesOf(callee), limits);
+      if (wholeWhenTight && name.givenWaits.empty()) {
+        std::optional<int64_t> length;
+        if (auto stated =
+                callee->getAttrOfType<mlir::IntegerAttr>(kLengthCyclesAttr))
+          length = stated.getInt();
+        name.tight = tightOps(body, length);
+      }
     }
     if (!name.written)
+      continue;
+    // A call in no region of a function that fills its lines with no gap
+    // is placed whole (wrapCalls), as it is placed written in place.
+    if (name.tight && call->getParentOp() == function.getOperation())
       continue;
     if (!name.givenWaits.empty() &&
         llvm::any_of(name.givenWaits, [&, &call = call](const auto &given) {
@@ -3257,11 +3362,15 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
     unsigned number;
     llvm::SmallVector<mlir::Operation *, 16> ops;
   };
-  llvm::SmallVector<Run> runs;
+  // Kept on the stack for a few calls: a large allocation here costs more
+  // than the fold does.
+  llvm::SmallVector<Run, 4> runs;
   llvm::DenseSet<unsigned> failed;
+  auto throughName =
+      mlir::StringAttr::get(function.getContext(), kCallThroughAttr);
   // In the order the function runs them: a call takes what those before
-  // it hand on.
-  function.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+  // it hand on. A function with no region is its block's operations.
+  auto visit = [&](mlir::Operation *op) {
     unsigned number;
     int64_t place;
     if (written.inTable) {
@@ -3287,7 +3396,12 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
       failed.insert(number);
     else
       runs.back().ops.push_back(op);
-  });
+  };
+  if (written.inTable)
+    for (mlir::Operation &op : function.getBody().front())
+      visit(&op);
+  else
+    function.walk<mlir::WalkOrder::PreOrder>(visit);
   for (const Run &run : runs)
     if (run.number >= written.calls.size() ||
         run.ops.size() != written.calls[run.number].size)
@@ -3299,7 +3413,8 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
     int64_t start = 0, duration = 0;
     llvm::SmallVector<int64_t> periods, starts;
   };
-  llvm::SmallVector<Folded> folded;
+  llvm::SmallVector<Folded, 4> folded;
+  folded.reserve(runs.size());
   for (const Run &run : runs) {
     CallsInPlace::Call &call = written.calls[run.number];
     mlir::Block &body = call.function.getBody().front();
@@ -3392,6 +3507,20 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
   // call first keeps an argument, and kept as the calls are made again.
   std::optional<llvm::DenseSet<void *>> live;
   auto isLive = [&](mlir::Value value) {
+    // The function's own arguments stay as long as it does: compared, not
+    // read, as any value here.
+    if (llvm::any_of(function.getArguments(), [&](mlir::BlockArgument own) {
+          return own.getAsOpaquePointer() == value.getAsOpaquePointer();
+        }))
+      return true;
+    // A function that holds no region holds a value its block's operations
+    // make: they are few, and looked through, as no table is built.
+    if (written.inTable)
+      return llvm::any_of(function.getBody().front(), [&](mlir::Operation &op) {
+        return llvm::any_of(op.getResults(), [&](mlir::Value result) {
+          return result.getAsOpaquePointer() == value.getAsOpaquePointer();
+        });
+      });
     if (!live) {
       live.emplace();
       function.walk([&](mlir::Operation *op) {
@@ -3441,8 +3570,7 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
         continue;
       auto noted =
           [&, index = index](mlir::Operation *op) -> std::optional<int64_t> {
-        auto stated =
-            op->getAttrOfType<mlir::DenseI64ArrayAttr>(kCallThroughAttr);
+        auto stated = op->getAttrOfType<mlir::DenseI64ArrayAttr>(throughName);
         if (stated)
           for (size_t k = 0; k + 2 < stated.size(); k += 3)
             if (stated[k] == run.number &&
@@ -3633,11 +3761,14 @@ llvm::SmallVector<unsigned> foldCallsInPlace(mlir::func::FuncOp function,
     }
   }
   // The notes of the values calls handed on.
-  if (written.noted)
-    function.walk([&](mlir::Operation *op) {
-      if (op->hasAttr(kCallThroughAttr))
-        op->removeAttr(kCallThroughAttr);
-    });
+  if (written.noted) {
+    auto unnote = [&](mlir::Operation *op) { op->removeAttr(throughName); };
+    if (written.inTable)
+      for (mlir::Operation &op : function.getBody().front())
+        unnote(&op);
+    else
+      function.walk(unnote);
+  }
   return {};
 }
 
@@ -3651,12 +3782,8 @@ bool placedAsNode(CallOp call, mlir::func::FuncOp callee,
                   llvm::ArrayRef<int64_t> limits) {
   if (!callee || callee.isExternal())
     return false;
-  {
-    mlir::ScopedDiagnosticHandler quiet(
-        call.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
-    if (mlir::failed(checkPlaceable(call, callee)))
-      return false;
-  }
+  // The cheap checks of the definition come first: checkPlaceable walks
+  // it, and most calls a node can't stand for fail on their arguments.
   for (mlir::Type type : callee.getArgumentTypes())
     if (!isLineOrTone(type) && !type.isF64())
       return false;
@@ -3671,7 +3798,15 @@ bool placedAsNode(CallOp call, mlir::func::FuncOp callee,
         return false;
     timed |= isTimedOnLine(op);
   }
-  return timed && (limits.empty() || fitsLimits(pulsesOf(callee), limits));
+  if (!timed)
+    return false;
+  {
+    mlir::ScopedDiagnosticHandler quiet(
+        call.getContext(), [](mlir::Diagnostic &) { return mlir::success(); });
+    if (mlir::failed(checkPlaceable(call, callee)))
+      return false;
+  }
+  return limits.empty() || fitsLimits(pulsesOf(callee), limits);
 }
 
 } // namespace
