@@ -13063,6 +13063,8 @@ private:
         cycleMixed = mixed = cycle->steadyGroups(
             k, *groups, others ? &*nowGroups : nullptr, true);
       }
+      if (swkDbg())
+        fprintf(stderr, "B  k=%lld nowGroups=%d others=%d mixed=%d cycleMixed=%d skip=%lld partial=%lld mayJump=%d\n", (long long)k, (bool)lastGroups, others, mixed, cycleMixed, (long long)groupSkip, (long long)lanesApart.partial, mayJumpHere);
       if (walkAll) [[unlikely]]
         mixed = steady = false;
       // In a round of a loop that states its period, iterations are left
