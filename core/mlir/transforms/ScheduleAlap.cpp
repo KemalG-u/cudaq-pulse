@@ -6245,7 +6245,7 @@ private:
         if (wasUses[t] != nowUses[t])
           for (size_t i = 0; i < now[t].size(); ++i)
             if (now[t][i] - was[t][i] != was[t][i] - older[t][i])
-              { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
+              { if (nksDbg()) fprintf(stderr, "  LMA steady false@%d t=%zu i=%zu\n", __LINE__, t, i); return false; }
       return true;
     };
     for (int64_t r = 0; r < n; ++r) {
