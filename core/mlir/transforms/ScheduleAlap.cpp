@@ -59,6 +59,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
+static bool nksDbg() { static bool on = std::getenv("NKS_DBG") != nullptr; return on; }
 #include <functional>
 #include <limits>
 #include <memory>
@@ -10690,6 +10692,15 @@ private:
       if (!outcomes.empty())
         bounded = bounded && llvm::equal(offsets, nextOffsets);
       steady = steady && bounded;
+      if (nksDbg()) {
+        fprintf(stderr, "F d=%zu k=%lld/%lld sh=%d shift=%lld rep=%d lb=%d hold=%d moved=%d res=%d bounded=%d steady=%d nl=%zu nb=%zu\n",
+                iteration.size(), (long long)k, (long long)count, shifted, (long long)(shifted ? shift : 0), repeated, lanesBound,
+                shifted ? slotsHoldSteadyState(loop, shift) : -1,
+                shifted ? slotsMoved(links, slotsBefore, false, [&](llvm::ArrayRef<mlir::Operation *>) { return shift; }) : -1,
+                resources.enabled, bounded, steady, links.size(), slotsBefore.size());
+        for (size_t i = 0; i < next.size() && i < carried.size(); ++i)
+          fprintf(stderr, "   c%zu kind=%d %lld -> %lld\n", i, (int)kinds[i], (long long)carried[i], (long long)next[i]);
+      }
       // Past their tries, a LaneCycle stands in for the lanes' part of the
       // test only: it is told the shift only when every other part holds.
       if (resources.enabled && !steady && laneTries <= 0) {
@@ -12979,6 +12990,15 @@ private:
           (!resources.enabled || lanesSteady(lanesBefore, shift, laneTries)) &&
           slotsMoved(links, slotsBefore, true,
                      [&](llvm::ArrayRef<mlir::Operation *>) { return shift; });
+      if (nksDbg()) {
+        fprintf(stderr, "B d=%zu k=%lld/%lld sh=%d shift=%lld rep=%d lb=%d hold=%d moved=%d res=%d offs=%d steady=%d\n",
+                iteration.size(), (long long)k, (long long)count, shifted, (long long)(shifted ? shift : 0), repeated, lanesBound,
+                shifted ? slotsHoldSteadyState(loop, -shift) : -1,
+                shifted ? slotsMoved(links, slotsBefore, true, [&](llvm::ArrayRef<mlir::Operation *>) { return shift; }) : -1,
+                resources.enabled, offsetsKept, steady);
+        for (size_t i = 0; i < next.size() && i < carried.size(); ++i)
+          fprintf(stderr, "   c%zu kind=%d %lld -> %lld\n", i, (int)kinds[i], (long long)carried[i], (long long)next[i]);
+      }
       // Past their tries, a LaneCycle stands in for the lanes' part of the
       // test only: it is told the shift only when every other part holds.
       if (resources.enabled && !steady && laneTries <= 0) {
