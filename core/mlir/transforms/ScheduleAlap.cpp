@@ -59,6 +59,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
+static bool nksDbg() { static bool on = std::getenv("NKS_DBG") != nullptr; return on; }
 #include <functional>
 #include <limits>
 #include <memory>
@@ -6103,6 +6105,11 @@ private:
     };
     std::optional<int64_t> drives = shiftOf(groups.driveGroups),
                            readouts = shiftOf(groups.readoutGroups);
+    if (nksDbg())
+      fprintf(stderr, " GLM copies=%lld sign=%lld apartAllowed=%d last=%d hist=%zu drives=%d(%lld) readouts=%d(%lld) movedBy=%d reach=%lld\n",
+              (long long)copies, (long long)sign, apartAllowed, (bool)(lastMargins && *lastMargins), history ? history->lanes.size() : (size_t)0,
+              (bool)drives, (long long)drives.value_or(0), (bool)readouts, (long long)readouts.value_or(0),
+              drives && readouts && lanesMovedBy(before, *drives, *readouts), (long long)reach);
     return drives && readouts && lanesMovedBy(before, *drives, *readouts);
   }
 
@@ -6146,16 +6153,16 @@ private:
     if (reach)
       *reach = 0;
     if (n < 1 || copies < n)
-      return false;
+      { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
     int64_t runs = copies / n;
     // The runs before a `gap` of at least 0 closed by `closing` a run
     // meets (one of 0 has met already), the fewest found.
     int64_t fewest = runs;
     auto meets = [&](int64_t gap, int64_t closing) {
       if (gap < 0 || closing <= 0)
-        return false;
+        { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
       fewest = std::min(fewest, gap == 0 ? 0 : gap / closing - 1);
-      return false;
+      { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
     };
     llvm::SmallVector<int64_t, 8> times, moves, gaps;
     llvm::SmallVector<size_t, 8> order;
@@ -6180,8 +6187,10 @@ private:
           int64_t x = was[t][i], y = now[t][i], move = y - x;
           int64_t owner = laneOwner(owners, t, i);
           bool idle = low && isIdle(x, y, *low, sign, owner);
+          if (nksDbg() && !idle && move != 0 && !llvm::is_contained(allowed, move))
+            fprintf(stderr, "  LMA kind t=%zu i=%zu x=%lld y=%lld move=%lld allowed0=%lld na=%zu\n", t, i, (long long)x, (long long)y, (long long)move, allowed.empty() ? 0LL : (long long)allowed[0], allowed.size());
           if (!idle && move != 0 && !llvm::is_contained(allowed, move))
-            return false;
+            { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
           times.push_back(y);
           moves.push_back(move);
           gaps.push_back(maxLaneGap(owner));
@@ -6203,7 +6212,7 @@ private:
             int64_t ahead = sign * (times[j] - times[i]);
             int64_t closing = sign * (moves[i] - moves[j]);
             if (meets(ahead, ahead == 0 ? std::abs(closing) : closing))
-              return false;
+              { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
           }
           continue;
         }
@@ -6220,9 +6229,9 @@ private:
               continue;
             int64_t clear = ahead - gaps[i] - gaps[j];
             if (clear <= 0 && (gaps[i] != 0 || gaps[j] != 0))
-              return false;
+              { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
             if (meets(clear < 0 ? 0 : clear, sign * (moves[i] - moves[j])))
-              return false;
+              { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
           }
       }
       return true;
@@ -6236,7 +6245,7 @@ private:
         if (wasUses[t] != nowUses[t])
           for (size_t i = 0; i < now[t].size(); ++i)
             if (now[t][i] - was[t][i] != was[t][i] - older[t][i])
-              return false;
+              { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
       return true;
     };
     for (int64_t r = 0; r < n; ++r) {
@@ -6247,7 +6256,7 @@ private:
                   now->driveUses) ||
           !steady(now->readouts, was->readouts, older->readouts,
                   was->readoutUses, now->readoutUses))
-        return false;
+        { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
       const llvm::SmallVector<int64_t> *wasMargins = noted(r + n);
       llvm::ArrayRef<int64_t> nowMargins =
           r == 0 ? margins
@@ -6255,28 +6264,28 @@ private:
                              : llvm::ArrayRef<int64_t>());
       if (!now || !was || !wasMargins || (r > 0 && !noted(r)) ||
           wasMargins->size() != nowMargins.size())
-        return false;
+        { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
       if (several() && (was->driveOwners != now->driveOwners ||
                         was->readoutOwners != now->readoutOwners))
-        return false;
+        { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
       if (!kind(was->drives, now->drives, now->driveOwners, was->driveUses,
                 now->driveUses, groups.driveGroups) ||
           !kind(was->readouts, now->readouts, now->readoutOwners,
                 was->readoutUses, now->readoutUses, groups.readoutGroups))
-        return false;
+        { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
       for (auto [wasMargin, nowMargin] : llvm::zip(*wasMargins, nowMargins)) {
         if (wasMargin == kNever || nowMargin == kNever)
-          return false;
+          { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
         // A margin that crossed 0 between the rounds compared: the op took
         // another lane in one of them.
         if ((wasMargin < 0) != (nowMargin < 0))
-          return false;
+          { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
         int64_t move = nowMargin - wasMargin;
         if (move == 0)
           continue;
         if (nowMargin == 0 ||
             (nowMargin > 0 ? meets(nowMargin, -move) : meets(-nowMargin, move)))
-          return false;
+          { if (nksDbg()) fprintf(stderr, "  LMA n=%lld copies=%lld false@%d\n", (long long)n, (long long)copies, __LINE__); return false; }
       }
     }
     if (fewest < 0)
