@@ -59,6 +59,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
+static bool nksDbg() { static bool on = std::getenv("NKS_DBG") != nullptr; return on; }
 #include <functional>
 #include <limits>
 #include <memory>
@@ -10639,6 +10641,16 @@ private:
                        return requestsShift(loop, *groups, *nowGroups, ops,
                                             false);
                      });
+      if (nksDbg()) {
+        bool st = nowGroups && groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k);
+        bool hg = nowGroups && slotsHoldGroups(loop, *groups, *nowGroups, 1);
+        fprintf(stderr, "FG d=%zu k=%lld/%lld sh=%d apply=%d grouped=%d groups=%d now=%d same=%d bounded=%d gsteady=%d holdg=%d mixed=%d jump=%d res=%d\n",
+                iteration.size(), (long long)k, (long long)count, shifted, groupsApply(), grouped, (bool)groups, (bool)nowGroups,
+                nowGroups && lastGroups == nowGroups, bounded, st, hg, mixed, mayJumpHere, resources.enabled);
+        if (nowGroups)
+          for (auto [g, sft] : llvm::enumerate(*nowGroups))
+            fprintf(stderr, "   g%zu now=%lld last=%lld\n", g, (long long)sft.value_or(-999), lastGroups && g < lastGroups->size() ? (long long)(*lastGroups)[g].value_or(-999) : -998LL);
+      }
       // Where two of its lanes meet within the iterations left, the loop
       // skips those before they do and goes on from there.
       int64_t groupSkip = 0;
