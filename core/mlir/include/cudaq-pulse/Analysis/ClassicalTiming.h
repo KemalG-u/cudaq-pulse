@@ -824,6 +824,10 @@ inline bool declaresClassicalCalls(mlir::ModuleOp module) {
 
 inline constexpr const char *kTimelineAttr = "classical.timeline";
 inline constexpr const char *kInstanceAttr = "classical.instance";
+/// On a request placed forward, the cycles it waited for the timestep every
+/// controller shares (none for 0), in the first round of the loops around
+/// it: the reaction check names them.
+inline constexpr const char *kGridWaitAttr = "classical.grid_wait_cycles";
 
 /// On several controllers, the controller whose instance of a per-controller
 /// link runs each call of `function` over one: the controller that sends its

@@ -3487,6 +3487,38 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A request starts at one instant on every controller.** A controller on
+  a clock slower than the program's, or with several cycles a timestep,
+  issues a request only at one of its own timesteps, and its export moved a
+  request placed between them to its next one: a request with outcomes of a
+  2 GHz and a 0.5 GHz controller was scheduled at program cycle 258, which
+  the first controller's export gave as 258 and the second's as its cycle
+  65 (program cycle 260), and its answer was counted as due from 258. Every
+  schedule (`asap`, `alap`, `rcp`, `alap_rcp`) now starts each request on
+  the least common multiple of the controllers' timesteps, in program
+  cycles: the next one at or after where it is ready (under `alap`, a lazy
+  request the last one at or before where it is due), also when it waits
+  for a slot of its link. Every export starts it at that instant, and its
+  answer is due from there. A kept loop moves its requests by whole steps
+  of it, so its requests start as in its rounds written out. Programs whose
+  controllers all start operations on every program cycle are unchanged.
+  A loop that states its period (`pulse.round_period`) and holds a request
+  now needs a period of whole steps of that common timestep too, and is
+  refused otherwise, naming it ("the grid of the lines and requests its
+  body uses (6 cycles, a request starting on a timestep of every
+  controller)"); such a loop compiled before. Controllers whose timesteps
+  meet only past 2**40 program cycles are refused with a `ValueError`;
+  before, their common multiple overflowed and a request could start off
+  every timestep. A `reaction_deadline_ns` a request misses names the
+  cycles it waited for the shared timestep ("2 of them waiting for the
+  timestep all controllers share"), and counts as feedback latency only
+  the cycles the request waited after the readouts end.
+- **A value an op rejects names its kernel line under a controller's
+  longest program too.** With `Controller(max_program_duration=...)`, an
+  error such as "square amplitude must be finite" came without the line
+  that wrote the value: the compile writes the program's limit before the
+  kernel's records, and the second trace that finds the line looked two
+  words off. It now looks past that record.
 - **A subclass of `ClassicalFunction` sends a request from a kernel.** In a
   kernel, `submit()` on an instance of a subclass ran its host
   implementation while the kernel was traced, on the traced values, and the

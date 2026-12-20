@@ -6500,6 +6500,9 @@ private:
     }
     if (op->getNumOperands() > 0 && isLineType(op->getOperand(0).getType()))
       return grid.of(op->getOperand(0), lines);
+    // A request starts on every controller's timestep (onRequestGrid).
+    if (mlir::isa<classical::SubmitOp>(op))
+      return grid.requests();
     return 1;
   }
 
@@ -7686,9 +7689,14 @@ private:
                 "only while it runs; a round of a stated period has a known "
                 "length";
     if constexpr (Gridded) {
+      // A request starts on every controller's timestep (onRequestGrid).
+      bool requests = grid.requests() > 1 &&
+                      llvm::any_of(rounds.ops, [](mlir::Operation *op) {
+                        return mlir::isa<classical::SubmitOp>(op);
+                      });
       rounds.grid = grid.lcm();
       if (grid.perLine()) {
-        rounds.grid = 1;
+        rounds.grid = requests ? grid.requests() : 1;
         for (mlir::Operation *op : rounds.ops)
           for (mlir::Value operand : op->getOperands())
             if (isLineType(operand.getType()))
@@ -7698,9 +7706,13 @@ private:
         return loop.emitError("this loop states a period of ")
                << rounds.period
                << " cycles, and that is not a whole number of steps of the "
-                  "grid of the lines its body uses ("
-               << rounds.grid << " cycles); state a multiple of "
-               << rounds.grid;
+                  "grid of the lines "
+               << (requests ? "and requests " : "") << "its body uses ("
+               << rounds.grid << " cycles"
+               << (requests ? ", a request starting on a timestep of every "
+                              "controller"
+                            : "")
+               << "); state a multiple of " << rounds.grid;
     }
     return mlir::success();
   }
@@ -9256,6 +9268,35 @@ private:
     return ok;
   }
 
+  /// `start` of a request on a timestep of every controller (LineGrid::
+  /// requests), rounded up (forward) or down (backward): each controller
+  /// that issues it starts it at its own timestep, so one on all of theirs
+  /// is exported at the same instant by each.
+  [[gnu::always_inline]] int64_t onRequestGrid(int64_t start,
+                                               bool backward) const {
+    if constexpr (Gridded)
+      if (int64_t step = grid.requests(); step > 1) [[unlikely]]
+        return backward ? pulse::LineGrid::roundDown(start, step)
+                        : pulse::LineGrid::roundUp(start, step);
+    return start;
+  }
+
+  /// Note on request `op`, placed forward in the first round of every loop
+  /// around it, the cycles it `waited` for the grid of every controller
+  /// (`classical.grid_wait_cycles`, none for 0), which the reaction check
+  /// names. A lazy request under alap moves and drops it.
+  [[gnu::cold, gnu::noinline]] void noteGridWait(mlir::Operation *op,
+                                                 int64_t waited) {
+    if (llvm::any_of(iteration, [](int64_t round) { return round != 0; }))
+      return;
+    if (waited > 0)
+      op->setAttr(classical::kGridWaitAttr,
+                  mlir::IntegerAttr::get(
+                      mlir::IntegerType::get(op->getContext(), 64), waited));
+    else
+      op->removeAttr(classical::kGridWaitAttr);
+  }
+
   /// Take the earliest free slot of a link for a request starting no earlier
   /// than `start`; it is busy until the answer is due.
   int64_t takeSlot(mlir::Operation *submit, int64_t start, int64_t busy) {
@@ -9264,7 +9305,7 @@ private:
     auto later = std::greater<int64_t>();
     std::pop_heap(heap.begin(), heap.end(), later);
     if (heap.back() > start) {
-      start = heap.back();
+      start = onRequestGrid(heap.back(), /*backward=*/false);
       lanesBound = true;
     }
     heap.back() = start + busy;
@@ -9296,7 +9337,7 @@ private:
         if (heap.back() < laneReset)
           slotsOverrun = true;
       } else {
-        start = heap.back() - busy;
+        start = onRequestGrid(heap.back() - busy, /*backward=*/true);
         lanesBound = true;
       }
     }
@@ -9426,7 +9467,12 @@ private:
         start = std::max(start, heldEnds[c]);
     }
     int64_t duration = durationOf(op), budget = budgetOf(op);
-    start = takeSlot(op, start, duration + budget);
+    int64_t onGrid = onRequestGrid(start, /*backward=*/false);
+    int64_t ready = start;
+    start = takeSlot(op, onGrid, duration + budget);
+    if constexpr (Gridded)
+      if (grid.requests() > 1) [[unlikely]]
+        noteGridWait(op, start == onGrid ? onGrid - ready : 0);
     record(op, start);
     readyAt[submit.getUpdatedLink()] = start + duration;
     if (own)
@@ -12049,7 +12095,10 @@ private:
         end = std::min(end, needed - budget);
       // A call ends by the last end, as a pulse does.
       end = capAtLastEnd(op, end);
-      start = end - duration;
+      start = onRequestGrid(end - duration, /*backward=*/true);
+      if constexpr (Gridded)
+        if (grid.requests() > 1) [[unlikely]]
+          op->removeAttr(classical::kGridWaitAttr);
     }
     start = takeSlotBackward(op, start, duration + budget, kept);
     record(op, start);
@@ -16579,6 +16628,12 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
   bool data = classical || function->hasAttr("pulse.selected_values");
   const pulse::ClockAttributes clocks(
       function->getParentOfType<mlir::ModuleOp>());
+  if (clocks.gridTooLarge) [[unlikely]]
+    return function.emitError("the controllers' timesteps meet only past ")
+           << pulse::ClockAttributes::kMostGrid
+           << " program cycles (their least common multiple), where a "
+              "request starts; give the controllers timesteps with a "
+              "smaller common multiple";
   if (const pulse::LineGrid grid(clocks); grid.enabled()) [[unlikely]]
     roundWaitsUpToGrids(function, grid);
   // An outcome waits for its readout to end on the delayed line, its fine

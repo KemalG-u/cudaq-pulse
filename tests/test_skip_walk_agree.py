@@ -75,6 +75,9 @@ _DIFFERED = {
     "forward_pass_that_stands": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
     "lane_taken_over_by_another_group": ("rcp", {"max_drives": 2, "max_readouts": 1}),
     "group_shifts_change_within_a_run": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
+    # Not one that differed: a request with outcomes of controllers on
+    # timesteps of 2 and 3 cycles starts on 6, in rounds synced at their end.
+    "request_on_two_grids": ("asap", {}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 

@@ -317,7 +317,11 @@ same way:
   requests at once: one more waits until a slot is free, so a program never
   fails for having too many requests in flight. A request holds its slot
   from its submission until its answer is due, whenever the kernel takes
-  the answer.
+  the answer. Where a controller starts operations only every few program
+  cycles (a clock slower than the program's, or ``cycles_per_timestep``),
+  a request starts on a timestep of every controller: the least common
+  multiple of their timesteps, so each controller's export starts it at the
+  same instant.
 - Its answer is due after the budget: the maximum latency (or the timeout),
   plus the link's feedback time.
 - An operation whose amplitude, phase, frequency, duration or branch

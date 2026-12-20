@@ -328,6 +328,7 @@ def _plan(
     if samples is not None:
         grid = math.lcm(grid, _sample_step(samples, program_ghz))
     controller = ControllerClock("controller", clock, ratio, grid)
+    _check_common_timestep((controller,))
     return ClockPlan(program_ghz, (controller,), reference)
 
 
@@ -353,7 +354,29 @@ def controllers_plan(
         else dataclasses.replace(p.controllers[0], name=name)
         for name, p in zip(names, plans, strict=True)
     )
+    _check_common_timestep(clocks)
     return ClockPlan(program_ghz, clocks, reference_clock_ghz, MappingProxyType(dict(owners)))
+
+
+# The longest timestep every controller shares, in program cycles, that the
+# schedule takes (ClockAttributes::kMostGrid): a request starts on it.
+_MOST_COMMON_TIMESTEP = 2**40
+
+
+def _check_common_timestep(clocks: Sequence[ControllerClock]) -> None:
+    """Refuse controllers whose timesteps meet only past
+    ``_MOST_COMMON_TIMESTEP`` program cycles."""
+    common = 1
+    for clock in clocks:
+        common = math.lcm(common, clock.grid)
+    if common > _MOST_COMMON_TIMESTEP:
+        steps = ", ".join(f"{c.name} {c.grid}" for c in clocks)
+        raise _definition_error(
+            f"the controllers' timesteps ({steps} program cycles) meet only every {common} "
+            f"program cycles, more than the {_MOST_COMMON_TIMESTEP} a schedule takes; a request "
+            "starts on a timestep of every controller, so give the controllers timesteps with a "
+            "smaller common multiple"
+        )
 
 
 def sample_rate(limits: Controller, program_ghz: float) -> tuple[int, int] | None:

@@ -285,7 +285,7 @@ def _bounded(spec: list, cpu_s: int = 60, rss_mb: int = 600) -> list[str]:
 def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
     """pulse-verify's verdict on each case of `spec` (see _bounded) at
     `rounds` rounds, or a seed's at its own (None)."""
-    from tests.test_skip_walk_agree import _DIFFERED, CASES, program, verdict
+    from tests.test_skip_walk_agree import CASES, case_list, program, verdict
 
     found = []
     for kind, arg, *only in spec:
@@ -293,14 +293,14 @@ def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
             cases = [(shape(arg, rounds or 4), policy, _limits(policy)) for policy in POLICIES]
         elif kind == "case":
             # A case of tests/skip_walk_cases whose one loop runs %cn rounds,
-            # under the rcp policies with the limits it differed under.
+            # under each policy with the limits tests/test_skip_walk_agree
+            # gives it.
             text = re.sub(
                 r"%cn = arith.constant \d+ : index",
                 f"%cn = arith.constant {rounds} : index",
                 (CASES / f"{arg}.mlir").read_text(),
             )
-            lim = _DIFFERED[arg][1]
-            cases = [(text, policy, lim) for policy in ("rcp", "alap_rcp")]
+            cases = [(text, policy, lim) for policy, lim in case_list(arg)]
         else:
             # At scale, as tests/test_skip_walk_agree writes them: a measured
             # branch only in a loop not in a loop.
@@ -362,6 +362,15 @@ def test_lane_cases_schedule_10_9_rounds_in_bounded_time_and_memory(name, policy
     """The loops of tests/skip_walk_cases built on lanes that move apart,
     take turns or are taken over, at 10**9 rounds under rcp and alap_rcp."""
     found = _bounded([["case", name, policy]])
+    assert all(line.endswith(": accepted") for line in found), found
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_requests_on_two_grids_schedule_10_9_rounds_in_bounded_time_and_memory(policy):
+    """tests/skip_walk_cases/request_on_two_grids at 10**9 rounds: each
+    request on a timestep of both controllers, in rounds that move by a
+    pace off them."""
+    found = _bounded([["case", "request_on_two_grids", policy]])
     assert all(line.endswith(": accepted") for line in found), found
 
 

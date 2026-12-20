@@ -1958,6 +1958,13 @@ def _rejected_literal(
         located = _different_lines(message, None)
     else:
         located = CompilationError(message, code="wrong_argument")
+    from .kernel.packed_ir_builder import _MAX_CYCLES, _header
+
+    # The compile writes the record of a controller's longest program
+    # (limit_cycles) before the trace, and the second trace does not: it
+    # writes the program that far before.
+    program = traced.get_buffer()
+    skip = 2 if program and program[0] == _header(_MAX_CYCLES, 1) else 0
     # A trace that moved a line's fetch before an if (kernel/_arm_lines.py)
     # wrote the record elsewhere: the finder looks where it wrote it, and
     # the two traces are compared as they wrote.
@@ -1966,7 +1973,7 @@ def _rejected_literal(
         from .kernel._arm_lines import traced_word
 
         word = traced_word(traced, word)
-    finder = traced.finder(word)
+    finder = traced.finder(word - skip)
     try:
         if not finder.locate(fn, trace_args):
             return located
@@ -1978,11 +1985,11 @@ def _rejected_literal(
             return located
     if moved:
         written = finder._buf[: finder._cur]
-        if traced._buf[: len(written)] != written:
+        if traced._buf[skip : skip + len(written)] != written:
             return located
     else:
         written = finder.get_buffer()
-        if traced.get_buffer()[: len(written)] != written:
+        if traced.get_buffer()[skip : skip + len(written)] != written:
             return located
     if arms:
         located = _different_lines(message, finder.labels)
