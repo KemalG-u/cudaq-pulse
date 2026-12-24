@@ -10085,6 +10085,10 @@ public:
               left = *at - first;
             break;
           }
+      // A round holds its lines until its leave point, which takes no time
+      // but may wait for the flag past the round's last operation.
+      if (left > span) [[unlikely]]
+        span = left;
       rows.emplace_back(pulse::constantTripCount(loop).value_or(-1), stated,
                         first, repeat, span, parent, std::move(file), line,
                         left);

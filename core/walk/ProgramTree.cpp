@@ -40,6 +40,10 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseCallOp.h.inc"
+#include "cudaq-pulse/Dialect/Pulse/PulseTimingFormat.h"
+#include "mlir/Bytecode/BytecodeOpInterface.h"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIfOp.h.inc"
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
 #define GET_TYPEDEF_CLASSES
@@ -693,7 +697,10 @@ private:
                   number(from && to ? std::optional<int64_t>(*to - *from)
                                     : std::nullopt),
                   std::move(shifts), truth(false)));
-      } else if (pulse::isLeaveIf(&op)) [[unlikely]] {
+      } else if (mlir::isa<pulse::LeaveIfOp>(op)) [[unlikely]] {
+        // By its class: a module the walk parses is not verified, so
+        // pulse::isLeaveIf, which asks whether one has been, would not
+        // see it.
         // The place a loop is left at run time: its start and shifts, the
         // lines it carries, the readouts its flag is computed from, and
         // whether the loop runs its budget out instead of leaving.

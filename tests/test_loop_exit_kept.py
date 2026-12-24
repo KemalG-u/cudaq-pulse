@@ -123,3 +123,17 @@ def test_a_short_loop_is_kept_one_loop(budget):
     program = pulse.compile(reset_until_zero, quantum_system=QS).lower(Q0, budget)
     assert [loop.trips for loop in program.timing.loops] == [budget]
     assert program.timing.breaks[0].cause == "loop_exit"
+
+
+def test_the_program_tree_holds_the_leave_point():
+    from cudaq_pulse.backends._walk_native import read
+
+    program = pulse.compile(reset_until_zero, quantum_system=QS).lower(Q0, 8)
+    (loop,) = [
+        node for node in read(program._module).tree(program.arguments)[1] if node[0] == "for"
+    ]
+    leaves = [node for node in loop[2] if node[0] == "leave"]
+    assert len(leaves) == 1
+    _, _, start, shifts, lines, readouts, runs_out = leaves[0]
+    assert (start, shifts, lines, runs_out) == (600, [680], (0, 1), False)
+    assert len(readouts) == 1
