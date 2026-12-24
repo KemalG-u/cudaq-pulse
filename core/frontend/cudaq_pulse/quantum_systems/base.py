@@ -1487,7 +1487,12 @@ class PhysicalQudit(_QuditFields):
         ``circuit.t1_effective()`` and ``circuit.t2_effective()`` where it has
         them, else 0 (no decay). Energies are read in the unit the circuit's
         package states (scqubits' ``get_units()``, read only if the caller has
-        loaded it; GHz otherwise). The qudit's ``metadata`` records where each
+        loaded it; GHz otherwise). A circuit that states an asymmetric SQUID
+        (``EJmax``, ``EC``, ``d`` and ``flux``, at offset charge 0, as
+        scqubits' ``TunableTransmon``) gives the qudit a ``FluxTuning``, so
+        its coupling line moves it: in simulation by the tuning's change of
+        f01 and anharmonicity, which levels 0 to 2 follow exactly and higher
+        ones as a ladder's. The qudit's ``metadata`` records where each
         value came from. *fields* are the qudit's other fields
         (``thermal_population=``, ``readout=``, ...).
 

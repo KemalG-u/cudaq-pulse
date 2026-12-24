@@ -889,6 +889,7 @@ class QuantumSystem:
         t1_us: float | Mapping[int, float] | None = None,
         t2_star_us: float | Mapping[int, float] | None = None,
         resonators: str | Mapping[int, str] = "auto",
+        readouts: Mapping[int, int] | None = None,
         **options: Any,
     ) -> QuantumSystem:
         """The quantum system of a whole device described in the user's own
@@ -902,14 +903,21 @@ class QuantumSystem:
         dict by subsystem index; else the subsystem's ``truncated_dim``, else
         3), and each interaction ``g Xa Xb`` (its ``operator_list`` and
         ``g_strength``) a ``Coupling`` of those two operators in the
-        subsystems' eigenbases. A linear mode (evenly spaced levels) coupled
-        to one qudit alone is that qudit's readout resonator, a
-        ``DispersiveReadout`` at its frequency with the dispersive shift its
-        coupling gives, and the qudit's levels are those its resonator
-        dresses (in its ground level); any other is a qudit of its own.
-        A program that leaves a coupled qudit out takes it in at second
-        order (``simulate``). *resonators* says
-        otherwise: ``"mode"`` for all, or ``{3: "mode"}`` by subsystem.
+        subsystems' eigenbases. A linear mode (evenly spaced levels) reads
+        the qudit it couples to most strongly (by ``|g <0|Xq|1> <0|Xr|1>|``),
+        each qudit read by one mode at most (where two want one, a mode
+        coupled to it alone wins, then the stronger pair; the other reads
+        nothing): that
+        qudit gets a ``DispersiveReadout`` at the mode's frequency with the
+        dispersive shift their coupling gives. A mode coupled to its qudit
+        alone is folded into it, the qudit's levels those its resonator
+        dresses (in its ground level); a mode coupled to more stays a qudit
+        of its own with every coupling (stray ones included, nothing
+        dropped), and so does a mode that reads no qudit. A program that
+        leaves a coupled qudit out takes it in at second order
+        (``simulate``). *readouts* pairs by hand, ``{resonator: qudit}`` by
+        subsystem; *resonators* says ``"mode"`` (reads nothing) or
+        ``"readout"`` (must read one), for all or as ``{3: "mode"}``.
         *drive*, *t1_us* and *t2_star_us* are ``from_spectrum``'s, for all
         or as dicts by subsystem. *options* are ``quantum_system``'s
         (``control_system=``, ``clock_ghz=``, ...). Nothing of the device's
@@ -929,6 +937,7 @@ class QuantumSystem:
             levels,
             drive,
             resonators,
+            readouts,
             {"t1_us": t1_us, "t2_star_us": t2_star_us},
             options,
         )

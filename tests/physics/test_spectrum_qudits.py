@@ -452,14 +452,7 @@ def test_a_device_may_keep_its_modes_and_come_from_a_sweep():
             ),
             "add_hc",
         ),
-        (
-            _Space(
-                [_transmon(), _transmon(), _resonator()],
-                [_Term(0.01, (0, "n_operator"), (2, "n_operator")),
-                 _Term(0.01, (1, "n_operator"), (2, "n_operator"))],
-            ),
-            "couples to one qudit",
-        ),
+        (_Space([_transmon(), _transmon(), _resonator()], []), "coupled to no qudit"),
     ],
 )  # fmt: skip
 def test_a_device_term_that_is_not_g_xa_xb_is_refused(space, words):
@@ -467,6 +460,130 @@ def test_a_device_term_that_is_not_g_xa_xb_is_refused(space, words):
         pulse.QuantumSystem.from_spectrum(
             space, name="c", levels=3, resonators={2: "readout"}, t1_us=0.0, t2_star_us=0.0
         )
+
+
+def _crossed_chip(g_cross=0.01):
+    """Two transmons, each with its own resonator, and resonator 2 coupled
+    to transmon 1 as well (weaker), as a layout's capacitance gives."""
+    return _Space(
+        [_transmon(), _Circuit(TRANSMON_B_GHZ, {"n_operator": TRANSMON_B_N}),
+         _resonator(), _resonator(7.2)],
+        [_Term(0.004, (0, "n_operator"), (1, "n_operator")),
+         _Term(0.05, (0, "n_operator"), (2, "n_operator")),
+         _Term(0.05, (1, "n_operator"), (3, "n_operator")),
+         _Term(g_cross, (1, "n_operator"), (2, "n_operator"))],
+    )  # fmt: skip
+
+
+def test_a_resonator_coupled_to_many_reads_its_strongest_and_keeps_every_coupling():
+    qs = pulse.QuantumSystem.from_spectrum(
+        _crossed_chip(), name="c", levels=3, t1_us=0.0, t2_star_us=0.0
+    )
+    # Resonator 2 reads transmon 0 and stays a qudit with both its
+    # couplings; resonator 3 couples to transmon 1 alone and is folded in.
+    assert sorted(qs.physical_qudits) == [0, 1, 2]
+    q0, q1, r2 = (qs.physical_qudits[i] for i in range(3))
+    assert q0.readout.frequency_hz == pytest.approx(7.5e9)
+    assert q1.readout.frequency_hz == pytest.approx(7.2e9)
+    assert "through subsystem 2" in q0.metadata["from_spectrum"]["readout"]
+    assert q0.energies_hz[1] == pytest.approx(TRANSMON_GHZ[1] * 1e9)  # not dressed: r2 is simulated
+    assert r2.readout is None and len(qs.couplings) == 3
+    assert {c.qudits for c in qs.couplings} == {(0, 1), (0, 2), (1, 2)}
+    # By hand: resonator 2 reads transmon 1 instead; resonator 3, which then
+    # finds transmon 1 taken, reads nothing and stays a mode.
+    by_hand = pulse.QuantumSystem.from_spectrum(
+        _crossed_chip(), name="c", levels=3, readouts={2: 1}, t1_us=0.0, t2_star_us=0.0
+    )
+    assert by_hand.physical_qudits[1].readout.frequency_hz == pytest.approx(7.5e9)
+    assert by_hand.physical_qudits[0].readout is None and len(by_hand.physical_qudits) == 4
+    assert len(by_hand.couplings) == 4
+
+
+def test_a_dedicated_readout_resonator_wins_its_qudit_over_a_bus():
+    # The bus couples to qudit 0 more strongly than qudit 0's own resonator
+    # does, and to qudit 1: the resonator coupled to qudit 0 alone reads it,
+    # and the bus reads nothing, a qudit of its own.
+    space = _Space(
+        [_transmon(), _Circuit(TRANSMON_B_GHZ, {"n_operator": TRANSMON_B_N}), _resonator(),
+         _resonator(6.8)],
+        [_Term(0.03, (0, "n_operator"), (2, "n_operator")),
+         _Term(0.08, (0, "n_operator"), (3, "n_operator")),
+         _Term(0.05, (1, "n_operator"), (3, "n_operator"))],
+    )  # fmt: skip
+    qs = pulse.QuantumSystem.from_spectrum(space, name="c", levels=3, t1_us=0.0, t2_star_us=0.0)
+    assert sorted(qs.physical_qudits) == [0, 1, 2]
+    assert qs.physical_qudits[0].readout.frequency_hz == pytest.approx(7.5e9)
+    assert qs.physical_qudits[1].readout is None and qs.physical_qudits[2].readout is None
+    assert len(qs.couplings) == 2
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "words"),
+    [
+        (dict(readouts={2: 3}), "does not couple"),
+        (dict(readouts={0: 1}), "no linear mode"),
+        (dict(readouts={2: 1}, resonators={2: "mode"}), "one of the two"),
+        (dict(readouts={2: 1}, resonators={3: "readout"}), "pair them by hand"),
+    ],
+)
+def test_a_readout_pairing_that_cannot_be_is_refused(kwargs, words):
+    with pytest.raises(pulse.InvalidValueError, match=words):
+        pulse.QuantumSystem.from_spectrum(
+            _crossed_chip(), name="c", levels=3, t1_us=0.0, t2_star_us=0.0, **kwargs
+        )
+
+
+class _Tunable:
+    """A stand-in for an asymmetric-SQUID transmon that states its circuit
+    (EJmax, EC, d, flux, ng): its levels, by the Cooper-pair box in the
+    charge basis, numpy's."""
+
+    EJmax, EC, d, ng = 30.0, 0.25, 0.3, 0.0
+
+    def __init__(self, flux):
+        self.flux = flux
+        n = np.arange(-30, 31)
+        ej = self.EJmax * math.sqrt(
+            math.cos(math.pi * flux) ** 2 + (self.d * math.sin(math.pi * flux)) ** 2
+        )
+        h = np.diag(4 * self.EC * n**2.0) - 0.5 * ej * (np.eye(61, k=1) + np.eye(61, k=-1))
+        self._w, self._v = np.linalg.eigh(h)
+        self._n = np.diag(n.astype(float))
+
+    def eigenvals(self, evals_count):
+        return self._w[:evals_count]
+
+    def matrixelement_table(self, operator, evals_count):
+        v = self._v[:, :evals_count]
+        return v.T @ self._n @ v
+
+
+@pulse.kernel
+def _flux_step(q, a: float):
+    drive(get_coupling_line(q), square(400, a))  # noqa: F821
+
+
+def test_a_circuit_that_states_its_squid_is_tuned_by_its_coupling_line():
+    q = PhysicalQudit.from_spectrum(0, _Tunable(0.1), levels=4, t1_us=0.0, t2_star_us=0.0)
+    assert q.tuning.asymmetry == 0.3 and q.tuning.idle_flux == pytest.approx(0.1)
+    assert q.metadata["from_spectrum"]["tuning"] == "_Tunable: EJmax, EC, d, flux"
+    assert q.tuning(0.0)[0] == pytest.approx(q.frequency_hz, abs=1.0)
+    # Flux -0.9 is flux 0.1 again: the circuit is periodic and even.
+    assert PhysicalQudit.from_spectrum(
+        0, _Tunable(-0.9), levels=4, t1_us=0.0, t2_star_us=0.0
+    ).tuning.idle_flux == pytest.approx(0.1)
+    qs = pulse.quantum_system(name="one", qudits={0: q}, model=TransmonModel(levels={0: 4}))
+    for a in (0.02, 0.05):
+        moved = np.diff(_Tunable(0.1 + a).eigenvals(3)) - np.diff(_Tunable(0.1).eigenvals(3))
+        for low, shift_ghz in enumerate(moved):
+            v = np.zeros(4, complex)
+            v[low] = v[low + 1] = 1 / math.sqrt(2)
+            rho = pulse.simulate(_flux_step.lower(qs.qudits[0], a), initial_state=v).density_matrix
+            still = pulse.simulate(_idle_one.lower(qs.qudits[0]), initial_state=v).density_matrix
+            turned = np.angle(rho[low + 1, low] / still[low + 1, low])
+            # 200 ns at the moved transition, against 200 ns at rest.
+            expected = np.angle(np.exp(-2j * math.pi * shift_ghz * 200.0))
+            assert turned == pytest.approx(expected, abs=2e-3)
 
 
 @pulse.kernel

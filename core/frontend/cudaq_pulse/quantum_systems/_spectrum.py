@@ -17,6 +17,7 @@ loads it.
 from __future__ import annotations
 
 import math
+import numbers
 import sys
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
@@ -358,6 +359,11 @@ def from_spectrum(
         "t1_us": t1_source,
         "t2_star_us": t2_source,
     }
+    if "tuning" not in fields:
+        tuning = _flux_tuning(circuit, scale)
+        if tuning is not None:
+            fields["tuning"] = tuning
+            record["tuning"] = tuning.source
     metadata = dict(fields.pop("metadata", None) or {})
     metadata["from_spectrum"] = record
     alpha = energies[2] - 2.0 * energies[1] if levels > 2 else None
@@ -371,6 +377,29 @@ def from_spectrum(
         drive=made_drive,
         metadata=metadata,
         **fields,
+    )
+
+
+def _flux_tuning(circuit: Any, scale: float) -> Any:
+    """The ``FluxTuning`` of a circuit that states an asymmetric SQUID
+    transmon (``EJmax``, ``EC``, ``d`` and ``flux``, at offset charge 0),
+    so its coupling line moves it; else None."""
+    from .tuning import FluxTuning
+
+    values = [getattr(circuit, name, None) for name in ("EJmax", "EC", "d", "flux")]
+    if any(not isinstance(v, numbers.Real) for v in values) or getattr(circuit, "ng", 0.0) != 0.0:
+        return None
+    ej_max, ec, asymmetry, flux = (float(v) for v in values)  # type: ignore[arg-type]
+    # The circuit is periodic and even in flux: idle at the equal point in
+    # [0, 1/2].
+    idle = flux % 1.0
+    idle = min(idle, 1.0 - idle)
+    return FluxTuning(
+        ec_hz=ec * scale,
+        ej_max_hz=ej_max * scale,
+        asymmetry=abs(asymmetry),
+        idle_flux=idle,
+        source=f"{type(circuit).__qualname__}: EJmax, EC, d, flux",
     )
 
 
@@ -486,6 +515,7 @@ def system_from_spectrum(
     levels: Any,
     drive: Any,
     resonators: Any,
+    readouts: Any,
     decay: dict[str, Any],
     options: dict[str, Any],
 ) -> Any:
@@ -540,32 +570,102 @@ def system_from_spectrum(
                 "product of two Hermitian operators, as g n_a n_b"
             )
         terms.append((a, b, complex(g).real * scale, ma, mb))
-    # Linear modes coupled to one nonlinear subsystem are its readout
-    # resonator, unless *resonators* says otherwise.
+
+    # Each linear mode reads the qudit it couples to most strongly (by
+    # |g <0|Xq|1> <0|Xr|1>|), each qudit by one mode at most; *readouts*
+    # ({mode: qudit}) pairs by hand.
+    def linear(i: int) -> bool:
+        return _linear(list(made[i].qudit.energies_hz or ()))
+
+    def element(m: Any) -> float:
+        return float(abs(m[0, 1])) if m.shape[0] > 1 else 0.0
+
+    given_pairs = dict(readouts or {})
+    partners: dict[int, set[int]] = {}
+    strength: dict[tuple[int, int], float] = {}
+    for a, b, g, ma, mb in terms:
+        partners.setdefault(a, set()).add(b)
+        partners.setdefault(b, set()).add(a)
+        for r, q, mr, mq in ((a, b, ma, mb), (b, a, mb, ma)):
+            if linear(r) and not linear(q):
+                strength[(r, q)] = strength.get((r, q), 0.0) + abs(g) * element(mr) * element(mq)
     roles: dict[int, str] = {}
-    for i, m in enumerate(made):
-        if not _linear(list(m.qudit.energies_hz or ())):
+    wanted: dict[int, str] = {}
+    for i in range(len(made)):
+        if not linear(i):
+            if i in given_pairs:
+                raise InvalidValueError(
+                    f"readouts pairs subsystem {i}, which is no linear mode; readouts maps "
+                    "a resonator's subsystem to the qudit's it reads"
+                )
             continue
         given = resonators.get(i) if isinstance(resonators, Mapping) else resonators
-        partners = {b if a == i else a for a, b, *_ in terms if i in (a, b)}
-        nonlinear = [p for p in partners if not _linear(list(made[p].qudit.energies_hz or ()))]
-        if given in (None, "auto"):
-            given = "readout" if len(partners) == 1 and len(nonlinear) == 1 else "mode"
-        if given not in ("readout", "mode"):
+        if given not in (None, "auto", "readout", "mode"):
             raise InvalidValueError(
                 f"resonators gives subsystem {i} {given!r}; a linear mode is a 'readout' "
-                "resonator of the one qudit it couples to, or a 'mode' of its own"
+                "resonator of a qudit it couples to, or a 'mode' of its own"
             )
-        if given == "readout" and (len(partners) != 1 or len(nonlinear) != 1):
+        if i in given_pairs:
+            q = given_pairs[i]
+            if given == "mode":
+                raise InvalidValueError(
+                    f"subsystem {i} is a 'mode' in resonators and reads qudit {q} in readouts; "
+                    "give it one of the two"
+                )
+            if (i, q) not in strength:
+                raise InvalidValueError(
+                    f"readouts pairs subsystem {i} with subsystem {q}, which it does not couple "
+                    f"to; it couples to subsystems {sorted(partners.get(i, ()))}"
+                )
+            given = "readout"
+        if given == "readout" and not any(r == i for r, _ in strength):
             raise InvalidValueError(
-                f"subsystem {i} is a linear mode coupled to subsystems {sorted(partners)}; a "
-                "readout resonator couples to one qudit: give resonators={i: 'mode'}"
+                f"subsystem {i} is a linear mode coupled to no qudit (subsystems "
+                f"{sorted(partners.get(i, ()))}); a readout resonator couples to a qudit: give "
+                f"resonators={{{i}: 'mode'}}"
             )
-        roles[i] = given
-    readouts: dict[int, Any] = {}
-    # A qudit's levels dressed by its readout resonator, which is no mode of
-    # its own, and the resonator.
+        wanted[i] = "mode" if given == "mode" else ("readout" if given == "readout" else "auto")
+    reads: dict[int, int] = {}  # mode -> the qudit it reads
+    read_by: dict[int, int] = {}
+    # Each mode's candidate: the qudit given by hand, else the one it couples
+    # to most strongly. Where two want one qudit, a mode coupled to it alone
+    # (a dedicated readout resonator) wins, then the stronger pair.
+    candidate: dict[int, int] = {}
+    for (r, q), value in strength.items():
+        if wanted.get(r) == "mode":
+            continue
+        if r in given_pairs:
+            candidate[r] = given_pairs[r]
+        elif r not in candidate or value > strength[(r, candidate[r])]:
+            candidate[r] = q
+    ranked = sorted(
+        candidate.items(),
+        key=lambda pair: (
+            pair[0] not in given_pairs,
+            len(partners.get(pair[0], ())),
+            -strength[pair],
+        ),
+    )
+    for r, q in ranked:
+        if q in read_by:
+            continue
+        reads[r], read_by[q] = q, r
+    for i, want in wanted.items():
+        if want == "readout" and i not in reads:
+            raise InvalidValueError(
+                f"subsystem {i} is to be a readout resonator, but the qudit it couples to most "
+                f"strongly (subsystem {candidate[i]}) is read by subsystem "
+                f"{read_by[candidate[i]]} (given by hand, coupled to it alone, or more "
+                "strongly); pair them by hand with readouts={resonator: qudit}"
+            )
+        # A mode coupled to its qudit alone is absorbed into it; one coupled
+        # to more keeps its couplings (nothing dropped) and stays a qudit.
+        roles[i] = "readout" if i in reads and partners.get(i) == {reads[i]} else "mode"
+    readouts_of: dict[int, Any] = {}
+    # A qudit's levels dressed by a readout resonator that is no mode of its
+    # own, and the resonator.
     dressed: dict[int, tuple[list[float], int]] = {}
+    through: dict[int, int] = {}  # qudit -> the mode it is read through
     kept = [i for i in range(len(made)) if roles.get(i) != "readout"]
     index = {i: n for n, i in enumerate(kept)}
     couplings = []
@@ -574,18 +674,34 @@ def system_from_spectrum(
             q, r, xq, xr = (b, a, mb, ma) if roles.get(a) == "readout" else (a, b, ma, mb)
             chi, levels_hz = _dispersive_shift(made[q].qudit, made[r].qudit, g, xq, xr)
             dressed[q] = (levels_hz, r)
-            readouts[q] = DispersiveReadout(
+            readouts_of[q] = DispersiveReadout(
                 frequency_hz=made[r].qudit.frequency_hz, dispersive_shift_hz=chi
             )
             continue
+        for r, q, xr, xq in ((a, b, ma, mb), (b, a, mb, ma)):
+            if reads.get(r) == q:
+                chi, _ = _dispersive_shift(made[q].qudit, made[r].qudit, g, xq, xr)
+                readouts_of[q] = DispersiveReadout(
+                    frequency_hz=made[r].qudit.frequency_hz, dispersive_shift_hz=chi
+                )
+                through[q] = r
         couplings.append(Coupling((index[a], index[b]), g, operator=(ma, mb)))
     qudits = {}
     for i in kept:
         q = made[i].qudit
         changes: dict[str, Any] = {"index": index[i]}
         metadata = {**dict(q.metadata), "subsystem": i}
-        if i in readouts:
-            changes["readout"] = readouts[i]
+        if i in through:
+            changes["readout"] = readouts_of[i]
+            metadata["from_spectrum"] = {
+                **dict(metadata.get("from_spectrum", {})),
+                "readout": (
+                    f"through subsystem {through[i]}, which couples to more than this qudit and "
+                    "stays a qudit with all its couplings"
+                ),
+            }
+        elif i in readouts_of:
+            changes["readout"] = readouts_of[i]
             energies, r = dressed[i]
             changes["energies_hz"] = energies
             changes["frequency_hz"] = energies[1]

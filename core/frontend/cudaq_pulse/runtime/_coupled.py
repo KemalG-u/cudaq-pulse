@@ -94,15 +94,6 @@ def simulate_coupled(
     traced = isinstance(target.model, _TrajectoryOscillatorModel)
     if simulates is not TransmonModel._simulate and not traced:
         raise refused
-    from ..quantum_systems._spectrum import has_spectrum
-
-    own = [q for q in lowered.qudits if has_spectrum(target.qudits[q])]
-    if own:
-        raise UnsupportedError(
-            f"a program with a coupling line is not simulated with qudit {own[0]}, which gives "
-            "its own levels or drive operator (energies_hz, Drive(operator=)): a pulse on a "
-            "coupling line moves its levels by a ladder's law, which its own levels do not follow"
-        ) from None
     if options["backend"] != "cpu":
         raise UnsupportedError(
             "a program with a coupling line is simulated by the CPU backend "
