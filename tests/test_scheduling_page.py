@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_tutorials import _runnable, code_blocks
+from tests.test_tutorials import _abridges, _runnable, code_blocks
 
 _PAGE = Path(__file__).resolve().parents[1] / "docs" / "user_guide" / "scheduling.rst"
 
@@ -41,9 +41,8 @@ def page(tmp_path_factory):
             if shown is None:
                 assert printed == [], f"block {number} prints {printed!r} and shows no output"
                 continue
-            assert printed == shown, (
-                f"block {number}: printed {printed!r}, its output block shows {shown!r}"
-            )
+            same = _abridges(shown, printed) if "abridged" in classes else printed == shown
+            assert same, f"block {number}: printed {printed!r}, its output block shows {shown!r}"
             checked += 1
     assert checked >= 6
     return namespace

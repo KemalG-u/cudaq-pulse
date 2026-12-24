@@ -670,17 +670,18 @@ The loop is left 600 cycles into a round, after the readout and the
 ``sync``. The drive after the loop is placed at cycle 600, for a shot that
 reads 0 in its first round. A shot that runs every round reaches it at
 cycle 5440, the end of 8 rounds of 680 cycles. ``program.timing`` prints the
-same point:
+same point, named by the file and line of the ``if`` that breaks (the file
+name is left out here):
 
 .. code-block:: python
 
    print(left.timing)
 
 .. code-block:: text
-   :class: output
+   :class: output abridged
 
    elastic: timing can move at 1 point; exact up to cycle 600
-     (no kernel line)  loop left at run time: 1 to 8 rounds, left 600 cycles into a round
+     ...:10  loop left at run time: 1 to 8 rounds, left 600 cycles into a round
          what follows starts 0 to 4840 cycles later
          held back, moving together: q0.drive, q0.readout
    latest end: cycle 5520

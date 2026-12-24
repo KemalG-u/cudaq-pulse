@@ -425,12 +425,12 @@ loop early, so the loop stays one loop, left where the ``break`` is:
          print(program.timing)
 
       .. code-block:: text
-         :class: output
+         :class: output abridged
 
          1000 840
          (840, 840000) (0, 839160)
          elastic: timing can move at 1 point; exact up to cycle 840
-           (no kernel line)  loop left at run time: 1 to 1000 rounds, left 840 cycles into a round
+           ...:8  loop left at run time: 1 to 1000 rounds, left 840 cycles into a round
                what follows starts 0 to 839160 cycles later
                held back, moving together: q14.drive, q14.readout
          latest end: cycle 840000
@@ -448,12 +448,12 @@ loop early, so the loop stays one loop, left where the ``break`` is:
          print(program.timing)
 
       .. code-block:: text
-         :class: output
+         :class: output abridged
 
          1000 220
          (220, 220000) (0, 219780)
          elastic: timing can move at 1 point; exact up to cycle 220
-           (no kernel line)  loop left at run time: 1 to 1000 rounds, left 220 cycles into a round
+           ...:8  loop left at run time: 1 to 1000 rounds, left 220 cycles into a round
                what follows starts 0 to 219780 cycles later
                held back, moving together: q4.drive, q4.readout
          latest end: cycle 220000
@@ -471,12 +471,12 @@ loop early, so the loop stays one loop, left where the ``break`` is:
          print(program.timing)
 
       .. code-block:: text
-         :class: output
+         :class: output abridged
 
          1000 10125
          (10125, 10125000) (0, 10114875)
          elastic: timing can move at 1 point; exact up to cycle 10125
-           (no kernel line)  loop left at run time: 1 to 1000 rounds, left 10125 cycles into a round
+           ...:8  loop left at run time: 1 to 1000 rounds, left 10125 cycles into a round
                what follows starts 0 to 10114875 cycles later
                held back, moving together: q0.drive, q0.readout
          latest end: cycle 10125000
@@ -484,7 +484,8 @@ loop early, so the loop stays one loop, left where the ``break`` is:
 The loop is left at the readout's end, the leave point. What follows the
 loop is placed for a shot that reads 1 in its first round; a shot that runs
 every round reaches it as many cycles later as the other 999 rounds take.
-``program.timing`` names that one point where the schedule can move.
+``program.timing`` names that one point where the schedule can move by the
+file and line of the ``if`` that breaks (the file name is left out here).
 
 A controller that cannot leave a counted loop early (one whose
 ``supports`` leaves out ``"loop_exit"``) refuses this kernel by name. A

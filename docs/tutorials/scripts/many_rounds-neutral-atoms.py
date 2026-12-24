@@ -115,11 +115,11 @@ print(loop.trips, loop.leave_cycles)
 print(exit_point.bounds_cycles, exit_point.shift_cycles)
 print(program.timing)
 
-# Prints:
+# Prints, wrapped here, with ... for text left out:
 #   1000 10125
 #   (10125, 10125000) (0, 10114875)
 #   elastic: timing can move at 1 point; exact up to cycle 10125
-#     (no kernel line)  loop left at run time: 1 to 1000 rounds, left 10125 cycles into a round
+#     ...:8  loop left at run time: 1 to 1000 rounds, left 10125 cycles into a round
 #         what follows starts 0 to 10114875 cycles later
 #         held back, moving together: q0.drive, q0.readout
 #   latest end: cycle 10125000
