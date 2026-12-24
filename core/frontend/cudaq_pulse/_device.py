@@ -907,7 +907,8 @@ class QuantumSystem:
         ``DispersiveReadout`` at its frequency with the dispersive shift its
         coupling gives, and the qudit's levels are those its resonator
         dresses (in its ground level); any other is a qudit of its own.
-        *resonators* says
+        A program that leaves a coupled qudit out takes it in at second
+        order (``simulate``). *resonators* says
         otherwise: ``"mode"`` for all, or ``{3: "mode"}`` by subsystem.
         *drive*, *t1_us* and *t2_star_us* are ``from_spectrum``'s, for all
         or as dicts by subsystem. *options* are ``quantum_system``'s

@@ -2385,6 +2385,7 @@ def _fastest(
     qudits = target.qudits
     model = target.model
     left_out = set(model.cats.values()) if getattr(model, "_buffer", None) == "eliminated" else ()
+    folded: dict[int, list[int]] = {}
     for c in target.couplings:
         a, b = c.qudits
         if a in active and b in active:
@@ -2400,6 +2401,23 @@ def _fastest(
                 turns = coupling_hz(c, qudits, target.model, levels)
                 if turns > fastest:
                     fastest, source = turns, ("operator", a, b)
+        elif (
+            c.operator is not None
+            and c.strength_hz
+            and (a in active) != (b in active)
+            and a not in left_out
+            and b not in left_out
+        ):
+            # A left-out qudit taken in joins the simulated qudits it couples
+            # to as an exchange does (_operator_terms._fold).
+            kept, left = (a, b) if a in active else (b, a)
+            folded.setdefault(left, []).append(kept)
+    for kept in folded.values():
+        for x in kept:
+            for y in kept:
+                detuning = abs(qudits[x]._frame_hz - qudits[y]._frame_hz)
+                if detuning > fastest:
+                    fastest, source = detuning, ("coupling", x, y)
     return fastest, source
 
 
@@ -4461,8 +4479,9 @@ class _GpuBackend(_Backend):
         if _spectra.MARK in base:
             raise UnsupportedError(
                 "a qudit of this system gives its own levels or drive operator (energies_hz, "
-                "Drive(operator=)), which the GPU path does not simulate yet; simulate with "
-                "backend='cpu'"
+                "Drive(operator=)), or a qudit the program leaves out is taken into one through "
+                "a coupling that states its own operator, which the GPU path does not simulate "
+                "yet; simulate with backend='cpu'"
             )
         if "pulse.operator_terms = array<f64:" in base:
             raise UnsupportedError(

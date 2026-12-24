@@ -193,7 +193,7 @@ def _decay_us(
 ) -> tuple[float, str]:
     """A decay time in microseconds and where it came from: *given*, else
     ``circuit.<method>()`` in the circuit's time unit (*per_us* of them in a
-    microsecond), else 0 (no decay)."""
+    microsecond), else 0 (no decay), as when it gives infinity."""
     if given is not None:
         return given, "given"
     ask = getattr(circuit, method, None)
@@ -206,6 +206,9 @@ def _decay_us(
             f"{type(circuit).__name__}.{method}() raised {type(error).__name__}: {error}; "
             f"give {name}= yourself"
         ) from None
+    if value == math.inf:
+        # No channel of the model limits it.
+        return 0.0, f"{method}() gave inf: 0 (no decay)"
     if not math.isfinite(value) or value < 0.0:
         raise InvalidValueError(
             f"{type(circuit).__name__}.{method}() gave {value!r}; give {name}= yourself"
@@ -254,13 +257,25 @@ def _operators(circuit: Any) -> list[str]:
     return [m for m in dir(circuit) if m.endswith("_operator") and not m.startswith("_")]
 
 
+def _node_charges(circuit: Any) -> list[str]:
+    """The charges of a circuit of several nodes, by node: ``n1_operator``,
+    ``n_2_operator`` and the like."""
+    charges = []
+    for m in _operators(circuit):
+        digits = m[1:-9].lstrip("_")
+        if m[0] == "n" and digits.isdigit():
+            charges.append((int(digits), m))
+    return [m for _, m in sorted(charges)]
+
+
 def _default_drive(circuit: Any, levels: int) -> tuple[Any, str]:
     """The drive operator of a circuit given no ``drive=``: the first of
-    ``_DRIVES`` it has whose table drives its 0-1 transition, else ``a +
-    a^dagger`` of its ``annihilation_operator``."""
+    ``_DRIVES``, then of its node charges (``n1_operator``, ...), whose table
+    drives its 0-1 transition, else ``a + a^dagger`` of its
+    ``annihilation_operator``."""
     name = type(circuit).__name__
     tried = []
-    for operator in (*_DRIVES, "annihilation_operator"):
+    for operator in (*_DRIVES, *_node_charges(circuit), "annihilation_operator"):
         try:
             table, source = _table(circuit, operator, levels)
             matrix = as_matrix(table, f"{name}.{operator}")[:levels, :levels]
@@ -268,7 +283,9 @@ def _default_drive(circuit: Any, levels: int) -> tuple[Any, str]:
             continue
         if operator == "annihilation_operator":
             matrix, source = matrix + matrix.conj().T, f"a + a^dagger of {source}"
-        if abs(matrix[0, 1]) > 0.0:
+        # A 0-1 element a millionth of the largest is a selection rule's
+        # zero left by the eigensolver.
+        if abs(matrix[0, 1]) > 1e-6 * float(abs(matrix).max()):
             return matrix, source
         tried.append(f"{operator} (its 0-1 element is 0)")
     raise InvalidValueError(

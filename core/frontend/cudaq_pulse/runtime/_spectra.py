@@ -96,28 +96,42 @@ def gauged(qudit: Any, matrix: Any, levels: int, what: str) -> npt.NDArray[np.co
     return np.asarray(u.conj()[:, None] * given * u[None, :])
 
 
-def attribute(target: Any, qudits: tuple[int, ...], dims: Any, frequencies: list[str]) -> str:
-    """``pulse.qudit_spectra`` of the simulated *qudits* (levels *dims*, frames
-    at *frequencies*, by qudit) that give their own energies or drive
-    operator at three or more levels; empty if none does."""
+def attribute(
+    target: Any, qudits: tuple[int, ...], dims: Any, shifts: dict[int, Any] | None = None
+) -> str:
+    """``pulse.qudit_spectra`` of the simulated *qudits* (levels *dims*) that
+    give their own energies or drive operator at three or more levels, or
+    whose levels *shifts* moves (Hz by level, by qudit: left-out qudits
+    folded in, ``_operator_terms._fold``); empty if none. Each level k is
+    offset from k times the 0-1 frequency the simulation gives the qudit
+    (its own, or where couplings to left-out qudits move it) by
+    ``E_k - k E_1`` of its own energies, plus its shift."""
     from ..quantum_systems._spectrum import has_spectrum, neighbour_elements
 
     model = target.model
+    shifts = shifts or {}
     records: list[float] = []
     for q, d in zip(qudits, dims, strict=True):
         qudit = target.qudits[q]
-        if d < 3 or not has_spectrum(qudit):
+        own = d >= 3 and has_spectrum(qudit)
+        if not own and q not in shifts:
             continue
-        frame = float(frequencies[q])
-        energies = model.energies_hz(qudit, d)
-        operator = operator_of(qudit)
+        if own:
+            energies = model.energies_hz(qudit, d)
+            operator = operator_of(qudit)
+            offsets = [e - k * energies[1] for k, e in enumerate(energies)]
+        else:
+            operator = None
+            offsets = [0.0] * d
         elements = (
             neighbour_elements(operator, d)
             if operator is not None
             else [math.sqrt(k + 1) for k in range(d - 1)]
         )
+        if q in shifts:
+            offsets = [o + float(s) for o, s in zip(offsets, shifts[q], strict=True)]
         records += [float(q), float(d)]
-        records += [e - k * frame for k, e in enumerate(energies)]
+        records += offsets
         records += elements
     if not records:
         return ""

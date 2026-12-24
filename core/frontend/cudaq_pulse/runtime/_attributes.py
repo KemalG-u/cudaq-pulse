@@ -269,6 +269,8 @@ def _target_attributes(
     # models that simulate (quantum_systems.base._COUPLING_OPERATORS);
     # pulse.operator_terms the terms of couplings that state their own.
     terms = _NO_OPERATOR_TERMS
+    # Level shifts of simulated qudits from left-out ones folded in.
+    shifts: dict[int, Any] = {}
     couplings = target.couplings
     if couplings:
         # The drive tones are at the whole system's dressed frequencies: a
@@ -281,7 +283,9 @@ def _target_attributes(
             # those of qudits that give their own drive operator.
             from ._operator_terms import operator_attributes
 
-            couplings, terms = operator_attributes(target, couplings, active, levels, frequencies)
+            couplings, terms, shifts = operator_attributes(
+                target, couplings, active, levels, frequencies
+            )
         else:
             couplings = list(compress(couplings, map(active.issuperset, map(_QUDITS, couplings))))
     # Each attribute is written, empty if need be, at each simulation: the
@@ -296,14 +300,14 @@ def _target_attributes(
         terms,
         _NO_COLLAPSE,
     ]
-    if own_levels:
+    if own_levels or shifts:
         from . import _spectra
         from ._operator_terms import _LEVEL_COUNTS
 
         listed = _LEVEL_COUNTS.search(levels)
         counts = [int(c) for c in listed.group(1).split(",")] if listed else []
         dims = [counts[q] if q < len(counts) else 2 for q in qudits]
-        spectra = _spectra.attribute(target, qudits, dims, frequencies)
+        spectra = _spectra.attribute(target, qudits, dims, shifts)
         if spectra:
             attrs.append(spectra)
     if couplings:

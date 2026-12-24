@@ -406,6 +406,12 @@ def test_a_whole_device_becomes_qudits_couplings_and_readout_resonators():
         for s in (qs, pair)
     ]
     assert np.abs(rho[0] - rho[1]).max() < 1e-12
+    # A program on qudit 0 alone takes qudit 1 in at second order, but for
+    # qudit 0's level 3, 23 MHz from its level 2 with qudit 1 in 1.
+    with pytest.raises(UnsupportedError, match=r"levels=\{0: 3\}\)\), which leaves level 3 out"):
+        pulse.simulate(_square.lower(qs.qudits[0], 0.03))
+    r = pulse.simulate(_square.lower(qs.qudits[0], 0.03), levels={0: 3})
+    assert r.density_matrix.shape == (3, 3)
 
 
 def test_a_device_may_keep_its_modes_and_come_from_a_sweep():
@@ -461,6 +467,82 @@ def test_a_device_term_that_is_not_g_xa_xb_is_refused(space, words):
         pulse.QuantumSystem.from_spectrum(
             space, name="c", levels=3, resonators={2: "readout"}, t1_us=0.0, t2_star_us=0.0
         )
+
+
+@pulse.kernel
+def _idle_one(q):
+    wait(get_drive_line(q), 400)  # noqa: F821
+
+
+@pulse.kernel
+def _idle_three(q, p, r):
+    d = get_drive_line(q)  # noqa: F821
+    e = get_drive_line(p)  # noqa: F821
+    f = get_drive_line(r)  # noqa: F821
+    wait(d, 400)  # noqa: F821
+    wait(e, 400)  # noqa: F821
+    wait(f, 400)  # noqa: F821
+
+
+def _coupled_chip(coupler_ghz=7.5, g=0.01):
+    """Two transmons each joined to a transmon coupler (the first transmon's
+    levels scaled to *coupler_ghz*) by g n n."""
+    scale = coupler_ghz / TRANSMON_GHZ[1]
+    coupler = _Circuit(tuple(e * scale for e in TRANSMON_GHZ), {"n_operator": TRANSMON_N})
+    # The second transmon 150 MHz below the first.
+    near = 5.9134693379907905 / TRANSMON_B_GHZ[1]
+    b = _Circuit(tuple(e * near for e in TRANSMON_B_GHZ), {"n_operator": TRANSMON_B_N})
+    return pulse.QuantumSystem.from_spectrum(
+        _Space(
+            [_transmon(), b, coupler],
+            [_Term(g, (0, "n_operator"), (2, "n_operator")),
+             _Term(g, (1, "n_operator"), (2, "n_operator"))],
+        ),
+        name="coupled", levels=4, t1_us=0.0, t2_star_us=0.0,
+    )  # fmt: skip
+
+
+def _turned(kernel, qs, qudits, dims, b=0):
+    """The phase qudit 0's coherence turns by over *kernel* from
+    (|0> + |1>)_0 |b>_1, the others in |0>."""
+    v = np.zeros(int(np.prod(dims)), complex)
+    v[dims[0] * b] = v[dims[0] * b + 1] = 1 / math.sqrt(2)
+    r = pulse.simulate(kernel.lower(*(qs.qudits[q] for q in qudits)), initial_state=v)
+    rho = r.density_matrix.reshape(*reversed(dims), *reversed(dims))
+    # Qudit 0 is the last axis of each half; the others at b and 0.
+    rest = (0,) * (len(dims) - 2) + ((b,) if len(dims) > 1 else ())
+    return np.angle(rho[(*rest, 1, *rest, 0)]), r.times_ns[1] - r.times_ns[0]
+
+
+def test_a_left_out_qudit_is_taken_in_at_second_order_as_its_full_simulation():
+    qs = _coupled_chip()
+    folded, t = _turned(_idle_one, qs, (0,), [4])
+    full, _ = _turned(_idle, qs, (0, 2), [4, 4])
+    # The shift of the full simulation is the two qudits' own, found by
+    # diagonalising them.
+    eq = np.asarray(TRANSMON_GHZ[:4]) * 1e9
+    ec = eq * 7.5 / TRANSMON_GHZ[1]
+    n = np.asarray(TRANSMON_N)[:4, :4]
+    w, v = np.linalg.eigh(
+        np.kron(np.diag(eq), np.eye(4)) + np.kron(np.eye(4), np.diag(ec)) + 0.01e9 * np.kron(n, n)
+    )
+    dressed = [w[np.argmax(np.abs(v[i * 4]))] for i in (0, 1)]
+    shift_hz = -full / (2 * math.pi * t * 1e-9)
+    assert shift_hz == pytest.approx(dressed[1] - dressed[0] - eq[1], rel=1e-3)
+    assert abs(folded - full) < 1e-3 * abs(full)
+    # The coupling through it: the ZZ of qudits 0 and 1.
+    zz = []
+    for kernel, qudits, dims in ((_idle, (0, 1), [4, 4]), (_idle_three, (0, 1, 2), [4, 4, 4])):
+        zz.append(_turned(kernel, qs, qudits, dims, 1)[0] - _turned(kernel, qs, qudits, dims, 0)[0])
+    # The ZZ comes at fourth order in g, of which second order gives all but
+    # about 1%.
+    assert zz[1] != 0.0 and abs(zz[0] - zz[1]) < 0.03 * abs(zz[1])
+
+
+def test_a_left_out_qudit_too_close_for_second_order_is_refused():
+    qs = _coupled_chip(coupler_ghz=6.15, g=0.03)
+    with pytest.raises(UnsupportedError, match=r"taken in at second order; .* give qudit 2 a line"):
+        pulse.simulate(_idle_one.lower(qs.qudits[0]))
 
 
 def test_a_ladder_system_is_unchanged():
