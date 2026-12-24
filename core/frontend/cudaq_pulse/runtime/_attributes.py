@@ -13,6 +13,7 @@ from typing import Any, NoReturn
 
 from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _hide
 from ..quantum_systems.base import (
+    _SCALED_DRIVES,
     _Description,
     _unmeasured,
     layout_anharmonicities,
@@ -102,6 +103,12 @@ def _check_levels(levels: object, target: Any, systems: tuple[Any, ...]) -> Any:
     return levels
 
 
+def _own_drive(qudit: Any) -> bool:
+    """Whether *qudit* gives its own drive operator (``Drive(operator=)``)."""
+    drive = qudit.drive
+    return drive.__class__ in _SCALED_DRIVES and len(drive._values) > 1
+
+
 def _is_int(value: object) -> bool:
     return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
@@ -154,12 +161,17 @@ def _level_attributes(
     fields = [f"level_counts = [{', '.join(map(str, by_index))}]"]
     if any(d > 2 for d in dims):
         alphas = [0.0] * _extent(qudits)
+        own: set[int] = set()
         custom = type(model).energies_hz not in (
             TransmonModel.energies_hz,
             OscillatorModel.energies_hz,
         )
         for q, d in zip(qudits, dims, strict=False):
             qudit = target.qudits[q]
+            if qudit.energies_hz is not None or _own_drive(qudit):
+                # Its own levels: pulse.qudit_spectra (runtime._spectra).
+                own.add(q)
+                continue
             if custom and d > 2 and qudit.frequency_hz is not None:
                 alphas[q] = _model_alpha(model, qudit, d)
             elif qudit.anharmonicity_hz is None:
@@ -175,7 +187,8 @@ def _level_attributes(
             # A qudit simulated without a qudit its couplings reach keeps that
             # qudit's share of its 1-2 transition.
             for q, alpha in layout_anharmonicities(target, qudits, dims).items():
-                alphas[q] = alpha
+                if q not in own:
+                    alphas[q] = alpha
         fields.append(f"anharmonicity_hz = {_f64_list(alphas)}")
     return dims, ", ".join(fields)
 
@@ -232,8 +245,15 @@ def _target_attributes(
     t2_ns = [0.0] * qudit_count
     thermal = [0.0] * qudit_count
     drive_scales = [1.0] * qudit_count
+    # Qudits that give their own drive operator (runtime._spectra), or energies.
+    own_drive = own_levels = False
     for qi in qudits:
         qudit = target.qudits[qi]
+        drive = qudit.drive
+        if drive.__class__ in _SCALED_DRIVES and len(drive._values) > 1:
+            own_drive = own_levels = True
+        elif qudit.energies_hz is not None:
+            own_levels = True
         t2_us = qudit.t2_star_us if dephasing == "t2_star" else qudit.t2_echo_us
         if t2_us is None:
             raise InvalidValueError(f"qudit {qi} has no Hahn-echo T2 to dephase at")
@@ -256,8 +276,9 @@ def _target_attributes(
         # given the frequency that the kept couplings dress to the same.
         for qi, hz in layout_frequencies(target, qudits).items():
             frequencies[qi] = f"{hz:.17e}"
-        if any(map(attrgetter("operator"), couplings)):
-            # Couplings that state their own operator add its terms.
+        if own_drive or any(map(attrgetter("operator"), couplings)):
+            # Couplings that state their own operator add its terms, as do
+            # those of qudits that give their own drive operator.
             from ._operator_terms import operator_attributes
 
             couplings, terms = operator_attributes(target, couplings, active, levels, frequencies)
@@ -275,6 +296,16 @@ def _target_attributes(
         terms,
         _NO_COLLAPSE,
     ]
+    if own_levels:
+        from . import _spectra
+        from ._operator_terms import _LEVEL_COUNTS
+
+        listed = _LEVEL_COUNTS.search(levels)
+        counts = [int(c) for c in listed.group(1).split(",")] if listed else []
+        dims = [counts[q] if q < len(counts) else 2 for q in qudits]
+        spectra = _spectra.attribute(target, qudits, dims, frequencies)
+        if spectra:
+            attrs.append(spectra)
     if couplings:
         strengths = [c.strength_hz for c in couplings]
         if None in strengths:

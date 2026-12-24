@@ -1,0 +1,359 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Qudits that give their own levels and drive operator: ``energies_hz``,
+``Drive(operator=)``, ``PhysicalQudit.from_spectrum`` and couplings given as
+two matrices (``Coupling(..., operator=(Xa, Xb))``).
+
+The circuits here are small stand-ins with the two methods
+``from_spectrum`` asks for, holding numbers that scqubits 5.0 gave
+(``scq.Transmon(EJ=20.0, EC=0.25, ng=0.0, ncut=30)`` and the rest named at
+each); nothing here imports scqubits. Each simulation is checked against
+the same Hamiltonian built and propagated by hand: in the frame that turns
+level k at k f01, in the rotating-wave approximation, the basis flattened
+with qudit 0 fastest."""
+
+from __future__ import annotations
+
+import json
+import math
+import pickle
+import subprocess
+import sys
+import types
+
+import cudaq_pulse as pulse
+import numpy as np
+import pytest
+from cudaq_pulse import UnsupportedError
+from cudaq_pulse.quantum_systems import (
+    Coupling,
+    Drive,
+    MicrowaveDrive,
+    PhysicalQudit,
+    TransmonModel,
+)
+
+# scqubits 5.0: Transmon(EJ=20.0, EC=0.25, ng=0.0, ncut=30), eigenvals less
+# the ground level (GHz) and matrixelement_table("n_operator").
+TRANSMON_GHZ = (0.0, 6.0634693379907905, 11.849552852263013, 17.334049466442355, 22.48285714453042)
+TRANSMON_N = (
+    (0.0, 1.23104129876969, 0.0, 0.033973468716654, -0.0),
+    (1.23104129876969, 0.0, 1.700233040345369, 0.0, 0.072583186130716),
+    (0.0, 1.700233040345369, -0.0, 2.026249233357874, 0.0),
+    (0.033973468716654, 0.0, 2.026249233357874, -0.0, 2.264817779611074),
+    (0.0, 0.072583186130716, 0.0, 2.264817779611074, 0.0),
+)
+# scqubits 5.0: Transmon(EJ=17.0, EC=0.24, ng=0.0, ncut=30).
+TRANSMON_B_GHZ = (0.0, 5.461740467864583, 10.655092215701071, 15.554452989465952)
+TRANSMON_B_N = (
+    (0.0, 1.192430124366405, -0.0, 0.035295003619926),
+    (1.192430124366405, 0.0, -1.643900761958398, 0.0),
+    (-0.0, -1.643900761958398, -0.0, -1.954223741167998),
+    (0.035295003619926, 0.0, -1.954223741167998, 0.0),
+)
+# scqubits 5.0: Fluxonium(EJ=8.9, EC=2.5, EL=0.5, flux=0.5, cutoff=110),
+# matrixelement_table("phi_operator").
+FLUXONIUM_GHZ = (0.0, 0.36342136720062557, 9.386348966424165)
+FLUXONIUM_PHI = (
+    (6e-15, 2.860681687918218, 2e-15),
+    (2.860681687918216, -3e-15, -1.171827049113233),
+    (2e-15, -1.171827049113234, -1.1e-14),
+)
+# scqubits 5.0: HilbertSpace of the two transmons at 4 levels each, with
+# add_interaction(g_strength=0.004, op1=n_operator, op2=n_operator): the ZZ
+# E11 - E10 - E01 + E00 of energy_by_bare_index, GHz.
+ZZ_GHZ = -0.00012707781376519733
+
+
+class _Circuit:
+    """A stand-in for a user's circuit object: the two methods
+    ``from_spectrum`` asks for, and a T1 of its own."""
+
+    def __init__(self, energies, tables, t1=None):
+        self.energies, self.tables, self.t1 = energies, tables, t1
+
+    def eigenvals(self, evals_count):
+        return np.asarray(self.energies[:evals_count]) + 3.5  # any ground energy
+
+    def matrixelement_table(self, operator, evals_count):
+        return np.asarray(self.tables[operator])[:evals_count, :evals_count]
+
+    def __getattr__(self, name):
+        if name == "t1_effective" and self.t1 is not None:
+            return lambda: self.t1
+        raise AttributeError(name)
+
+
+def _transmon(**kw):
+    return _Circuit(TRANSMON_GHZ, {"n_operator": TRANSMON_N}, **kw)
+
+
+@pulse.kernel
+def _square(q, amp: float):
+    d = get_drive_line(q)  # noqa: F821
+    drive(d, square(200, amp))  # noqa: F821
+
+
+@pulse.kernel
+def _idle(q, p):
+    d = get_drive_line(q)  # noqa: F821
+    e = get_drive_line(p)  # noqa: F821
+    wait(d, 400)  # noqa: F821
+    wait(e, 400)  # noqa: F821
+
+
+def _expm(h, t):
+    w, v = np.linalg.eigh(h)
+    return (v * np.exp(-1j * w * t)) @ v.conj().T
+
+
+def _neighbours(operator, levels):
+    d = np.asarray(operator)
+    return np.diag(np.abs(np.diag(d, 1)[: levels - 1]) / abs(d[0, 1]), 1)
+
+
+def _driven(qudit, levels, amp=0.03):
+    """The simulated state of *qudit* after ``_square`` from |0>, and the
+    same by hand: offsets E_k - k f01 and the drive (amp / 2) (A + A^dagger)."""
+    qs = pulse.quantum_system(
+        name="one", qudits={0: qudit}, model=TransmonModel(levels={0: levels})
+    )
+    r = pulse.simulate(_square.lower(qs.qudits[0], amp))
+    t = r.times_ns[1] - r.times_ns[0]
+    energies = np.asarray(qudit.energies_hz[:levels])
+    a = _neighbours(qudit.drive.operator, levels)
+    h = np.diag(2e-9 * math.pi * (energies - np.arange(levels) * energies[1]))
+    h = h + 0.5 * amp * (a + a.T)
+    psi = _expm(h, t)[:, 0]
+    return r.density_matrix, np.outer(psi, psi.conj())
+
+
+def test_from_spectrum_asks_the_circuit_and_records_where_each_value_came_from():
+    q = PhysicalQudit.from_spectrum(0, _transmon(t1=26062.5), levels=4, t2_star_us=60.0)
+    assert q.energies_hz == pytest.approx([e * 1e9 for e in TRANSMON_GHZ[:4]], rel=1e-15)
+    assert q.frequency_hz == q.energies_hz[1]
+    assert q.anharmonicity_hz == pytest.approx(q.energies_hz[2] - 2 * q.energies_hz[1])
+    assert type(q.drive) is MicrowaveDrive
+    assert np.allclose(q.drive.operator, np.asarray(TRANSMON_N)[:4, :4])
+    # t1_effective() is in the circuit's time unit, ns for GHz.
+    assert q.t1_us == pytest.approx(26.0625) and q.t2_star_us == 60.0
+    record = q.metadata["from_spectrum"]
+    assert record["drive_operator"] == "matrixelement_table('n_operator')"
+    assert (record["t1_us"], record["t2_star_us"], record["energy_unit"]) == (
+        "t1_effective()",
+        "given",
+        "GHz",
+    )
+    # No T2 of its own and none given: no decay, said so.
+    assert (
+        "0 (no decay)"
+        in PhysicalQudit.from_spectrum(0, _transmon(), levels=3).metadata["from_spectrum"][
+            "t2_star_us"
+        ]
+    )
+
+
+def test_the_energy_unit_is_read_from_a_package_the_caller_has_loaded(monkeypatch):
+    package = types.ModuleType("spectrum_stand_in")
+    package.get_units = lambda: "MHz"
+    monkeypatch.setitem(sys.modules, "spectrum_stand_in", package)
+    circuit = type("Mode", (_Circuit,), {"__module__": "spectrum_stand_in.modes"})(
+        (0.0, 6000.0, 11800.0), {"n_operator": TRANSMON_N}
+    )
+    q = PhysicalQudit.from_spectrum(0, circuit, levels=3)
+    assert q.energies_hz == (0.0, 6.0e9, 11.8e9)
+    assert q.metadata["from_spectrum"]["energy_unit"] == "MHz"
+
+
+def test_a_drive_operator_may_be_any_matrix_or_an_object_with_full():
+    held = types.SimpleNamespace(full=lambda: np.asarray(FLUXONIUM_PHI))
+    q = PhysicalQudit.from_spectrum(
+        0, _Circuit(FLUXONIUM_GHZ, {}), levels=3, drive=held, t1_us=0.0, t2_star_us=0.0
+    )
+    assert q.metadata["from_spectrum"]["drive_operator"] == "given"
+    with pytest.raises(pulse.InvalidValueError, match="Hermitian"):
+        Drive(operator=[[0.0, 1.0], [0.0, 0.0]])
+    with pytest.raises(pulse.InvalidValueError, match="0-1 element is 0"):
+        q.replace(drive=Drive(operator=np.diag([0.0, 1.0, 2.0]))).drive.rabi_rate_rad_per_ns(
+            1.0, q.replace(drive=Drive(operator=np.diag([0.0, 1.0, 2.0])))
+        )
+
+
+@pytest.mark.parametrize("levels", [4, 5])
+def test_a_transmon_of_its_own_levels_is_driven_through_its_own_elements(levels):
+    q = PhysicalQudit.from_spectrum(0, _transmon(), levels=levels, t1_us=0.0, t2_star_us=0.0)
+    simulated, by_hand = _driven(q, levels)
+    assert np.abs(simulated - by_hand).max() < 1e-10
+    # The 1-2 transition's Rabi rate is its own element, not sqrt(2).
+    assert q.drive.rabi_rate_rad_per_ns(1.0, q, (1, 2)) == pytest.approx(
+        TRANSMON_N[1][2] / TRANSMON_N[0][1]
+    )
+
+
+def test_a_fluxonium_at_its_sweet_spot_is_driven_on_its_0_1_transition():
+    q = PhysicalQudit.from_spectrum(
+        0, _Circuit(FLUXONIUM_GHZ, {"phi_operator": FLUXONIUM_PHI}), levels=3,
+        drive="phi_operator", t1_us=0.0, t2_star_us=0.0,
+    )  # fmt: skip
+    simulated, by_hand = _driven(q, 3)
+    assert np.abs(simulated - by_hand).max() < 1e-10
+    assert simulated[1, 1].real > 0.99
+
+
+def test_a_qudit_that_gives_the_ladder_as_its_own_simulates_as_the_ladder():
+    f, alpha, levels = 5.0e9, -2.5e8, 4
+    ladder = PhysicalQudit(0, f, 0.0, 0.0, anharmonicity_hz=alpha)
+    x = np.diag(np.sqrt(np.arange(1.0, levels)), 1)
+    own = ladder.replace(
+        energies_hz=[k * f + k * (k - 1) / 2 * alpha for k in range(levels)],
+        # A level's sign is a choice of basis: the simulator takes the one
+        # with positive neighbouring elements.
+        drive=Drive(operator=-(x + x.T)),
+    )
+    results = [
+        pulse.simulate(
+            _square.lower(
+                pulse.quantum_system(
+                    name="l", qudits={0: q}, model=TransmonModel(levels={0: levels})
+                ).qudits[0],
+                0.03,
+            )
+        ).density_matrix
+        for q in (ladder, own)
+    ]
+    assert np.abs(results[0] - results[1]).max() < 1e-15
+
+
+def _pair(coupling):
+    qa = PhysicalQudit.from_spectrum(0, _transmon(), levels=4, t1_us=0.0, t2_star_us=0.0)
+    qb = PhysicalQudit.from_spectrum(
+        1, _Circuit(TRANSMON_B_GHZ, {"n_operator": TRANSMON_B_N}), levels=4,
+        t1_us=0.0, t2_star_us=0.0,
+    )  # fmt: skip
+    return pulse.quantum_system(
+        name="pair",
+        qudits={0: qa, 1: qb},
+        couplings=[coupling],
+        model=TransmonModel(levels={0: 4, 1: 4}),
+    )
+
+
+def _phases(operator):
+    """The level phases with positive neighbouring elements."""
+    d = np.asarray(operator, dtype=complex)
+    u = np.ones(len(d), dtype=complex)
+    for k in range(len(d) - 1):
+        e = d[k, k + 1]
+        u[k + 1] = u[k] * (np.conj(e) / abs(e) if abs(e) else 1.0)
+    return u
+
+
+def _pair_by_hand(qs, interaction, b):
+    """Each state of ``_idle`` from (|0> + |1>)_0 |b>_1, simulated and by hand."""
+    v = np.zeros(16, complex)
+    v[4 * b] = v[4 * b + 1] = 1 / math.sqrt(2)
+    r = pulse.simulate(_idle.lower(qs.qudits[0], qs.qudits[1]), initial_state=v)
+    t = r.times_ns[1] - r.times_ns[0]
+    ea = np.asarray(qs.physical_qudits[0].energies_hz)
+    eb = np.asarray(qs.physical_qudits[1].energies_hz)
+    one = np.eye(4)
+    h = np.kron(one, np.diag(ea)) + np.kron(np.diag(eb), one) + interaction
+    ones = np.ones(4)
+    frame = np.kron(ones, np.arange(4) * ea[1]) + np.kron(np.arange(4) * eb[1], ones)
+    psi = np.exp(2j * math.pi * 1e-9 * t * frame) * (_expm(2e-9 * math.pi * h, t) @ v)
+    return r.density_matrix, np.outer(psi, psi.conj()), t
+
+
+def test_an_exchange_between_qudits_of_their_own_runs_through_their_own_elements():
+    g = 5.0e6
+    qs = _pair(Coupling((0, 1), g))
+    a = np.kron(np.eye(4), _neighbours(TRANSMON_N, 4))
+    b = np.kron(_neighbours(TRANSMON_B_N, 4), np.eye(4))
+    for level in (0, 1):
+        simulated, by_hand, _ = _pair_by_hand(qs, g * (a.T @ b + a @ b.T), level)
+        assert np.abs(simulated - by_hand).max() < 1e-10
+
+
+def test_a_coupling_of_two_operator_tables_is_g_xa_xb_and_gives_scqubits_zz():
+    g = 0.004e9
+    qs = _pair(Coupling((0, 1), g, operator=(TRANSMON_N, TRANSMON_B_N)))
+    na = np.asarray(TRANSMON_N)[:4, :4]
+    nb = np.asarray(TRANSMON_B_N)
+    ua, ub = _phases(na), _phases(nb)
+    interaction = g * np.kron(ub.conj()[:, None] * nb * ub, ua.conj()[:, None] * na * ua)
+    turned = []
+    for level in (0, 1):
+        simulated, by_hand, t = _pair_by_hand(qs, interaction, level)
+        assert np.abs(simulated - by_hand).max() < 1e-10
+        turned.append(np.angle(simulated[4 * level + 1, 4 * level]))
+    zz_hz = -((turned[1] - turned[0] + math.pi) % (2 * math.pi) - math.pi) / (2e-9 * math.pi * t)
+    # The bare states are not quite the dressed ones: within 1%.
+    assert zz_hz == pytest.approx(ZZ_GHZ * 1e9, rel=1e-2)
+
+
+def test_spectrum_qudits_and_matrix_couplings_compare_pickle_and_round_trip_a_file():
+    qs = _pair(Coupling((0, 1), 4.0e6, operator=(TRANSMON_N, TRANSMON_B_N)))
+    again = _pair(Coupling((0, 1), 4.0e6, operator=(TRANSMON_N, TRANSMON_B_N)))
+    assert again == qs and again.fingerprint == qs.fingerprint
+    other = _pair(Coupling((0, 1), 4.0e6, operator=(TRANSMON_N, -np.asarray(TRANSMON_B_N))))
+    assert other.fingerprint != qs.fingerprint
+    q = qs.physical_qudits[0]
+    assert pickle.loads(pickle.dumps(q)) == q
+    c = qs.couplings[0]
+    assert pickle.loads(pickle.dumps(c)) == c
+    data = json.loads(json.dumps(qs.as_dict()))
+    assert data["qudits"][0]["energies_hz"] == list(q.energies_hz)
+    assert data["qudits"][0]["drive"]["operator"][0][1] == TRANSMON_N[0][1]
+    read = pulse.QuantumSystem.from_dict(data)
+    assert read == qs and read.fingerprint == qs.fingerprint
+
+
+def test_a_complex_drive_operator_is_written_as_its_real_and_imaginary_parts():
+    n = np.array([[0, -0.052j, 0], [0.052j, 0, 0.53j], [0, -0.53j, 0]])
+    q = PhysicalQudit(
+        0, FLUXONIUM_GHZ[1] * 1e9, 0.0, 0.0, energies_hz=[e * 1e9 for e in FLUXONIUM_GHZ],
+        anharmonicity_hz=None, drive=Drive(operator=n),
+    )  # fmt: skip
+    qs = pulse.quantum_system(name="c", qudits={0: q})
+    data = json.loads(json.dumps(qs.as_dict()))
+    assert set(data["qudits"][0]["drive"]["operator"]) == {"real", "imag"}
+    assert pulse.QuantumSystem.from_dict(data) == qs
+
+
+def test_a_frequency_that_is_not_level_1_is_a_definition_error():
+    q = PhysicalQudit.from_spectrum(0, _transmon(), levels=3)
+    with pytest.raises(pulse.QuantumSystemDefinitionError, match="energies_hz"):
+        pulse.quantum_system(name="bad", qudits={0: q.replace(frequency_hz=6.1e9)})
+
+
+def test_more_levels_than_given_and_the_gpu_path_are_refused():
+    q = PhysicalQudit.from_spectrum(0, _transmon(), levels=3, t1_us=0.0, t2_star_us=0.0)
+    qs = pulse.quantum_system(name="r", qudits={0: q}, model=TransmonModel(levels={0: 4}))
+    with pytest.raises(pulse.InvalidValueError, match="energies of 3 levels"):
+        pulse.simulate(_square.lower(qs.qudits[0], 0.03))
+    qs = pulse.quantum_system(name="r", qudits={0: q})
+    with pytest.raises(UnsupportedError, match="GPU path"):
+        pulse.simulate(_square.lower(qs.qudits[0], 0.03), backend="gpu")
+
+
+def test_a_ladder_system_is_unchanged():
+    q = PhysicalQudit(0, 5.0e9, 50.0, 30.0, anharmonicity_hz=-2.0e8)
+    assert "energies_hz" not in repr(q) and "operator" not in repr(MicrowaveDrive())
+    assert MicrowaveDrive()._values == (None,)
+
+
+def test_importing_and_using_spectra_loads_no_circuit_package():
+    code = (
+        "import sys, numpy as np, cudaq_pulse as pulse\n"
+        "from cudaq_pulse.quantum_systems import PhysicalQudit, Coupling\n"
+        "class C:\n"
+        "    def eigenvals(self, evals_count): return np.arange(evals_count) * 5.0\n"
+        "    def matrixelement_table(self, op, evals_count):\n"
+        "        x = np.diag(np.sqrt(np.arange(1.0, evals_count)), 1); return x + x.T\n"
+        "q = PhysicalQudit.from_spectrum(0, C(), levels=3, t1_us=0.0, t2_star_us=0.0)\n"
+        "pulse.quantum_system(name='s', qudits={0: q})\n"
+        "print(sorted(m for m in ('scqubits', 'qutip', 'qiskit_metal', 'quantum_metal')"
+        " if m in sys.modules))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "[]"

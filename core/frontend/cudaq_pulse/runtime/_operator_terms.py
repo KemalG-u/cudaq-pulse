@@ -59,19 +59,43 @@ def _refuse(coupling: Any, what: str) -> NoReturn:
 
 
 def groups(
-    coupling: Any, da: int, db: int
+    coupling: Any, da: int, db: int, qa: Any = None, qb: Any = None
 ) -> dict[tuple[int, int], list[tuple[npt.NDArray[np.complex128], npt.NDArray[np.complex128]]]]:
     """The products of *coupling*'s operator at *da* and *db* levels, by the
     change of level of each qudit its elements make; the operator is called
-    at each call, never kept from an earlier simulation."""
+    at each call, never kept from an earlier simulation. *qa* and *qb*, the
+    coupling's qudits, give their own lowering operators where they give
+    their own drive operator (``_spectra.lowering_of``): the exchange
+    ``a b^dagger`` of a coupling of no operator is made through them, and an
+    operator given as two matrices is in their basis (``_spectra.gauged``)."""
     operator = coupling.operator
     n = da * db
-    a = np.kron(_lowering(da), np.eye(db))
-    b = np.kron(np.eye(da), _lowering(db))
-    try:
-        given = operator(a, b)
-    except Exception as error:  # noqa: BLE001 - anyone's callable
-        _refuse(coupling, f"raised {type(error).__name__}: {error}")
+    if qa is None:
+        la, lb = _lowering(da), _lowering(db)
+    else:
+        from ._spectra import lowering_of
+
+        la, lb = lowering_of(qa, da), lowering_of(qb, db)
+    a = np.kron(la, np.eye(db))
+    b = np.kron(np.eye(da), lb)
+    if operator is None:
+        given = a @ b.conj().T
+    elif operator.__class__ is tuple:
+        from ._spectra import gauged
+
+        what = f"the operator of {_where(coupling)}"
+        if qa is None:
+            xa = np.asarray(operator[0], dtype=np.complex128)[:da, :da]
+            xb = np.asarray(operator[1], dtype=np.complex128)[:db, :db]
+        else:
+            xa, xb = gauged(qa, operator[0], da, what), gauged(qb, operator[1], db, what)
+        # The term g Xa Xb, as g (O + O^dagger) of O = Xa Xb / 2.
+        given = 0.5 * np.kron(xa, xb)
+    else:
+        try:
+            given = operator(a, b)
+        except Exception as error:  # noqa: BLE001 - anyone's callable
+            _refuse(coupling, f"raised {type(error).__name__}: {error}")
     try:
         matrix = np.asarray(given, dtype=np.complex128)
     except (TypeError, ValueError):
@@ -135,7 +159,7 @@ def coupling_hz(coupling: Any, qudits: Any, model: Any, levels: Any) -> float:
     a, b = coupling.qudits
     fa, fb = qudits[a]._frame_hz, qudits[b]._frame_hz
     da, db = levels_of(model, a, levels), levels_of(model, b, levels)
-    found = groups(coupling, da, db)
+    found = groups(coupling, da, db, qudits[a], qudits[b])
     # The terms of this simulation take the same groups: the operator is
     # called once.
     _FOUND.__dict__.setdefault("groups", {})[coupling, da, db] = found
@@ -178,9 +202,14 @@ def operator_attributes(
     counts = [int(c) for c in listed.group(1).split(",")] if listed else []
     exchange = []
     records: list[float] = []
+    from ._attributes import _own_drive
+
+    qudits = target.qudits
     for i, c in enumerate(couplings):
         a, b = c.qudits
-        if c.operator is None:
+        if c.operator is None and not (
+            a in active and b in active and (_own_drive(qudits[a]) or _own_drive(qudits[b]))
+        ):
             if a in active and b in active:
                 exchange.append(c)
             continue
@@ -214,7 +243,7 @@ def operator_attributes(
         # found now.
         found = _FOUND.__dict__.get("groups", {}).pop((c, da, db), None)
         if found is None:
-            found = groups(c, da, db)
+            found = groups(c, da, db, qudits[a], qudits[b])
         if target._frame == "shared_reference" and any(p + q for p, q in found):
             # A part that changes the qudits' total level turns also at the
             # reference times that change, which offsets do not give.

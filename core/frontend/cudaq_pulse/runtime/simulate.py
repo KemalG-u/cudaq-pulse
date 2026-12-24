@@ -48,7 +48,7 @@ from .._errors import (
 from .._native._cudaq_pulse_native import evaluate_callback
 from .._units import Time, as_nanoseconds
 from ..compiler import _LISTED_EVENTS, ScheduledEvent, ScheduledKernel, _bind_count_error
-from . import _propagate
+from . import _propagate, _spectra
 from ._attributes import (
     _VALID_INTEGRATORS,
     _check_levels,
@@ -2642,6 +2642,8 @@ class _Backend:
         self.dt_ns = dt_ns
         self.base = "{" + base + "}"
         self.lock = lock
+        # Qudits that give their own levels or drive (runtime._spectra).
+        self.spectra = _spectra.Spectra.of(base) if _spectra.MARK in base else None
 
     def steps(self, t0: float, t1: float) -> int:
         return max(1, math.ceil((t1 - t0) / self.dt_ns - 1e-9))
@@ -2709,7 +2711,10 @@ class _CpuBackend(_Backend):
         steps = self.steps(t0, t1)
         with self.lock:
             self.module.set_attributes(self.base, _interval_attributes(entries, t0, t1, steps))
-            _, hamiltonian, collapse, *_ = self.module.operator_program(self.arguments)
+            program = self.module.operator_program(self.arguments)
+        if self.spectra is not None:
+            program = self.spectra.apply(program)
+        _, hamiltonian, collapse, *_ = program
         static = np.zeros((self.dim, self.dim), dtype=np.complex128)
         driven = []
         for re, im, kind, params, factors in hamiltonian:
@@ -3370,6 +3375,8 @@ def _evolve_members(
     with lock:
         module.set_attributes(engine.base, _interval_attributes([], t0, t1, steps))
         programs = [module.operator_program(a) for a in arguments]
+    if engine.spectra is not None:
+        programs = [engine.spectra.apply(p) for p in programs]
     if t1 <= t0:
         return states
     # The members by their operators: what a program holds but its drive
@@ -4451,6 +4458,12 @@ class _GpuBackend(_Backend):
         lock: Any,
         integrator: str,
     ) -> None:
+        if _spectra.MARK in base:
+            raise UnsupportedError(
+                "a qudit of this system gives its own levels or drive operator (energies_hz, "
+                "Drive(operator=)), which the GPU path does not simulate yet; simulate with "
+                "backend='cpu'"
+            )
         if "pulse.operator_terms = array<f64:" in base:
             raise UnsupportedError(
                 "this system has a coupling that states its own operator (Coupling(..., "

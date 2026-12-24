@@ -92,7 +92,7 @@ import numpy as np
 from .._errors import InvalidValueError, UnsupportedError, _hide
 from .._native._cudaq_pulse_native import evaluate_callback
 from ..quantum_systems.models import OscillatorModel
-from . import _propagate
+from . import _propagate, _spectra
 from ._attributes import _level_attributes, _target_attributes
 from .simulate import (
     Branch,
@@ -600,7 +600,9 @@ def simulate_trajectories(
     steps = max(1, math.ceil((t_end - t_start) / dt_ns - 1e-9))
     with compiled._lock:
         module.set_attributes("{" + base + "}", _interval_attributes([], t_start, t_end, steps))
-        _, hamiltonian, collapse, *_ = module.operator_program(arguments)
+        spectra = _spectra.Spectra.of(base)
+        program = module.operator_program(arguments)
+        _, hamiltonian, collapse, *_ = program if spectra is None else spectra.apply(program)
         if mapping is not None:
             from ._coupled import mapped_step
 
@@ -610,7 +612,10 @@ def simulate_trajectories(
                 module.set_attributes(
                     "{" + base + "}", _interval_attributes([], t_start, t_end, steps)
                 )
-                _, hamiltonian, collapse, *_ = module.operator_program(arguments)
+                program = module.operator_program(arguments)
+                _, hamiltonian, collapse, *_ = (
+                    program if spectra is None else spectra.apply(program)
+                )
     operators = _Operators(dims, hamiltonian, collapse, t_start, t_end)
     names = [_jump_name(f, qudits, target) for _, _, _, _, f in collapse]
 

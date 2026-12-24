@@ -181,6 +181,8 @@ def _fingerprint(target: _Description, layout: tuple[int, ...], calibration: Any
             else (type(readout).__name__, tuple(map(_as_float, _readout_content(readout)))),
             q._calibrations._content,  # type: ignore[attr-defined]
         )
+        # A qudit's own energies, where it gives them.
+        + (() if q.energies_hz is None else (q.energies_hz,))
         for q in sorted(target.qudits.values(), key=lambda q: q.index)
     ]
     couplings = [
