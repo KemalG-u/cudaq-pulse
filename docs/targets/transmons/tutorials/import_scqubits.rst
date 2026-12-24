@@ -44,7 +44,7 @@ the Cooper-pair box in the charge basis, in GHz:
    import numpy as np
 
    import cudaq_pulse as pulse
-   from cudaq_pulse.quantum_systems import PhysicalQudit
+   from cudaq_pulse.quantum_systems import DispersiveReadout, PhysicalQudit
 
 
    class Transmon:
@@ -73,6 +73,7 @@ Import it at four levels:
    qudit = PhysicalQudit.from_spectrum(
        0, Transmon(ej=20.0, ec=0.25), levels=4, t1_us=80.0, t2_star_us=60.0
    )
+   assert qudit.anharmonicity_hz is not None
    print(f"{qudit.frequency_hz / 1e9:.4f} GHz")  # 6.0635 GHz
    print(f"{qudit.anharmonicity_hz / 1e6:.1f} MHz")  # -277.4 MHz
    print(qudit.metadata["from_spectrum"]["drive_operator"])  # matrixelement_table('n_operator')
@@ -168,9 +169,12 @@ the first:
    print(sorted(system.physical_qudits))  # [0, 1]
    q = system.physical_qudits[0]
    print(f"{q.frequency_hz / 1e9:.4f} GHz")  # 6.0606 GHz
+   assert isinstance(q.readout, DispersiveReadout)
+   assert q.readout.frequency_hz is not None and q.readout.dispersive_shift_hz is not None
    print(f"{q.readout.frequency_hz / 1e9:.2f} GHz")  # 7.50 GHz, its readout
    print(f"{q.readout.dispersive_shift_hz / 1e6:.3f} MHz")  # -0.518 MHz, its dispersive shift
    coupling = system.couplings[0]
+   assert coupling.strength_hz is not None
    print(coupling.qudits, f"{coupling.strength_hz / 1e6:.1f} MHz")  # (0, 1) 4.0 MHz
 
 The resonator, a linear mode (evenly spaced levels) coupled to qudit 0
@@ -267,7 +271,9 @@ has a resonator of its own:
    )
    print(len(paired.couplings))  # 3
    for index, q in paired.physical_qudits.items():
-       read = "-" if q.readout is None else f"{q.readout.frequency_hz / 1e9:.1f} GHz"
+       read = "-"
+       if q.readout is not None and q.readout.frequency_hz is not None:
+           read = f"{q.readout.frequency_hz / 1e9:.1f} GHz"
        print(index, q.metadata["subsystem"], read)
    # 0 0 7.5 GHz
    # 1 1 7.2 GHz
@@ -285,7 +291,9 @@ stronger pair, and the other reads nothing. ``readouts=`` pairs by hand,
        crossed, name="crossed", levels=3, readouts={2: 1}, t1_us=80.0, t2_star_us=60.0
    )
    for index, q in by_hand.physical_qudits.items():
-       read = "-" if q.readout is None else f"{q.readout.frequency_hz / 1e9:.1f} GHz"
+       read = "-"
+       if q.readout is not None and q.readout.frequency_hz is not None:
+           read = f"{q.readout.frequency_hz / 1e9:.1f} GHz"
        print(index, q.metadata["subsystem"], read)
    # 0 0 -
    # 1 1 7.5 GHz
@@ -317,6 +325,7 @@ qudit a ``FluxTuning``, so its coupling line moves it:
        0, TunableTransmon(30.0, 0.25, 0.3, 0.1), levels=4, t1_us=80.0, t2_star_us=60.0
    )
    print(tunable.tuning)
+   assert tunable.tuning is not None
    f01, alpha = tunable.tuning(0.05)
    print(f"{(f01 - tunable.frequency_hz) / 1e6:.1f} MHz")  # -218.2 MHz
    moved = TunableTransmon(30.0, 0.25, 0.3, 0.15).eigenvals(2)

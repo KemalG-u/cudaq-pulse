@@ -12,6 +12,7 @@ the page, not this file.
 import numpy as np
 
 import cudaq_pulse as pulse
+from cudaq_pulse.quantum_systems import DispersiveReadout
 
 
 class Table:
@@ -56,4 +57,6 @@ system = pulse.QuantumSystem.from_spectrum(
 q = system.physical_qudits[0]
 print(sorted(system.physical_qudits))  # [0]
 print(f"{q.frequency_hz / 1e9:.4f} GHz")  # 4.8712 GHz
+assert isinstance(q.readout, DispersiveReadout)
+assert q.readout.dispersive_shift_hz is not None
 print(f"{q.readout.dispersive_shift_hz / 1e6:.3f} MHz")  # -0.299 MHz
