@@ -83,6 +83,41 @@ another holds the same detector.
                weights,
            )
 
+.. _backend-program-leave:
+
+A program that leaves a loop early: ``Leave``
+---------------------------------------------
+
+A ``break`` on a readout, on a controller that supports ``"loop_exit"``,
+keeps a loop that is left while the program runs (see
+:ref:`scheduling-leaving-a-loop`). The export does not carry it:
+``export_to_controller()`` raises ``UnsupportedError`` and names the loop
+exit. ``detail()`` lists each leave point as a ``Leave`` record, once for
+each round, as it lists the round's pulses. A record has the place in the walk
+(``index``), the cycle (``start_cycles``) and the round (``iteration``) of
+the leave point. It also has the lines the loop holds (``lines``), which meet
+there as at a sync, and the ``index`` of each readout record its condition
+is computed from (``readouts``). A backend lowers it to a test of those
+outcomes that jumps past the loop. Events after the loop are placed
+for the loop left in its first round. When a shot leaves the loop in round
+``k``, those events start ``k`` periods of the loop later, plus the
+controller's ``loop_exit_cycles``. ``program.timing.breaks`` gives that
+range as a break of cause ``"loop_exit"``.
+
+.. code-block:: python
+   :class: fragment
+
+   from cudaq_pulse.compiler import Leave
+
+   for event in program.detail().events[:3]:
+       print(type(event).__name__, event.start_cycles, event.iteration)
+
+.. code-block:: text
+
+   Pulse 0 (0,)
+   Leave 600 (0,)
+   Pulse 600 (0,)
+
 .. _backend-program-exporting:
 
 Exporting a program

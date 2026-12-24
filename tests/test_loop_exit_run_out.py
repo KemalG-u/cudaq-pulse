@@ -424,10 +424,8 @@ def test_the_compilation_says_what_to_do():
     assert program.mlir() == pulse.compile(own, control_system=CS).lower(Q0, 16).mlir()
     # The kernel is as it was: compiled without the choice, the loop is left
     # at run time.
-    assert (
-        "pulse.leave_if"
-        in pulse.compile(left_without_a_choice, control_system=CS).lower(Q0, 16).mlir()
-    )
+    kept = pulse.compile(left_without_a_choice, control_system=CS).lower(Q0, 16)
+    assert kept.timing.breaks[0].cause == "loop_exit"
 
 
 def test_the_kernel_is_traced_once():

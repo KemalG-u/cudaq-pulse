@@ -3107,6 +3107,8 @@ def _controller_attribute(
             fields.append("persistent_frames")
         if controller.blocks_on_calls:
             fields.append("blocks_on_calls")
+        if controller.loop_exit_cycles:
+            fields.append(f"loop_exit_cycles = {controller.loop_exit_cycles}")
     if max_duration_cycles is not None:
         fields.append(f"max_duration_cycles = {int(max_duration_cycles)}")
     return f"[#pulse.controller<{', '.join(fields)}>]" if fields else ""

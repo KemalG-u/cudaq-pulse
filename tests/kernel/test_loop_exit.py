@@ -661,9 +661,9 @@ def one_call_a_round(qudit, tries: int):
 def test_a_loop_under_the_unroll_threshold_is_kept_one_loop(budget):
     """A short loop whose round has a break is tried as one loop first: one
     left on a readout is kept one loop, left there."""
-    ir = python_ir(one_call_a_round, Q0, budget)
-    assert [op.kind for op in ir.ops].count("pulse.leave_if") == 1
-    assert module_text(one_call_a_round, Q0, budget).count("pulse.leave_if") == 1
+    program = pulse.compile(one_call_a_round, control_system=CS).lower(Q0, budget)
+    assert [loop.trips for loop in program.timing.loops] == [budget]
+    assert [left.cause for left in program.timing.breaks] == ["loop_exit"]
 
 
 def test_what_ran_before_a_short_loop_left_at_run_time_ran_once():

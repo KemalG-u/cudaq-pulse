@@ -624,6 +624,107 @@ before its line's delay, repeats every period, no round holds a line
 longer, and each line and tone the body uses leaves the loop no earlier
 than its last round is done with it.
 
+.. _scheduling-leaving-a-loop:
+
+Leaving a loop at run time
+--------------------------
+
+A ``break`` on a readout leaves a counted loop while the program runs (see
+:doc:`kernels`). On a control system whose controllers support
+``"loop_exit"`` the loop is kept as one loop, left where the ``break`` is.
+The schedule cannot know how many rounds a shot will run, so it places what
+follows the loop for the loop left in its first round, and that code starts
+one round later for each further round that runs:
+
+.. code-block:: python
+
+   @pulse.kernel
+   def reset_until_zero(qubit, tries: int):
+       d = get_drive_line(qubit)
+       r = get_readout_line(qubit)
+       flip = d.get_calibration(pulse.gates.X)
+       ro = r.get_calibration(pulse.gates.READOUT)
+       for _ in range(tries):
+           m = readout(r, ro)
+           sync(d, r)
+           if not m:
+               break
+           drive(d, flip)
+           sync(d, r)
+       drive(d, flip)
+
+
+   left = pulse.compile(reset_until_zero, quantum_system=system).lower(d1, 8)
+   (loop,) = left.timing.loops
+   (exit_point,) = left.timing.breaks
+   print(loop.trips, loop.leave_cycles, exit_point.cause)
+   print(exit_point.bounds_cycles, exit_point.shift_cycles)
+
+.. code-block:: text
+   :class: output
+
+   8 600 loop_exit
+   (600, 5440) (0, 4840)
+
+The loop is left 600 cycles into a round, after the readout and the
+``sync``. The drive after the loop is placed at cycle 600, for a shot that
+reads 0 in its first round. A shot that runs every round reaches it at
+cycle 5440, the end of 8 rounds of 680 cycles. ``program.timing`` prints the
+same point:
+
+.. code-block:: python
+
+   print(left.timing)
+
+.. code-block:: text
+   :class: output
+
+   elastic: timing can move at 1 point; exact up to cycle 600
+     (no kernel line)  loop left at run time: 1 to 8 rounds, left 600 cycles into a round
+         what follows starts 0 to 4840 cycles later
+         held back, moving together: q0.drive, q0.readout
+   latest end: cycle 5520
+
+A controller states the time a leave takes, from the leave point to the
+next operation after the loop, as ``Controller.loop_exit_cycles`` (default
+0); what follows the loop starts that much later. When a loop states its
+period (``pulse.round_period``), code after the exit still starts at the
+leave point, not at the end of the period. When the loop holds lines of
+several controllers, the controller that reads the outcome forwards it
+(``"forward_outcome"``), and the leave point waits for the farthest
+controller that must receive it (``peer_latency_cycles``).
+
+The simulation follows each shot: a shot leaves the loop in the round
+whose readout gives 0, and a readout of a round it did not run holds -1 in
+``records``:
+
+.. code-block:: python
+
+   result = pulse.simulate(left, levels=2, shots_count=1000, seed=7)
+   print(result.records[:3])
+
+.. code-block:: text
+   :class: output
+
+   [[ 0 -1 -1 -1 -1 -1]
+    [ 1  0 -1 -1 -1 -1]
+    [ 0 -1 -1 -1 -1 -1]]
+
+A controller that cannot leave a counted loop early (one whose
+``supports`` leaves out ``"loop_exit"``) refuses the program by name. Such
+a program says what to do instead with ``loop_exit="run_out"``: the loop
+then runs its whole budget, with the rounds after the exit left idle. The
+controller export does not carry a loop left at run time. A backend reads
+it through ``detail()``, where each leave point is a ``Leave`` record (see
+:doc:`backend_program`).
+
+The scheduler does not yet place such a loop in every case. It refuses one
+that is nested in another loop or in an ``if`` arm, one under a
+``schedule`` block, one without a constant count, one under ``"rcp"`` or
+``"alap_rcp"``, and one in a kernel that calls another kernel with
+``pulse.call``. A kernel with such a loop is scheduled as early as possible
+under ``"alap"``.
+
 .. _schedule-summary:
 
 Summarize a schedule

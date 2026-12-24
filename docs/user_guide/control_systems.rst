@@ -89,6 +89,11 @@ limit is in its own clock cycles.
      - 0
      - The least time from the end of a readout to the start of any
        operation that depends on its outcome.
+   * - ``loop_exit_cycles``
+     - 0
+     - The time a loop left at run time takes from its leave point to the
+       next operation after the loop, on a controller that supports
+       ``"loop_exit"``. What follows the loop starts this much later.
    * - ``max_pulses``
      - ``None``
      - The most drives and readouts one program holds; ``None`` is no
@@ -180,7 +185,10 @@ limit is in its own clock cycles.
    * - ``supports``
      - ``None``
      - Its capabilities; ``None`` is everything. A program that needs one
-       it lacks fails to compile.
+       it lacks fails to compile. ``"loop_exit"`` is leaving a counted loop
+       early, at a ``break`` on a readout; a program for a controller
+       without it says what to do instead with ``loop_exit=`` (see
+       :doc:`kernels`).
    * - ``backend``
      - ``None``
      - The controller backend that lowers its programs: an installed

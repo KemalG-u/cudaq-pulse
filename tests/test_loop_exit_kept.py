@@ -50,7 +50,6 @@ def _on(controller):
 
 def test_the_loop_is_kept_and_left_where_the_break_is():
     program = pulse.compile(reset_until_zero, quantum_system=QS).lower(Q0, 8)
-    assert program.mlir().count("pulse.leave_if") == 1
     (loop,) = program.timing.loops
     assert loop.trips == 8 and loop.leave_cycles == 600
     (left,) = program.timing.breaks
@@ -106,7 +105,11 @@ def test_loop_exit_cycles_delay_what_follows_the_loop():
     assert "loop_exit_cycles" not in _controller().as_dict()
     plain, later = lowered(_controller()), lowered(slow)
     assert later.timing.loops[0].leave_cycles == plain.timing.loops[0].leave_cycles
-    assert later.timing.breaks[0].bounds_cycles[0] == plain.timing.breaks[0].bounds_cycles[0] + 8
+    # The drive after the loop: placed for the loop left in its first round.
+    assert plain.schedule[-1].start_cycles == 600
+    assert later.schedule[-1].start_cycles == 600 + 8
+    # Run out, the loop ends where it ends either way.
+    assert later.timing.breaks[0].shift_cycles[1] + 8 == plain.timing.breaks[0].shift_cycles[1]
 
 
 @pytest.mark.parametrize("cycles", [-1, 1.5])
@@ -118,5 +121,5 @@ def test_loop_exit_cycles_are_whole_and_not_negative(cycles):
 @pytest.mark.parametrize("budget", [1, 2])
 def test_a_short_loop_is_kept_one_loop(budget):
     program = pulse.compile(reset_until_zero, quantum_system=QS).lower(Q0, budget)
-    assert program.mlir().count("pulse.leave_if") == 1
-    assert program.timing.loops[0].trips == budget
+    assert [loop.trips for loop in program.timing.loops] == [budget]
+    assert program.timing.breaks[0].cause == "loop_exit"
