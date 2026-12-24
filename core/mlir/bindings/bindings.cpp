@@ -6889,9 +6889,9 @@ public:
   /// with loop_exit="run_out" (marked on the module).
   bool leaves_loops() {
     if (!pulse::leaveIfVerified())
-      return (*module_)->hasAttr(pulse::kRunOutAttr);
+      return (*module_)->hasAttr(pulse::kRunsOutLoopsAttr);
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    if ((*module_)->hasAttr(pulse::kRunOutAttr))
+    if ((*module_)->hasAttr(pulse::kRunsOutLoopsAttr))
       return true;
     return module_
         ->walk([](mlir::Operation *op) {

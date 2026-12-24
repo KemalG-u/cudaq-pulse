@@ -86,7 +86,7 @@ static void runOut(pulse::LeaveIfOp leave) {
   // And on the module: it leaves a loop at run time, which the controller
   // export does not carry (PulseModule::leaves_loops asks it).
   if (auto module = kept->getParentOfType<mlir::ModuleOp>())
-    module->setAttr(pulse::kRunOutAttr,
+    module->setAttr(pulse::kRunsOutLoopsAttr,
                     mlir::UnitAttr::get(builder.getContext()));
   mlir::Block *round = loop.getBody();
   mlir::Block *body = emptied(kept.getBody());

@@ -73,8 +73,10 @@ inline std::optional<int64_t> leaveStart(mlir::Operation *leave,
 
 /// On an scf.for that pulse-run-out-loops made of a loop that is left at
 /// run time: it runs its whole budget, and the last value it carries is the
-/// bit that says it has been left. On a module: it holds such a loop.
+/// bit that says it has been left.
 inline constexpr llvm::StringLiteral kRunOutAttr = "pulse.run_out";
+/// On a module that holds such a loop.
+inline constexpr llvm::StringLiteral kRunsOutLoopsAttr = "pulse.runs_out_loops";
 
 /// `leave`, a pulse.leave_if, and its loop as a loop that runs its whole
 /// budget (RunOutLoops.cpp): the op is gone, and the loop that takes its
