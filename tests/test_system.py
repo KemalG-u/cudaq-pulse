@@ -849,6 +849,19 @@ def loops(q):
         drive(d, square(20, 0.1))
 
 
+@pulse.kernel
+def leaves_early(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    for _ in range(4):
+        m = readout(r, square(100, 0.05))
+        sync(d, r)
+        if not m:
+            break
+        drive(d, square(20, 0.1))
+        sync(d, r)
+
+
 # For each capability, a program that needs it and the qudits it runs on:
 # two on one controller, or (0, 2) across two.
 _NEEDING = {
@@ -863,6 +876,7 @@ _NEEDING = {
     pulse.Capability.RUNTIME_PHASE: (turns_by_an_outcome, (0,)),
     pulse.Capability.FORWARD_OUTCOME: (drive_and_branch, (0, 2)),
     pulse.Capability.LOOP: (loops, (0,)),
+    pulse.Capability.LOOP_EXIT: (leaves_early, (0,)),
 }
 
 
@@ -880,7 +894,9 @@ def test_a_controller_lacking_only_one_capability_rejects_what_needs_it(capabili
     qudits = [qpu.qudits[i] for i in placed]
     full = pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1])
     complete = _qpu(full, b, links={"feedback": pulse.Link(controllers=[full])})
-    pulse.compile(kernel, schedule="rcp", quantum_system=complete).lower(
+    # rcp does not place a loop left at run time yet.
+    schedule = "asap" if capability == pulse.Capability.LOOP_EXIT else "rcp"
+    pulse.compile(kernel, schedule=schedule, quantum_system=complete).lower(
         *[complete.qudits[i] for i in placed]
     )
     if capability == pulse.Capability.LOOP:

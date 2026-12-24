@@ -3011,8 +3011,9 @@ class ControlSystem:
         the same controller for each line, and finds them in *events*
         otherwise."""
         from . import _clocks
-        from .controller import _computes_at_run_time, _violations
+        from .controller import _as_run_out, _computes_at_run_time, _violations
 
+        events = _as_run_out(lowered, events)
         owners, found = self._owners(lines)
         if self._shares:
             found.extend(self._shares.violations(self, lowered, lines, events, unresolved))
@@ -3351,7 +3352,8 @@ class ControlSystem:
         def where(event: Mapping[str, Any]) -> str:
             text = f"the {event['kind']}"
             if event["kind"] == "leave":
-                text = "the loop left at run time (a break on a readout)"
+                # Each round lists its leave point: named once, by its first.
+                return "the loop left at run time (a break on a readout)"
             elif event["kind"] in _NEEDS:
                 text += f" on line {event['line']} (qudit {event['qudit']})"
             elif event["kind"] in ("submit", "answer"):
@@ -3381,8 +3383,10 @@ class ControlSystem:
             needs = f"{label}: {where(event)} needs {capability!r}"
             lacks = (
                 f"{needs}, which the controller does not support: it cannot leave a counted "
-                'loop early; compile with loop_exit="run_out" to run the rounds that remain as '
-                "waits, so the program always lasts its whole budget"
+                "loop early; say what to do instead with loop_exit=..., on pulse.compile or on "
+                "the @pulse.kernel that is compiled (a kernel called from another is compiled "
+                'with its caller): "run_out" runs the rounds that remain as waits, so the '
+                "program always lasts its whole budget"
                 if capability == "loop_exit"
                 else f"{needs}, which the one Controller compile() was given does not support; "
                 f"write that part of the program without {capability!r}, or {_DESCRIBE}"

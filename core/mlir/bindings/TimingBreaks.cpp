@@ -111,6 +111,8 @@ struct Read {
   int64_t place = 0;
   /// The first and the last iteration of the loops around the op read.
   llvm::SmallVector<int64_t, 2> first, last;
+  /// How many loops around the op read are left at run time.
+  int left = 0;
 
   /// The line of `op`, a drive, readout or wait, or -1.
   int64_t lineOf(mlir::Operation *op) {
@@ -140,7 +142,10 @@ struct Read {
       if (timed)
         if (int64_t line = lineOf(&op); line >= 0) {
           places[line].push_back(place);
-          if (auto start = pulse::scheduledStart(&op, last))
+          // A loop left at run time ends where it is left, and what
+          // follows it moves (its point): its rounds do not set an end.
+          if (auto start =
+                  left ? std::nullopt : pulse::scheduledStart(&op, last))
             ends[line] = std::max(
                 ends[line],
                 plus(*start, pulse::scheduledDuration(&op).value_or(0)));
@@ -185,7 +190,13 @@ struct Read {
         size_t from = points.size();
         first.push_back(0);
         last.push_back(count - 1);
+        bool leaves = false;
+        if (pulse::leaveIfVerified()) [[unlikely]]
+          for (mlir::Operation &inner : loop.getBody()->without_terminator())
+            leaves |= pulse::isLeaveIf(&inner);
+        left += leaves;
         run(*loop.getBody(), times(trips, count), outer < 0 ? place : outer);
+        left -= leaves;
         first.pop_back();
         last.pop_back();
         if (outer < 0)

@@ -137,6 +137,11 @@ struct ControllerRecord {
   int64_t period = 0;
   int64_t size = 0;
   std::optional<int64_t> end;
+  // After a loop left at run time, placed for the loop left in its first
+  // round: how much later it starts where the loops before it run their
+  // budgets out (their pulse.run_out_shift, added up), which the limit
+  // checks place it at. 0 for any other record.
+  int64_t afterLeave = 0;
 
   std::optional<int64_t> stop() const {
     if (end)
@@ -1540,6 +1545,7 @@ struct ControllerWalk : ControllerExpressions {
     r.op = op;
     r.iteration.assign(iteration.begin(), iteration.end());
     r.conditions = branches;
+    r.afterLeave = afterLeaving;
     if (walk == Walk::Sampled)
       r.samples = sampling;
     else if (walk == Walk::Rolled && counting) [[unlikely]]
@@ -2005,6 +2011,10 @@ struct ControllerWalk : ControllerExpressions {
     r.joined = std::move(lines);
   }
 
+  /// What the records made from here on start later by where the loops
+  /// left at run time before them run their budgets out (afterLeft).
+  int64_t afterLeaving = 0;
+
   /// The place a loop is left at run time (pulse.leave_if): the lines it
   /// carries, which meet there as at a sync, and the readout records its
   /// flag is computed from.
@@ -2039,6 +2049,9 @@ struct ControllerWalk : ControllerExpressions {
           inner.getAttrOfType<mlir::DenseI64ArrayAttr>("pulse.leave_ready");
       if (!ready)
         return;
+      if (auto shift =
+              inner.getAttrOfType<mlir::IntegerAttr>("pulse.run_out_shift"))
+        afterLeaving += shift.getInt();
       for (auto [result, at] : llvm::zip(loop.getResults(), ready.asArrayRef()))
         if (at >= 0)
           if (mlir::Operation *allocation = trace(result))
@@ -5046,6 +5059,8 @@ private:
     int64_t segment = r.start ? r.segment : 0;
     if (!compact || segment)
       put(event, key.segment, integer(segment));
+    if (r.afterLeave && !compact) [[unlikely]]
+      put(event, nb::str("after_leave_cycles").ptr(), integer(r.afterLeave));
     if (r.start &&
         llvm::any_of(r.steps, [](const auto &s) { return s.segment; })) {
       nb::list steps = list(r.steps.size());

@@ -3588,6 +3588,30 @@ def _busy(
     return found
 
 
+def _as_run_out(
+    lowered: ScheduledKernel, events: Sequence[dict[str, Any]]
+) -> Sequence[dict[str, Any]]:
+    """*events* as the limit checks place them. What follows a loop left at
+    run time is placed for the loop left in its first round, beside the
+    rounds that then do not run: a check places it where the loops before it
+    run their budgets out (``after_leave_cycles`` later), next to their last
+    rounds, as ``loop_exit="run_out"`` places it. Other events, and the
+    events of a program that leaves no loop, are as they are."""
+    if not lowered._module.leaves_loops():
+        return events
+    out = []
+    for event in events:
+        moved = event.get("after_leave_cycles")
+        if moved:
+            event = dict(event)
+            del event["after_leave_cycles"]
+            for key in ("start_cycles", "end_cycles"):
+                if event.get(key) is not None:
+                    event[key] += moved
+        out.append(event)
+    return out
+
+
 def _violations(
     lowered: ScheduledKernel,
     events: Sequence[dict[str, Any]],
@@ -3627,6 +3651,7 @@ def _violations(
     other controllers of the same events. *plan*, from a control system
     whose events come in each controller's own cycles without *clocks*,
     says whose cycles a return delay counts in."""
+    events = _as_run_out(lowered, events)
     if clocks is None:
         found = []
     else:

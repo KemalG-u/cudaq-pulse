@@ -630,8 +630,9 @@ def test_the_export_lists_every_field_of_a_controller_but_these():
     # The analog limits of its lines, its move lines, whose rules are code,
     # what a shot costs it beside its program (its shot, and the dead time
     # after each acquisition window), and the instructions a line holds and
-    # the readouts a decision reads, and the step of fine delay: no export
-    # lists them.
+    # the readouts a decision reads, the step of fine delay, and the cycles
+    # a loop left at run time takes to the next operation: no export lists
+    # them.
     limits = (
         "acquisition_stop_dead_cycles",
         "max_slew_per_ns",
@@ -641,6 +642,7 @@ def test_the_export_lists_every_field_of_a_controller_but_these():
         "max_line_instructions",
         "max_condition_readouts",
         "fine_delay_step_ns",
+        "loop_exit_cycles",
     )
     assert pulse.Controller._exported == tuple(n for n in names if n not in limits)
 

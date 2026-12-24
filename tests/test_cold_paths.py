@@ -725,6 +725,11 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
 # handler asks kernel._loop_exit (loaded there) for the refusal, in place
 # of the one sentence it raised: the call takes two arguments more, the
 # tracer and the arm's start (2 nodes each).
+#
+# _emitter, 38 nodes: a loop short enough to be written out is tried as one
+# loop first when its round has a way out (a break), so that one left on a
+# value known only when the program runs is kept one loop: the scan of the
+# round that counts its calls also notes a jump past the loop or a return.
 _FIRST_COMPILE = {
     # The test of a value that results chose and the check of what an if
     # can choose are not counted here: they are in _conditions, each behind
@@ -825,7 +830,7 @@ _FIRST_COMPILE = {
     # the loop carries the line once (kernel/_line_names.py, loaded there):
     # carried for each name, the line had two values in the loop. The test
     # is one compare of two lengths a kept loop, after the names.
-    "cudaq_pulse.kernel._emitter": 31_142,
+    "cudaq_pulse.kernel._emitter": 31_166,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

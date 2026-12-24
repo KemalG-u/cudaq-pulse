@@ -1,0 +1,122 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""A loop left at run time on a control system that can leave a counted loop
+early: a plain ``break`` on a readout is kept. The loop is left where the
+break is; what follows it is placed for the loop left in its first round and
+moves later as more rounds run.
+"""
+
+from __future__ import annotations
+
+import cudaq_pulse as pulse
+import numpy as np
+import pytest
+from cudaq_pulse.compiler import Leave
+from cudaq_pulse.controller import ControllerLimitError
+from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, sync
+
+QS = pulse.quantum_system("transmon_surface17")
+Q0 = QS.qudits[0]
+
+
+@pulse.kernel
+def reset_until_zero(qudit, tries: int):
+    d = get_drive_line(qudit)
+    r = get_readout_line(qudit)
+    flip = d.get_calibration(pulse.gates.X)
+    ro = r.get_calibration(pulse.gates.READOUT)
+    for _ in range(tries):
+        m = readout(r, ro)
+        sync(d, r)
+        if not m:
+            break
+        drive(d, flip)
+        sync(d, r)
+    drive(d, flip)
+
+
+def _controller(**fields):
+    return pulse.Controller(drive_lines=[0], readout_lines=[0], **fields)
+
+
+def _on(controller):
+    return pulse.QuantumSystem.from_dict(
+        {
+            "name": "transmon_surface17",
+            "control_system": pulse.ControlSystem(controllers=[controller]),
+        }
+    )
+
+
+def test_the_loop_is_kept_and_left_where_the_break_is():
+    program = pulse.compile(reset_until_zero, quantum_system=QS).lower(Q0, 8)
+    assert program.mlir().count("pulse.leave_if") == 1
+    (loop,) = program.timing.loops
+    assert loop.trips == 8 and loop.leave_cycles == 600
+    (left,) = program.timing.breaks
+    assert left.cause == "loop_exit"
+    # What follows is placed for the loop left in its first round, 600 cycles
+    # in; at the latest the budget of 8 rounds of 680 cycles runs out.
+    assert left.bounds_cycles == (600, 8 * 680)
+    assert left.shift_cycles == (0, 8 * 680 - 600)
+    assert "loop left at run time: 1 to 8 rounds" in str(program.timing)
+
+
+def test_the_export_refuses_and_detail_lists_the_leave_point():
+    program = pulse.compile(reset_until_zero, quantum_system=QS).lower(Q0, 8)
+    for version in (1, 2):
+        with pytest.raises(pulse.UnsupportedError, match="leaves a loop at run time"):
+            program.export_to_controller(version=version)
+    leaves = [event for event in program.detail().events if isinstance(event, Leave)]
+    assert [event.start_cycles for event in leaves] == [600 + 680 * k for k in range(8)]
+    assert all(not event.runs_out for event in leaves)
+
+
+def test_a_run_stops_measuring_once_it_reads_zero():
+    program = pulse.compile(reset_until_zero, quantum_system=QS).lower(Q0, 8)
+    records = np.asarray(pulse.simulate(program, levels=2, shots_count=200, seed=7).records)
+    for row in records.tolist():
+        ran = [level for level in row if level != -1]
+        assert row == ran + [-1] * (len(row) - len(ran))
+        # Every round before the last read one; the last read zero, unless
+        # the budget ran out.
+        assert all(level == 1 for level in ran[:-1])
+
+
+def test_a_controller_that_cannot_leave_a_loop_refuses_it_by_name():
+    lacking = _controller(supports=[c for c in pulse.Capability if c != "loop_exit"])
+    system = _on(lacking)
+    with pytest.raises(ControllerLimitError, match="needs 'loop_exit'") as refused:
+        pulse.compile(reset_until_zero, quantum_system=system).lower(system.qudits[0], 8)
+    # Named once, not once per round.
+    assert str(refused.value).count("needs 'loop_exit'") == 1
+    # Said what to do instead, it compiles there.
+    assert pulse.compile(reset_until_zero, quantum_system=system, loop_exit="run_out").lower(
+        system.qudits[0], 8
+    )
+
+
+def test_loop_exit_cycles_delay_what_follows_the_loop():
+    def lowered(controller):
+        system = _on(controller)
+        return pulse.compile(reset_until_zero, quantum_system=system).lower(system.qudits[0], 8)
+
+    slow = _controller(loop_exit_cycles=8)
+    assert slow.as_dict()["loop_exit_cycles"] == 8
+    assert "loop_exit_cycles" not in _controller().as_dict()
+    plain, later = lowered(_controller()), lowered(slow)
+    assert later.timing.loops[0].leave_cycles == plain.timing.loops[0].leave_cycles
+    assert later.timing.breaks[0].bounds_cycles[0] == plain.timing.breaks[0].bounds_cycles[0] + 8
+
+
+@pytest.mark.parametrize("cycles", [-1, 1.5])
+def test_loop_exit_cycles_are_whole_and_not_negative(cycles):
+    with pytest.raises((ValueError, TypeError)):
+        _controller(loop_exit_cycles=cycles)
+
+
+@pytest.mark.parametrize("budget", [1, 2])
+def test_a_short_loop_is_kept_one_loop(budget):
+    program = pulse.compile(reset_until_zero, quantum_system=QS).lower(Q0, budget)
+    assert program.mlir().count("pulse.leave_if") == 1
+    assert program.timing.loops[0].trips == budget

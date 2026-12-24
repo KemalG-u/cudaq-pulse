@@ -15,6 +15,7 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 from cudaq_pulse.classical import Link
+from cudaq_pulse.controller import ControllerLimitError
 from cudaq_pulse.kernel.bytecode_bridge import _trace_kernel_with_builder
 from cudaq_pulse.kernel.ir_builder import CompilationError, PythonIRBuilder
 from cudaq_pulse.ops import (
@@ -30,6 +31,17 @@ from cudaq_pulse.ops import (
 QS = pulse.quantum_system("transmon_surface17")
 Q0 = QS.qudits[0]
 CS = pulse.ControlSystem(links={"controller": Link(fixed_ns=4, feedback_ns=8, slots=4)})
+# A control system that cannot leave a counted loop early.
+NO_EXIT = pulse.ControlSystem(
+    controllers=[
+        pulse.Controller(
+            drive_lines=[0],
+            readout_lines=[0],
+            supports=[c for c in pulse.Capability if c != "loop_exit"],
+        )
+    ]
+)
+_LACKS = r"needs 'loop_exit', which the controller does not support: it cannot leave a counted"
 
 
 @pulse.classical(max_latency_ns=200, link="controller")
@@ -391,19 +403,15 @@ def left_without_a_choice(qudit, tries: int):
         sync(d, r)
 
 
-def test_refused_unless_the_compilation_says_what_to_do():
-    with pytest.raises(CompilationError) as refused:
-        pulse.compile(left_without_a_choice).lower(Q0, 16)
+def test_refused_on_a_controller_that_cannot_leave_a_loop():
+    with pytest.raises(ControllerLimitError) as refused:
+        pulse.compile(left_without_a_choice, control_system=NO_EXIT).lower(Q0, 16)
     message = str(refused.value)
-    assert "this loop is left when the program runs (line " in message
-    assert 'cannot leave a counted loop early (it does not support "loop_exit")' in message
+    assert "the loop left at run time (a break on a readout) needs 'loop_exit'" in message
     assert "loop_exit=..., on pulse.compile or on the @pulse.kernel that is compiled" in message
     assert '"run_out" runs the rounds that remain as waits' in message
-    assert '"host"' in message
-    assert refused.value.code == "control_system"
-    # The kernel called is refused alike.
-    with pytest.raises(CompilationError, match="cannot leave a counted loop early"):
-        left_without_a_choice.lower(Q0, 16)
+    # A control system that can leave it: the loop is left at run time.
+    assert left_without_a_choice.lower(Q0, 16).timing.breaks[0].cause == "loop_exit"
 
 
 @pytest.mark.level0
@@ -414,9 +422,12 @@ def test_the_compilation_says_what_to_do():
     program = said.lower(Q0, 16)
     own = pulse.kernel(left_without_a_choice.__wrapped__, loop_exit="run_out")
     assert program.mlir() == pulse.compile(own, control_system=CS).lower(Q0, 16).mlir()
-    # The kernel is as it was: compiled without the choice, it is refused.
-    with pytest.raises(CompilationError, match="cannot leave a counted loop early"):
-        pulse.compile(left_without_a_choice, control_system=CS).lower(Q0, 16)
+    # The kernel is as it was: compiled without the choice, the loop is left
+    # at run time.
+    assert (
+        "pulse.leave_if"
+        in pulse.compile(left_without_a_choice, control_system=CS).lower(Q0, 16).mlir()
+    )
 
 
 def test_the_kernel_is_traced_once():
@@ -463,9 +474,12 @@ def test_idle_replacement_keeps_the_choice_and_issues_no_unit_warnings(on, recwa
     program = idled.lower(Q0, 16)
     assert program.idle_windows is not None
     assert not [w for w in recwarn.list if issubclass(w.category, pulse.UnitWarning)]
-    # Without the choice, as without idle replacement: refused.
-    with pytest.raises(CompilationError, match="cannot leave a counted loop early"):
-        pulse.compile(left_without_a_choice, control_system=CS).replace_idle(rule).lower(Q0, 16)
+    # Without the choice, on a controller that cannot leave a loop, as
+    # without idle replacement: refused.
+    with pytest.raises(ControllerLimitError, match=_LACKS):
+        pulse.compile(left_without_a_choice, control_system=NO_EXIT).replace_idle(rule).lower(
+            Q0, 16
+        )
 
 
 def test_the_choice_is_first_among_the_passes_of_the_options():
@@ -493,15 +507,16 @@ def one_call_a_round(qudit, tries: int):
 
 @pytest.mark.parametrize("budget", [1, 2, 8, 9])
 def test_a_short_loop_is_kept_and_left_too(budget):
-    """Without the choice the compilation is refused as any such loop; with
-    it every loop is kept, so the loop is one loop at any budget."""
-    with pytest.raises(CompilationError, match="cannot leave a counted loop early"):
-        pulse.compile(one_call_a_round).lower(Q0, budget)
+    """Without the choice the loop is kept and left at run time; with it
+    every loop is kept and runs its budget out: one loop at any budget."""
+    kept = pulse.compile(one_call_a_round).lower(Q0, budget)
+    assert kept.timing.breaks[0].cause == "loop_exit"
     program = pulse.compile(one_call_a_round, loop_exit="run_out").lower(Q0, budget)
-    result = pulse.simulate(program, levels=2, shots_count=50, seed=3)
-    for row in np.asarray(result.records).tolist():
-        ran = [level for level in row if level != -1]
-        assert row == ran + [-1] * (budget - len(ran))
+    for each in (kept, program):
+        result = pulse.simulate(each, levels=2, shots_count=50, seed=3)
+        for row in np.asarray(result.records).tolist():
+            ran = [level for level in row if level != -1]
+            assert row == ran + [-1] * (len(row) - len(ran))
 
 
 def test_another_unroll_threshold_with_the_choice_is_refused():
@@ -608,8 +623,8 @@ def test_the_choice_is_the_compilation_s_not_a_called_kernel_s():
     def says_nothing(qudit, tries: int):
         reset_until_zero(qudit, tries)
 
-    with pytest.raises(CompilationError) as refused:
-        pulse.compile(says_nothing, control_system=CS).lower(Q0, 16)
+    with pytest.raises(ControllerLimitError) as refused:
+        pulse.compile(says_nothing, control_system=NO_EXIT).lower(Q0, 16)
     assert "a kernel called from another is compiled with its caller" in str(refused.value)
 
 

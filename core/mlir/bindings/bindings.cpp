@@ -4508,6 +4508,8 @@ struct ControllerEventWalk : ControllerExpressions {
     auto start = pulse::scheduledStart(op, iteration);
     auto duration = pulse::scheduledDuration(op);
 #endif
+    if (afterLeaving && start) [[unlikely]]
+      *start += afterLeaving;
     std::vector<WaveformNode> nodes;
     double frequency = kUnknown, phase = kUnknown;
     if (!mlir::isa<pulse::WaitOp>(op)) {
@@ -4656,6 +4658,53 @@ struct ControllerEventWalk : ControllerExpressions {
     known.push_back(std::move(next));
   }
 
+  /// What the checks place after a loop left at run time is where the loops
+  /// before it run their budgets out (their pulse.run_out_shift, added up),
+  /// as loop_exit="run_out" places it: next to their last rounds, which the
+  /// walk lists.
+  int64_t afterLeaving = 0;
+
+  /// The place a loop is left at run time (pulse.leave_if): the lines it
+  /// carries, which meet there as at a sync, and the readouts its flag is
+  /// computed from.
+  [[gnu::cold, gnu::noinline]] void leave(mlir::Operation *op) {
+    std::vector<int64_t> lines, readouts, answers;
+    for (mlir::Value value : op->getOperands().drop_front()) {
+      if (!mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(
+              value.getType()))
+        continue;
+      int64_t line = lineOf(trace(value));
+      if (line >= 0 && !llvm::is_contained(lines, line))
+        lines.push_back(line);
+    }
+    inputs(op->getOperand(0), readouts, answers);
+    std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
+    segmentOf(op);
+    if (track) {
+      dependencies.emplace_back();
+      natives.push_back(-1);
+    }
+    result.emplace_back(
+        "leave", -1, -1, start,
+        start ? std::optional<int64_t>(0) : std::optional<int64_t>(),
+        std::vector<int64_t>(iteration.begin(), iteration.end()),
+        std::vector<WaveformNode>{}, kUnknown, kUnknown, branches,
+        std::move(lines), std::move(readouts), std::string(), std::string(),
+        kUnknown);
+  }
+
+  /// After `loop`, if it is left at run time: what follows moves by the
+  /// cycles its budget runs out in after its first round.
+  [[gnu::cold, gnu::noinline]] void afterLeft(mlir::scf::ForOp loop) {
+    for (mlir::Operation &inner : loop.getBody()->without_terminator())
+      if (pulse::isLeaveIf(&inner)) {
+        if (auto shift =
+                inner.getAttrOfType<mlir::IntegerAttr>("pulse.run_out_shift"))
+          afterLeaving += shift.getInt();
+        return;
+      }
+  }
+
   void sync(pulse::SyncOp op) {
     std::vector<int64_t> lines;
     // Each line's allocation, traced once for both passes over the lines.
@@ -4720,10 +4769,13 @@ struct ControllerEventWalk : ControllerExpressions {
     // A call has no qudit: its slot holds the controller whose instance of
     // a per-controller link runs it (-1: none).
     segmentOf(op);
+    std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
+    if (afterLeaving && start) [[unlikely]]
+      *start += afterLeaving;
     result.emplace_back(
         submit ? "submit" : "answer", classical::intAttr(op, names.device),
-        classical::intAttr(op, names.instance, -1),
-        pulse::scheduledStart(op, iteration), pulse::scheduledDuration(op),
+        classical::intAttr(op, names.instance, -1), start,
+        pulse::scheduledDuration(op),
         std::vector<int64_t>(iteration.begin(), iteration.end()),
         std::vector<WaveformNode>{}, kUnknown, kUnknown, branches,
         std::vector<int64_t>{}, std::move(refs), std::move(callee),
@@ -4736,6 +4788,8 @@ struct ControllerEventWalk : ControllerExpressions {
     mlir::Operation *allocation = trace(op->getOperand(0));
     auto start = line_timing::scheduledStart(op, iteration);
     auto duration = line_timing::scheduledDuration(op);
+    if (afterLeaving && start) [[unlikely]]
+      *start += afterLeaving;
     std::vector<WaveformNode> nodes;
     waveform(op->getOperand(1), nodes);
     if (track) {
@@ -4800,6 +4854,8 @@ struct ControllerEventWalk : ControllerExpressions {
         if (!tracked.empty())
           frameChange(op, name.drop_front(6));
       std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
+      if (afterLeaving && start) [[unlikely]]
+        *start += afterLeaving;
       if (summarizing && start && *start < frame.cycles) [[unlikely]]
         heldBack.push_back(
             {op, std::vector<int64_t>(iteration.begin(), iteration.end()),
@@ -4835,6 +4891,8 @@ struct ControllerEventWalk : ControllerExpressions {
           (!RunTime || tracked.empty())) {
         summarizeLoop<RunTime>(*loop.getBody(), trips);
         iteration.pop_back();
+        if (pulse::leaveIfVerified()) [[unlikely]]
+          afterLeft(loop);
         return;
       }
       for (int64_t k = 0; k < trips; ++k) {
@@ -4842,6 +4900,12 @@ struct ControllerEventWalk : ControllerExpressions {
         block<RunTime>(*loop.getBody());
       }
       iteration.pop_back();
+      if (pulse::leaveIfVerified()) [[unlikely]]
+        afterLeft(loop);
+      return;
+    }
+    if (pulse::isLeaveIf(op)) [[unlikely]] {
+      leave(op);
       return;
     }
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
@@ -6233,7 +6297,8 @@ private:
     const auto &[kind, line, qudit, start, duration, iteration, nodes,
                  frequency, phase, branches, joined, refs, callee, mode,
                  timeout] = item;
-    bool sync = kind == "sync";
+    bool leave = kind == "leave";
+    bool sync = kind == "sync" || leave;
     bool call = kind == "submit" || kind == "answer";
     nb::object event = dict();
     put(event, keys.index, integer(static_cast<int64_t>(index)));
@@ -6277,6 +6342,8 @@ private:
       put(event, keys.phase, number(phase));
     } else if (sync) {
       put(event, keys.lines, integers(joined));
+      if (leave) [[unlikely]]
+        put(event, key("readouts"), integers(refs));
     } else if (call) {
       put(event, keys.link, integer(line));
       if (qudit >= 0)
@@ -9682,6 +9749,16 @@ public:
     limits.answerTimeouts = answerTimeouts;
     limits.timeoutFunctions = {timeoutFunctions.begin(),
                                timeoutFunctions.end()};
+    // What follows a loop left at run time is checked where it is when the
+    // loop runs its budget out: placed for the loop left in its first
+    // round, it stands beside rounds that do not run then.
+    for (ControllerRecord &r : walk.result)
+      if (r.afterLeave) [[unlikely]] {
+        if (r.start)
+          *r.start += r.afterLeave;
+        if (r.end)
+          *r.end += r.afterLeave;
+      }
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     bool unresolved = false, windows = false;
     auto found = checkControllerLimits(

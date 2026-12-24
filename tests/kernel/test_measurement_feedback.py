@@ -97,9 +97,8 @@ def test_one_armed_return_is_rejected():
             wait(d0, 10)
 
     # Nothing follows the loop, so this return is a break: the loop is left
-    # when the program runs, which is refused until a program says how.
-    with pytest.raises(CompilationError, match="this loop is left when the program runs"):
-        k(Q[0])
+    # when the program runs.
+    assert pulse.compile(k).lower(Q[0]).timing.breaks[0].cause == "loop_exit"
 
 
 # ── Arms that end the function with one return statement ─────────────

@@ -20,6 +20,7 @@ import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse._native import MLIRPipeline, PulseModuleBuilder
 from cudaq_pulse.classical import Link
+from cudaq_pulse.controller import ControllerLimitError
 from cudaq_pulse.kernel.bytecode_bridge import _trace_kernel_with_builder
 from cudaq_pulse.kernel.ir_builder import UNDEFINED_VID, CompilationError
 from cudaq_pulse.kernel.packed_ir_builder import PackedIRBuilder
@@ -37,6 +38,16 @@ from tests._ir import python_ir
 QS = pulse.quantum_system("transmon_surface17")
 Q0 = QS.qudits[0]
 CS = pulse.ControlSystem(links={"controller": Link(fixed_ns=4, feedback_ns=8, slots=4)})
+# A control system that cannot leave a counted loop early.
+NO_EXIT = pulse.ControlSystem(
+    controllers=[
+        pulse.Controller(
+            drive_lines=[0],
+            readout_lines=[0],
+            supports=[c for c in pulse.Capability if c != "loop_exit"],
+        )
+    ]
+)
 
 
 @pulse.classical(max_latency_ns=200, link="controller")
@@ -366,14 +377,16 @@ print("not loaded")
     assert done.returncode == 0 and done.stdout.strip() == "not loaded", done.stderr
 
 
-def test_compiling_is_refused_unless_the_compilation_says_what_to_do():
+def test_compiling_is_refused_on_a_controller_that_cannot_leave_a_loop():
+    # A controller that states no capabilities can: the loop is left there.
+    assert pulse.compile(reset_until_zero, control_system=CS).lower(Q0, 16).timing.breaks
     with pytest.raises(
-        CompilationError,
-        match=r"this loop is left when the program runs \(line \d+\), and the control system "
-        "cannot leave a counted loop early",
-    ) as refused:
-        pulse.compile(reset_until_zero, control_system=CS).lower(Q0, 16)
-    assert refused.value.code == "control_system"
+        ControllerLimitError,
+        match=r"controllers\[0\]: the loop left at run time \(a break on a readout\) needs "
+        r"'loop_exit', which the controller does not support: it cannot leave a counted loop "
+        r"early; say what to do instead with loop_exit=\.\.\.",
+    ):
+        pulse.compile(reset_until_zero, control_system=NO_EXIT).lower(Q0, 16)
     # What the trace refuses is refused as it is.
     body, message, _ = REFUSED["a condition of two values"]
     with pytest.raises(CompilationError, match=message):
@@ -458,10 +471,7 @@ def test_many_loops_that_are_left_trace_in_the_time_of_plain_ones():
 
 def test_unit_warnings_before_the_loop_are_issued_once():
     kernel = _once("wait(d, 40)", "break", {})
-    with (
-        pytest.warns(pulse.UnitWarning) as issued,
-        pytest.raises(CompilationError, match="cannot leave a counted loop early"),
-    ):
+    with pytest.warns(pulse.UnitWarning) as issued:
         pulse.compile(kernel, unit_warnings=True).lower(Q0, 16)
     # The wait before the loop (the kernel's fourth line) warns once.
     assert sum(1 for warning in issued if warning.lineno == 4) == 1, [
@@ -648,26 +658,19 @@ def one_call_a_round(qudit, tries: int):
 
 @pytest.mark.level0
 @pytest.mark.parametrize("budget", [1, 2, 8])
-def test_a_loop_under_the_unroll_threshold_is_refused_by_name(budget):
-    """Its rounds are written out one after the other, and its first round
-    has come to the if before anything knows the loop is left there."""
-    rounds = "1 round" if budget == 1 else f"{budget} rounds"
-    with pytest.raises(
-        CompilationError,
-        match=r"this loop is left when the program runs \(line \d+\), and it is short enough "
-        rf"to be written out round by round \({rounds}, with an unroll threshold of 8\)",
-    ) as refused:
-        python_ir(one_call_a_round, Q0, budget)
-    assert "unroll_threshold=0" in str(refused.value)
-    with pytest.raises(CompilationError, match="short enough to be written out round by round"):
-        module_text(one_call_a_round, Q0, budget)
+def test_a_loop_under_the_unroll_threshold_is_kept_one_loop(budget):
+    """A short loop whose round has a break is tried as one loop first: one
+    left on a readout is kept one loop, left there."""
+    ir = python_ir(one_call_a_round, Q0, budget)
+    assert [op.kind for op in ir.ops].count("pulse.leave_if") == 1
+    assert module_text(one_call_a_round, Q0, budget).count("pulse.leave_if") == 1
 
 
-def test_what_ran_before_a_refused_short_loop_ran_once():
+def test_what_ran_before_a_short_loop_left_at_run_time_ran_once():
     amps = iter([0.11, 0.22])
     kernel = _once("drive(d, square(40, next(AMPS)))", "break", {"AMPS": amps})
-    with pytest.raises(CompilationError, match="short enough to be written out round by round"):
-        python_ir(kernel, Q0, 1)
+    ir = python_ir(kernel, Q0, 1)
+    assert 0.11 in _amplitudes(ir) and 0.22 not in _amplitudes(ir)
     assert next(amps) == 0.22
 
 
