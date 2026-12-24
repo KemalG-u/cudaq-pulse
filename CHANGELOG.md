@@ -13,6 +13,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Import a chip from its circuit model: `QuantumSystem.from_spectrum`
+  and `PhysicalQudit.from_spectrum`.** A qudit may give its own levels
+  (`PhysicalQudit(..., energies_hz=)`) and the matrix of its drive operator
+  in its eigenbasis (`Drive(operator=)`), and a coupling its operator as two
+  matrices, the term `g Xa Xb` (`Coupling(..., operator=(Xa, Xb))`).
+  `PhysicalQudit.from_spectrum(index, circuit, levels=4)` asks any object
+  with `eigenvals()` and `matrixelement_table()` for them, a scqubits
+  circuit for one, and records where each value came from.
+  `QuantumSystem.from_spectrum(device, name=...)` takes a whole device: a
+  space with `subsystem_list` and `interaction_list`, an object holding one
+  as `hilbertspace`, or an analysis whose `add_interaction()` gives one
+  (Quantum Metal's lumped-circuit analysis). Each linear mode becomes the
+  readout resonator of the qudit it couples to most strongly
+  (`readouts={resonator: qudit}` pairs by hand), and a circuit that states
+  an asymmetric SQUID gets a `FluxTuning`. Nothing of either package is
+  imported. On the CPU backend such qudits are driven through their own
+  elements, and a qudit a program leaves out is taken in at second order
+  through couplings that state their operator, refused where an element is
+  more than 0.05 of the detuning it crosses; the GPU backend refuses them
+  for now. Tutorials: import a chip from its circuit model, from its
+  layout, and choose control hardware for it.
 - **`python -m cudaq_pulse --quantum-system` takes a system file.** The path
   of a file `QuantumSystem.load` reads, as in `--quantum-system my_qpu.json`,
   runs the script on that system, its layout, calibration and control system
