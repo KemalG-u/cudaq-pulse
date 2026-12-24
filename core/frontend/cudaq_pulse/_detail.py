@@ -78,8 +78,12 @@ class Leave:
     the round's offset later than placed (placed for the loop left in its
     first round). ``lines`` are the lines the loop holds, which meet there
     as at a sync; ``readouts`` the ``index`` of each readout record its
-    condition is computed from. ``runs_out`` is ``False``: a loop compiled
-    with ``loop_exit="run_out"`` runs its whole budget instead."""
+    condition is computed from. ``runs_out`` is ``True`` for a loop compiled
+    with ``loop_exit="run_out"``, which runs its whole budget instead: once
+    it is left, the rest of the round and the rounds after it do nothing and
+    take the time they would have taken, the events of the rest of the round
+    are listed after the ``Leave`` as the round runs them, and what follows
+    the loop keeps its place."""
 
     index: int
     start_cycles: int
@@ -215,6 +219,7 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
                     tuple(event["lines"]),
                     tuple(event["readouts"]),
                     iteration,
+                    event.get("runs_out", False),
                 )
             )
             continue

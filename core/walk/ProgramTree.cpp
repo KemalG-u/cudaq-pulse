@@ -540,6 +540,34 @@ private:
     return found == lineIndex.end() ? -1 : found->second.at;
   }
 
+  /// The node of a place `op` where a loop is left at run time, at `start`
+  /// with `shifts` per round: the lines among `carried`, the readouts
+  /// `flag` is computed from, and whether the loop runs its budget out
+  /// instead of leaving.
+  void leave(mlir::Operation &op, Ref start, Ref shifts,
+             mlir::ValueRange carried, mlir::Value flag, bool runsOut,
+             Ref &out) {
+    Ref joined = list(), readouts = list();
+    for (mlir::Value value : carried)
+      if (isLine(value.getType()))
+        append(joined, number(indexOf(value)));
+    llvm::SmallVector<mlir::Value, 4> work{flag};
+    llvm::SmallPtrSet<mlir::Operation *, 4> seen;
+    while (!work.empty()) {
+      mlir::Operation *def = work.pop_back_val().getDefiningOp();
+      if (!def || def->getNumRegions() != 0 || !seen.insert(def).second)
+        continue;
+      if (pulse::isOneOf<pulse::ReadoutOp, pulse::AcquireOp>(def)) {
+        append(readouts, opNumberOf(*def));
+        continue;
+      }
+      work.append(def->getOperands().begin(), def->getOperands().end());
+    }
+    append(out, tuple(word("leave"), opNumberOf(op), std::move(start),
+                      std::move(shifts), Ref(PyList_AsTuple(joined.get())),
+                      Ref(PyList_AsTuple(readouts.get())), truth(runsOut)));
+  }
+
   /// An op's start at the first iteration of the loops around it and that
   /// start's shift per iteration of each, outermost first.
   std::pair<Ref, Ref> timing(mlir::Operation &op, bool leave = false) {
@@ -705,26 +733,9 @@ private:
         // lines it carries, the readouts its flag is computed from, and
         // whether the loop runs its budget out instead of leaving.
         auto [start, shifts] = timing(op, /*leave=*/true);
-        Ref joined = list(), readouts = list();
-        for (mlir::Value value : op.getOperands().drop_front())
-          if (isLine(value.getType()))
-            append(joined, number(indexOf(value)));
-        llvm::SmallVector<mlir::Value, 4> work{op.getOperand(0)};
-        llvm::SmallPtrSet<mlir::Operation *, 4> seen;
-        while (!work.empty()) {
-          mlir::Operation *def = work.pop_back_val().getDefiningOp();
-          if (!def || def->getNumRegions() != 0 || !seen.insert(def).second)
-            continue;
-          if (pulse::isOneOf<pulse::ReadoutOp, pulse::AcquireOp>(def)) {
-            append(readouts, opNumberOf(*def));
-            continue;
-          }
-          work.append(def->getOperands().begin(), def->getOperands().end());
-        }
-        append(out, tuple(word("leave"), opNumberOf(op), std::move(start),
-                          std::move(shifts), Ref(PyList_AsTuple(joined.get())),
-                          Ref(PyList_AsTuple(readouts.get())),
-                          truth(op.hasAttr(pulse::kRunOutAttr))));
+        leave(op, std::move(start), std::move(shifts),
+              op.getOperands().drop_front(), op.getOperand(0),
+              op.hasAttr(pulse::kRunOutAttr), out);
       } else if (mlir::isa<pulse::SyncOp>(op)) {
         Ref joined = list();
         for (mlir::Value line : op.getOperands())
@@ -761,6 +772,26 @@ private:
         iteration.pop_back();
         append(out, tuple(word("for"), number(trips), std::move(body)));
       } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
+        if (mlir::isa<mlir::scf::ForOp>(op.getParentOp()) &&
+            pulse::isRunOutGuard(branch)) [[unlikely]] {
+          // A round of a loop compiled with loop_exit="run_out": the round,
+          // which does nothing once the loop has been left.
+          build(*branch.elseBlock(), out);
+          continue;
+        }
+        if (int rest = pulse::runOutRestArm(branch); rest >= 0) [[unlikely]] {
+          // Where it is left, as a leave point that runs the budget out,
+          // and the rest of the round.
+          auto [at, periods] = pulse::runOutLeaveTiming(branch);
+          Ref shifts = list();
+          if (at)
+            for (size_t k = 0; k < iteration.size(); ++k)
+              append(shifts, k < periods.size() ? number(periods[k]) : none());
+          leave(op, number(at), std::move(shifts), op.getResults(),
+                branch.getCondition(), /*runsOut=*/true, out);
+          build(rest ? *branch.elseBlock() : *branch.thenBlock(), out);
+          continue;
+        }
         Ref then = list(), other = list();
         build(branch.getThenRegion().front(), then);
         if (!branch.getElseRegion().empty())

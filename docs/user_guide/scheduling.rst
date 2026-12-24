@@ -716,9 +716,9 @@ A controller that cannot leave a counted loop early (one whose
 ``supports`` leaves out ``"loop_exit"``) refuses the program by name. Such
 a program says what to do instead with ``loop_exit="run_out"``: the loop
 then runs its whole budget, with the rounds after the exit left idle. The
-controller export does not carry a loop left at run time. A backend reads
-it through ``detail()``, where each leave point is a ``Leave`` record (see
-:doc:`backend_program`).
+controller export carries neither form of a loop left at run time. A backend
+reads it through ``detail()``, where each leave point is a ``Leave`` record,
+with ``runs_out=True`` for ``"run_out"`` (see :doc:`backend_program`).
 
 The scheduler does not yet place such a loop in every case. It refuses one
 that is nested in another loop or in an ``if`` arm, one under a

@@ -83,6 +83,11 @@ static void runOut(pulse::LeaveIfOp leave) {
   for (mlir::NamedAttribute attribute : loop->getAttrs())
     kept->setAttr(attribute.getName(), attribute.getValue());
   kept->setAttr(pulse::kRunOutAttr, mlir::UnitAttr::get(builder.getContext()));
+  // And on the module: it leaves a loop at run time, which the controller
+  // export does not carry (PulseModule::leaves_loops asks it).
+  if (auto module = kept->getParentOfType<mlir::ModuleOp>())
+    module->setAttr(pulse::kRunOutAttr,
+                    mlir::UnitAttr::get(builder.getContext()));
   mlir::Block *round = loop.getBody();
   mlir::Block *body = emptied(kept.getBody());
   // The round's counter and the values entering it are the new loop's, in

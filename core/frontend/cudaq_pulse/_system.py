@@ -3433,10 +3433,13 @@ class ControlSystem:
                     need(index, "sync", event)
             elif kind == "leave":
                 # Each controller of a line the loop holds leaves it, on an
-                # outcome its reader forwards to the others.
+                # outcome its reader forwards to the others; a loop run out
+                # (loop_exit="run_out") keeps going, its rounds under a
+                # branch on whether it has been left.
                 leaving = _known(owners[line] for line in event["lines"])
+                capability = "branch" if event.get("runs_out") else "loop_exit"
                 for index in leaving:
-                    need(index, "loop_exit", event)
+                    need(index, capability, event)
                 for ref in event["readouts"]:
                     source = owner(events[ref])
                     if source is not None and any(i != source for i in leaving):

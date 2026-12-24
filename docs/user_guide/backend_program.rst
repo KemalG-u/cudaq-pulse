@@ -104,6 +104,15 @@ for the loop left in its first round. When a shot leaves the loop in round
 controller's ``loop_exit_cycles``. ``program.timing.breaks`` gives that
 range as a break of cause ``"loop_exit"``.
 
+A program compiled with ``loop_exit="run_out"``, for a controller that
+cannot leave a loop early, lists the same ``Leave`` record with
+``runs_out=True``. The loop then runs its whole budget: the events of the
+rest of the round follow the ``Leave`` as the round runs them, and once a
+shot has left the loop, they and the rounds after it do nothing and take
+their time. A backend keeps whether the loop has been left (a branch
+register, say) and skips those events. What follows the loop keeps its
+place. The export refuses this program too.
+
 .. code-block:: python
    :class: fragment
 

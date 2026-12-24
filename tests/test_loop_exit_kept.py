@@ -148,3 +148,56 @@ def test_the_timing_names_the_line_of_the_break():
     at = first + next(k for k, text in enumerate(source) if "if not m:" in text)
     assert (left.source_file, left.source_line) == (__file__, at)
     assert f"test_loop_exit_kept.py:{at}  loop left at run time" in str(program.timing)
+
+
+def _run_out(tries=8, system=QS):
+    compiled = pulse.compile(reset_until_zero, quantum_system=system, loop_exit="run_out")
+    return compiled.lower(system.qudits[0], tries)
+
+
+def test_a_loop_run_out_lists_its_leave_point_in_detail():
+    program = _run_out()
+    events = program.detail().events
+    leaves = [event for event in events if isinstance(event, Leave)]
+    # One per round, where the kept loop is left, and each runs out.
+    assert [event.start_cycles for event in leaves] == [600 + 680 * k for k in range(8)]
+    assert all(event.runs_out for event in leaves)
+    assert [event.iteration for event in leaves] == [(k,) for k in range(8)]
+    # The rest of each round follows its leave point, unconditional: the
+    # flip of the round, and the drive after the loop where the budget ends.
+    drives = [
+        event for event in events if type(event).__name__ == "Pulse" and event.kind == "drive"
+    ]
+    assert [event.start_cycles for event in drives] == [600 + 680 * k for k in range(8)] + [8 * 680]
+    assert all(not event.conditions for event in drives)
+
+
+def test_the_export_refuses_a_loop_run_out_by_name():
+    program = _run_out()
+    for version in (1, 2):
+        with pytest.raises(pulse.UnsupportedError, match="leaves a loop at run time"):
+            program.export_to_controller(version=version)
+
+
+def test_the_program_tree_holds_the_leave_point_of_a_loop_run_out():
+    from cudaq_pulse.backends._walk_native import read
+
+    program = _run_out()
+    (loop,) = [
+        node for node in read(program._module).tree(program.arguments)[1] if node[0] == "for"
+    ]
+    kinds = [node[0] for node in loop[2]]
+    assert "if" not in kinds and kinds.count("leave") == 1
+    _, _, start, shifts, lines, readouts, runs_out = loop[2][kinds.index("leave")]
+    assert (start, shifts, lines, runs_out) == (600, [680], (0, 1), True)
+    assert len(readouts) == 1
+    # The rest of the round follows it.
+    assert "drive" in kinds[kinds.index("leave") :]
+
+
+def test_a_loop_run_out_needs_a_branch_not_a_loop_exit():
+    lacking = _controller(supports=[c for c in pulse.Capability if c != "loop_exit"])
+    assert _run_out(system=_on(lacking)).timing.loops[0].trips == 8
+    no_branch = _controller(supports=[c for c in pulse.Capability if c != "branch"])
+    with pytest.raises(ControllerLimitError, match="needs 'branch'"):
+        _run_out(system=_on(no_branch))

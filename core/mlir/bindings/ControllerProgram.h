@@ -2038,6 +2038,37 @@ struct ControllerWalk : ControllerExpressions {
     r.refs = std::move(readouts);
   }
 
+  /// The place a loop compiled with loop_exit="run_out" is left (`branch`,
+  /// see runOutRestArm), as a leave point that runs the loop's budget out:
+  /// the lines the round holds there and the readout records its flag is
+  /// computed from. The round goes on past it; once it is left, the rest of
+  /// the round and the rounds after it do nothing and take their time.
+  [[gnu::cold, gnu::noinline]] void leaveRunOut(mlir::scf::IfOp branch) {
+    std::vector<int64_t> lines, readouts, answers;
+    for (mlir::Value value : branch->getResults()) {
+      if (!mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(
+              value.getType()))
+        continue;
+      mlir::Operation *allocation = trace(value);
+      if (auto at = lineIndex.find(allocation);
+          allocation && at != lineIndex.end() &&
+          !llvm::is_contained(lines, at->second))
+        lines.push_back(at->second);
+    }
+    inputs(branch.getCondition(), readouts, answers);
+    ControllerRecord &r = record("leave", branch);
+    auto [start, periods] = pulse::runOutLeaveTiming(branch);
+    if (start)
+      for (auto [k, period] : llvm::zip(iteration, periods))
+        if (k > 0)
+          *start += k * period;
+    r.start = start;
+    r.duration = start ? std::optional<int64_t>(0) : std::nullopt;
+    r.joined = std::move(lines);
+    r.refs = std::move(readouts);
+    r.mode = "runs_out";
+  }
+
   /// After `loop`, which is left at run time: each line it carries has
   /// reached where the schedule placed what follows it, for the loop left
   /// in its first round (pulse.leave_ready on its leave point).
@@ -2215,6 +2246,18 @@ struct ControllerWalk : ControllerExpressions {
       return;
     }
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
+      if (mlir::isa<mlir::scf::ForOp>(branch->getParentOp())) [[unlikely]]
+        if (pulse::isRunOutGuard(branch)) {
+          // A round of a loop run out: the round, which does nothing once
+          // the loop has been left (its leave point says where).
+          block(*branch.elseBlock());
+          return;
+        }
+      if (int rest = pulse::runOutRestArm(branch); rest >= 0) [[unlikely]] {
+        leaveRunOut(branch);
+        block(rest ? *branch.elseBlock() : *branch.thenBlock());
+        return;
+      }
       mlir::Value condition = branch.getCondition();
       std::vector<int64_t> readouts, answers;
       inputs(condition, readouts, answers);
@@ -5211,6 +5254,10 @@ private:
     } else if (r.kind[0] == 'l') [[unlikely]] {
       put(event, key.lines, ints(r.joined));
       put(event, nb::str("readouts").ptr(), ints(r.refs));
+      // A loop compiled with loop_exit="run_out": the rounds after it is
+      // left do nothing and take their time.
+      if (!r.mode.empty())
+        put(event, nb::str("runs_out").ptr(), nb::bool_(true));
     } else if (r.kind[0] == 's' || r.kind[0] == 'a') {
       put(event, key.link, integer(r.line));
       if (r.qudit >= 0)

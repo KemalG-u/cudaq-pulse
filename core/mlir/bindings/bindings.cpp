@@ -6884,12 +6884,15 @@ public:
   /// event_tree() treat a module with calls apart, and read only this.
   void noteCalls() { shape_.calls = pulse::moduleHasCalls(*module_); }
 
-  /// Whether the program leaves a loop at run time (a pulse.leave_if):
-  /// asked only in a process that has verified one.
+  /// Whether the program leaves a loop at run time: a pulse.leave_if
+  /// (asked only in a process that has verified one), or a loop compiled
+  /// with loop_exit="run_out" (marked on the module).
   bool leaves_loops() {
     if (!pulse::leaveIfVerified())
-      return false;
+      return (*module_)->hasAttr(pulse::kRunOutAttr);
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if ((*module_)->hasAttr(pulse::kRunOutAttr))
+      return true;
     return module_
         ->walk([](mlir::Operation *op) {
           return pulse::isLeaveIf(op) ? mlir::WalkResult::interrupt()
@@ -18344,7 +18347,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("rolled_walks", &PulseModule::rolled_walks,
            "How many rolled walks of controller_program() the module made")
       .def("leaves_loops", &PulseModule::leaves_loops,
-           "Whether the module leaves a loop at run time (pulse.leave_if)")
+           "Whether the module leaves a loop at run time (pulse.leave_if, "
+           "or a loop that runs its budget out)")
       .def("holds_probes", &PulseModule::holds_probes,
            "Whether the module plays a pulse.probe (the controller exports "
            "do not carry its acquisitions)")
