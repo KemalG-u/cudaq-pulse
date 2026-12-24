@@ -354,7 +354,7 @@ private:
   void checkLeave(pulse::LeaveIfOp leave) {
     if (second)
       return;
-    std::optional<int64_t> start = pulse::startCycles(leave);
+    std::optional<int64_t> start = leave.getStartCycles();
     if (!start) {
       if (!unscheduled)
         unscheduled = leave;

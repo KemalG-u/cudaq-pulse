@@ -538,13 +538,17 @@ private:
 
   /// An op's start at the first iteration of the loops around it and that
   /// start's shift per iteration of each, outermost first.
-  std::pair<Ref, Ref> timing(mlir::Operation &op) {
-    std::optional<int64_t> start = pulse::scheduledStart(&op, iteration);
+  std::pair<Ref, Ref> timing(mlir::Operation &op, bool leave = false) {
+    auto startOf = [&](llvm::ArrayRef<int64_t> at) {
+      return leave ? pulse::leaveStart(&op, at)
+                   : pulse::scheduledStart(&op, at);
+    };
+    std::optional<int64_t> start = startOf(iteration);
     Ref shifts = list();
     if (start)
       for (int64_t &k : iteration) {
         k = 1;
-        std::optional<int64_t> next = pulse::scheduledStart(&op, iteration);
+        std::optional<int64_t> next = startOf(iteration);
         k = 0;
         append(shifts, next ? number(*next - *start) : none());
       }
@@ -693,7 +697,7 @@ private:
         // The place a loop is left at run time: its start and shifts, the
         // lines it carries, the readouts its flag is computed from, and
         // whether the loop runs its budget out instead of leaving.
-        auto [start, shifts] = timing(op);
+        auto [start, shifts] = timing(op, /*leave=*/true);
         Ref joined = list(), readouts = list();
         for (mlir::Value value : op.getOperands().drop_front())
           if (isLine(value.getType()))

@@ -724,9 +724,9 @@ private:
     mlir::Operation *leave = leaving;
     leaving = nullptr;
     int64_t by = shifts.empty() ? 0 : shiftOf(leave);
-    auto here = scheduledStart(leave, iteration);
+    auto here = leaveStart(leave, iteration);
     llvm::SmallVector<int64_t, 1> first(iteration.size(), 0);
-    auto there = scheduledStart(leave, first);
+    auto there = leaveStart(leave, first);
     if (here && there)
       by += *here - *there;
     iteration.pop_back();

@@ -4678,7 +4678,7 @@ struct ControllerEventWalk : ControllerExpressions {
         lines.push_back(line);
     }
     inputs(op->getOperand(0), readouts, answers);
-    std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
+    std::optional<int64_t> start = pulse::leaveStart(op, iteration);
     segmentOf(op);
     if (track) {
       dependencies.emplace_back();
@@ -10081,8 +10081,7 @@ public:
           if (pulse::isLeaveIf(&inner)) {
             llvm::SmallVector<int64_t, 2> round(
                 pulse::enclosingLoops(&inner).size(), 0);
-            if (auto at = pulse::scheduledStart(&inner, round);
-                at && first >= 0)
+            if (auto at = pulse::leaveStart(&inner, round); at && first >= 0)
               left = *at - first;
             break;
           }

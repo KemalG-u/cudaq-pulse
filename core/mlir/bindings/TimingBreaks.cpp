@@ -177,7 +177,7 @@ struct Read {
                              mlir::cast<mlir::scf::ForOp>(op.getParentOp()))
                              .value_or(1),
                          1),
-             pulse::scheduledStart(&op, first).value_or(-1)});
+             pulse::leaveStart(&op, first).value_or(-1)});
       if (timed ||
           mlir::isa<pulse::SyncOp, classical::SubmitOp, classical::WaitOp>(
               op)) {
@@ -251,7 +251,8 @@ cudaq_pulse::TimingRead cudaq_pulse::timingBreaks(mlir::ModuleOp module) {
       // to the end of its budget).
       auto loop = mlir::cast<mlir::scf::ForOp>(op->getParentOp());
       int64_t trips = pulse::constantTripCount(loop).value_or(1);
-      llvm::ArrayRef<int64_t> periods = pulse::periodCycles(op);
+      llvm::ArrayRef<int64_t> periods =
+          pulse::LeaveIfTiming{op}.getPeriodCycles();
       int64_t most = periods.empty() ? 0
                                      : times(std::max<int64_t>(trips - 1, 0),
                                              periods.back());
@@ -260,8 +261,8 @@ cudaq_pulse::TimingRead cudaq_pulse::timingBreaks(mlir::ModuleOp module) {
       // Its bounds: where the shortest run (left at the first round's leave
       // point) and the longest end.
       int64_t at =
-          pulse::scheduledStart(op, llvm::SmallVector<int64_t, 2>(
-                                        pulse::enclosingLoops(op).size(), 0))
+          pulse::leaveStart(op, llvm::SmallVector<int64_t, 2>(
+                                    pulse::enclosingLoops(op).size(), 0))
               .value_or(0);
       key = {"loop_exit", site, -1, "", at, plus(at, most), timeline};
     } else if (mlir::isa<pulse::WaitOp>(op)) {

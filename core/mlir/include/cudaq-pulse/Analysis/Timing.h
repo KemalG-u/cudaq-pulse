@@ -158,8 +158,9 @@ inline R withTiming(mlir::Operation *op, R otherwise, Fn &&fn) {
   if (id == mlir::TypeID::get<ProbeOp>()) [[unlikely]]
     return fn(ProbeOp(op));
 #undef PULSE_TIMED_AS
-  if (isLeaveIf(op)) [[unlikely]]
-    return fn(LeaveIfTiming{op});
+  // A pulse.leave_if holds timing too, read through LeaveIfTiming where a
+  // leave point is handled (PulseLeaveIf.h): asked here, every op without
+  // timing would pay for it.
   return otherwise;
 }
 

@@ -15730,7 +15730,7 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
             llvm::ArrayRef<Sample> samples,
             llvm::ArrayRef<Extrapolation> extrapolations,
             const ExtrapolationsByLoop &extrapolationsByLoop,
-            llvm::ArrayRef<Cover> covers = {}) {
+            llvm::ArrayRef<Cover> covers = {}, bool leave = false) {
   auto loops = pulse::enclosingLoops(op, root);
   // Only the Covers of loops around `op` tell its starts (coveredStart,
   // coveredLine, markCovered): without one, its lines are the samples'.
@@ -15741,6 +15741,13 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
   int64_t duration = durationOf(op);
   auto write = [&](std::optional<int64_t> start,
                    llvm::ArrayRef<int64_t> periods) {
+    if (leave) [[unlikely]] {
+      pulse::LeaveIfTiming timing{op};
+      timing.setStartCycles(start);
+      timing.setDurationCycles(duration);
+      timing.setPeriodCycles(periods);
+      return;
+    }
     pulse::setTiming(op, start, duration, periods);
   };
   if (samples.empty()) {
@@ -18082,7 +18089,8 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         auto it = scheduler.samples.find(leave);
         if (it != scheduler.samples.end())
           (void)writeTiming(leave, root, it->second, scheduler.extrapolations,
-                            extrapolationsByLoop, scheduler.covers);
+                            extrapolationsByLoop, scheduler.covers,
+                            /*leave=*/true);
       });
     // An expectation stands where the passes placed it, though it plays
     // nothing. The passes take one only at the top level of the function

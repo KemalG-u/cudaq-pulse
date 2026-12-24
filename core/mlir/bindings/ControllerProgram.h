@@ -2032,7 +2032,7 @@ struct ControllerWalk : ControllerExpressions {
     }
     inputs(op->getOperand(0), readouts, answers);
     ControllerRecord &r = record("leave", op);
-    r.start = pulse::scheduledStart(op, iteration);
+    r.start = pulse::leaveStart(op, iteration);
     r.duration = r.start ? std::optional<int64_t>(0) : std::nullopt;
     r.joined = std::move(lines);
     r.refs = std::move(readouts);
