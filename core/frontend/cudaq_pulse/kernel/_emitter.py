@@ -1727,7 +1727,7 @@ def _choice_kind(value: Any) -> str | None:
 # Per (code, index of a for loop's FOR_ITER): the calls in a round of the
 # loop, or -1 for a round with a way out (see _unrolls). Read once per loop of
 # a kernel's code, which the decoded code's cache keeps.
-_ROUNDS = {}
+_ROUNDS: dict[tuple[types.CodeType, int], int] = {}
 
 
 class PulseIREmitter:
