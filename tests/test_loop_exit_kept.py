@@ -8,6 +8,8 @@ moves later as more rounds run.
 
 from __future__ import annotations
 
+import inspect
+
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
@@ -137,3 +139,12 @@ def test_the_program_tree_holds_the_leave_point():
     _, _, start, shifts, lines, readouts, runs_out = leaves[0]
     assert (start, shifts, lines, runs_out) == (600, [680], (0, 1), False)
     assert len(readouts) == 1
+
+
+def test_the_timing_names_the_line_of_the_break():
+    program = pulse.compile(reset_until_zero, quantum_system=QS).lower(Q0, 8)
+    (left,) = program.timing.breaks
+    source, first = inspect.getsourcelines(reset_until_zero.__wrapped__)
+    at = first + next(k for k, text in enumerate(source) if "if not m:" in text)
+    assert (left.source_file, left.source_line) == (__file__, at)
+    assert f"test_loop_exit_kept.py:{at}  loop left at run time" in str(program.timing)

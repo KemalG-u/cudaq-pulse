@@ -16384,11 +16384,14 @@ public:
 
       case kOpLeavePoint: {
         // [condition, 1 if the loop is left when it does not hold, 1 if the
-        // loop runs out its budget instead]: the place in a round where the
-        // loop around it is left at run time. The pulse.leave_if is made
-        // here, with the flag; the values the loop carries are known when
-        // the loop closes (kOpLeaveValues).
-        requirePayload(3);
+        // loop runs out its budget instead, the kernel line of the break
+        // (0: none), the length of its file name in bytes, the name eight
+        // bytes to a word]: the place in a round where the loop around it is
+        // left at run time. The pulse.leave_if is made here, with the flag,
+        // at the kernel line; the values the loop carries are known when the
+        // loop closes (kOpLeaveValues).
+        if (plen < 5 || p[4] < 0 || plen != 5 + (p[4] + 7) / 8)
+          throw std::invalid_argument("packed: malformed loop leave point");
         if (regions.empty() || !regions.back().isLoop)
           throw std::invalid_argument(
               "packed: a loop is left outside the body of a loop");
@@ -16404,7 +16407,14 @@ public:
               mlir::arith::ConstantIntOp::create(*builder_, loc, 1, 1);
           flag = mlir::arith::XOrIOp::create(*builder_, loc, flag, holds);
         }
-        auto leave = pulse::LeaveIfOp::create(*builder_, loc, mlir::TypeRange(),
+        mlir::Location at = loc;
+        if (p[3] > 0 && p[3] <= INT32_MAX)
+          at = mlir::FileLineColLoc::get(
+              builder_->getContext(),
+              llvm::StringRef(reinterpret_cast<const char *>(p + 5),
+                              static_cast<size_t>(p[4])),
+              static_cast<unsigned>(p[3]), 0);
+        auto leave = pulse::LeaveIfOp::create(*builder_, at, mlir::TypeRange(),
                                               flag, mlir::ValueRange());
         leaves.emplace_back(leave.getOperation(), links);
         if (p[2])

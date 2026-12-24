@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import contextvars
 import dataclasses
+import struct
 import sys
 from typing import Any
 
@@ -74,12 +75,15 @@ _BRANCHES = (JUMP_IF_FALSE, JUMP_IF_TRUE, JUMP_IF_NONE, JUMP_IF_NOT_NONE, FOR_IT
 # The records of the packed program for such a loop, written from here so
 # that the packed builder holds nothing of them: [condition, 1 if the loop is
 # left when the condition does not hold, 1 if the loop runs out its budget
-# instead] where the round is left, and, after the loop's end, [n, each of
+# instead, the kernel line of the break, its file name's length in bytes,
+# the name eight bytes to a word] where the round is left, and, after the loop's end, [n, each of
 # the n values the loop carries as it was there (-1: none yet), the loop's n
 # results].
 # OpCodes
 _LEAVE_POINT = 47
 _LEAVE_VALUES = 48
+# One word of a record.
+_WORD = struct.Struct("=q")
 
 
 # ── What an arm does ─────────────────────────────────────────────────
@@ -996,16 +1000,23 @@ class _Left:
                 attrs["run_out"] = True
             builder.emit("pulse.leave_if", (value,), (), attrs)
         else:
-            from .packed_ir_builder import _header
-
             builder._op_count += 1
-            builder._put(
-                (
-                    _header(_LEAVE_POINT, 3),
+            # The kernel line of the break, which the timing report names:
+            # [line, the length of the file name in bytes, the name eight
+            # bytes to a word].
+            filename, line = prog.location(index)[:2]
+            encoded = filename.encode("utf-8") if line else b""
+            padded = encoded + b"\0" * (-len(encoded) % 8)
+            builder._record(
+                _LEAVE_POINT,
+                [
                     value.vid,
                     0 if when_true else 1,
                     1 if run_out else 0,
-                )
+                    line or 0,
+                    len(encoded),
+                    *(_WORD.unpack_from(padded, at)[0] for at in range(0, len(padded), 8)),
+                ],
             )
         frame.leave(self, mark, index)
         return go_on

@@ -44,8 +44,9 @@ class TimingBreak:
     the classical function whose answer
     decides it, as the kernel calls it (empty for a length taken from a
     value carried around a loop). ``source_file`` and ``source_line`` are the
-    kernel line (``None`` and 0 where the program does not know it: one read
-    from MLIR text, or an answer of a function declared
+    kernel line, the ``break``'s for ``"loop_exit"`` (``None`` and 0 where
+    the program does not know it: one read from MLIR text, or an answer of a
+    function declared
     ``latency_mode="blocking"``); every other ``line`` here is a control
     line, numbered as ``ScheduledEvent.line`` numbers them.
 
@@ -312,11 +313,14 @@ def report(program: ScheduledKernel) -> Timing:
         top = None if highest < 0 else highest
         wait = kind == "wait"
         if kind == "loop_exit":
+            # Its break's kernel line comes with it, in place of a wait's
+            # line and function.
+            file = symbol if where > 0 and symbol else None
             breaks.append(
                 TimingBreak(
                     cause=kind,
                     source_file=file,
-                    source_line=line if file is not None else 0,
+                    source_line=where if file is not None else 0,
                     function="",
                     wait_line=None,
                     bounds_cycles=(lowest, highest),

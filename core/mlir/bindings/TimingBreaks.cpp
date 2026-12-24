@@ -264,7 +264,16 @@ cudaq_pulse::TimingRead cudaq_pulse::timingBreaks(mlir::ModuleOp module) {
           pulse::leaveStart(op, llvm::SmallVector<int64_t, 2>(
                                     pulse::enclosingLoops(op).size(), 0))
               .value_or(0);
-      key = {"loop_exit", site, -1, "", at, plus(at, most), timeline};
+      // The kernel line of its break: the op's place, the line and the
+      // file in place of a wait's line and function.
+      int64_t line = -1;
+      std::string file;
+      if (auto place = mlir::dyn_cast<mlir::FileLineColLoc>(op->getLoc())) {
+        line = place.getLine();
+        file = place.getFilename().str();
+      }
+      key = {"loop_exit", site,           line,    std::move(file),
+             at,          plus(at, most), timeline};
     } else if (mlir::isa<pulse::WaitOp>(op)) {
       key = {"wait",
              site,
