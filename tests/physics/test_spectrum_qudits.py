@@ -336,6 +336,133 @@ def test_more_levels_than_given_and_the_gpu_path_are_refused():
         pulse.simulate(_square.lower(qs.qudits[0], 0.03), backend="gpu")
 
 
+class _Term:
+    """A stand-in for an interaction ``g Xa Xb``: its ``operator_list`` of
+    (subsystem index, operator) and ``g_strength``."""
+
+    def __init__(self, g, *operators, add_hc=False):
+        self.g_strength, self.operator_list, self.add_hc = g, list(operators), add_hc
+
+
+class _Space:
+    """A stand-in for a device: ``subsystem_list`` and ``interaction_list``."""
+
+    def __init__(self, subsystems, interactions):
+        self.subsystem_list, self.interaction_list = subsystems, interactions
+
+
+def _resonator(ghz=7.5, levels=4):
+    x = np.diag(np.sqrt(np.arange(1.0, levels)), 1)
+    return _Circuit(tuple(ghz * k for k in range(levels)), {"n_operator": x + x.T})
+
+
+def _chip(g_res=0.05):
+    return _Space(
+        [_transmon(), _Circuit(TRANSMON_B_GHZ, {"n_operator": TRANSMON_B_N}), _resonator()],
+        [_Term(0.004, (0, "n_operator"), (1, "n_operator")),
+         _Term(g_res, (0, "n_operator"), (2, "n_operator"))],
+    )  # fmt: skip
+
+
+def _dispersive_by_hand(g_hz, levels=4):
+    eq = np.asarray(TRANSMON_GHZ[:levels]) * 1e9
+    er = np.arange(4) * 7.5e9
+    x = np.diag(np.sqrt(np.arange(1.0, 4)), 1)
+    h = np.kron(np.diag(eq), np.eye(4)) + np.kron(np.eye(levels), np.diag(er))
+    w, v = np.linalg.eigh(h + g_hz * np.kron(np.asarray(TRANSMON_N)[:levels, :levels], x + x.T))
+    e = {(i, j): w[np.argmax(np.abs(v[4 * i + j]))] for i in range(levels) for j in (0, 1)}
+    chi = ((e[1, 1] - e[1, 0]) - (e[0, 1] - e[0, 0])) / 2
+    return chi, [e[i, 0] - e[0, 0] for i in range(levels)]
+
+
+def test_a_whole_device_becomes_qudits_couplings_and_readout_resonators():
+    qs = pulse.QuantumSystem.from_spectrum(
+        _chip(), name="chip", levels=4, t1_us=0.0, t2_star_us=0.0
+    )
+    assert sorted(qs.physical_qudits) == [0, 1]
+    q0, q1 = qs.physical_qudits[0], qs.physical_qudits[1]
+    chi, dressed = _dispersive_by_hand(0.05e9)
+    # Qudit 0's levels are those its resonator dresses: lower, by about
+    # g^2 / detuning (61.5 MHz against 1.44 GHz).
+    assert q0.energies_hz == pytest.approx(dressed, abs=1e-3)
+    assert -3.5e6 < q0.frequency_hz - TRANSMON_GHZ[1] * 1e9 < -2.5e6
+    assert q1.readout is None and q0.readout.frequency_hz == pytest.approx(7.5e9)
+    assert q0.readout.dispersive_shift_hz == pytest.approx(chi)
+    assert "dressed by its readout resonator" in q0.metadata["from_spectrum"]["energies_hz"]
+    assert q0.metadata["subsystem"] == 0
+    (coupling,) = qs.couplings
+    assert coupling == Coupling(
+        (0, 1), 0.004e9, operator=(np.asarray(TRANSMON_N)[:4, :4], np.asarray(TRANSMON_B_N))
+    )
+    # The pair alone, as given by hand, simulates the same.
+    chip = _chip()
+    alone = _Space(chip.subsystem_list[:2], chip.interaction_list[:1])
+    qs = pulse.QuantumSystem.from_spectrum(alone, name="pair", levels=4, t1_us=0.0, t2_star_us=0.0)
+    pair = _pair(Coupling((0, 1), 0.004e9, operator=(TRANSMON_N, TRANSMON_B_N)))
+    v = np.zeros(16, complex)
+    v[0] = v[1] = 1 / math.sqrt(2)
+    rho = [
+        pulse.simulate(_idle.lower(s.qudits[0], s.qudits[1]), initial_state=v).density_matrix
+        for s in (qs, pair)
+    ]
+    assert np.abs(rho[0] - rho[1]).max() < 1e-12
+
+
+def test_a_device_may_keep_its_modes_and_come_from_a_sweep():
+    kept = pulse.QuantumSystem.from_spectrum(
+        _chip(), name="chip", levels=4, resonators={2: "mode"}, t1_us=0.0, t2_star_us=0.0
+    )
+    assert sorted(kept.physical_qudits) == [0, 1, 2]
+    assert kept.physical_qudits[0].readout is None and len(kept.couplings) == 2
+    # A linear mode coupled to nothing is a qudit of its own.
+    alone = _Space([_transmon(), _resonator()], [])
+    qs = pulse.QuantumSystem.from_spectrum(alone, name="c", levels=3, t1_us=0.0, t2_star_us=0.0)
+    assert sorted(qs.physical_qudits) == [0, 1] and qs.physical_qudits[0].readout is None
+    analysis = types.SimpleNamespace(add_interaction=_chip)
+    made = pulse.QuantumSystem.from_spectrum(
+        analysis, name="chip", levels=4, t1_us=0.0, t2_star_us=0.0
+    )
+    assert sorted(made.physical_qudits) == [0, 1]
+    sweep = types.SimpleNamespace(hilbertspace=_chip())
+    again = pulse.QuantumSystem.from_spectrum(
+        sweep, name="chip", levels=4, t1_us=0.0, t2_star_us=0.0
+    )
+    assert (
+        again.fingerprint
+        == pulse.QuantumSystem.from_spectrum(
+            _chip(), name="chip", levels=4, t1_us=0.0, t2_star_us=0.0
+        ).fingerprint
+    )
+
+
+@pytest.mark.parametrize(
+    ("space", "words"),
+    [
+        (_Space([_transmon(), _transmon()], [_Term(0.01, (0, "n_operator"))]), "two subsystems"),
+        (
+            _Space(
+                [_transmon(), _transmon()],
+                [_Term(0.01, (0, "n_operator"), (1, "n_operator"), add_hc=True)],
+            ),
+            "add_hc",
+        ),
+        (
+            _Space(
+                [_transmon(), _transmon(), _resonator()],
+                [_Term(0.01, (0, "n_operator"), (2, "n_operator")),
+                 _Term(0.01, (1, "n_operator"), (2, "n_operator"))],
+            ),
+            "couples to one qudit",
+        ),
+    ],
+)  # fmt: skip
+def test_a_device_term_that_is_not_g_xa_xb_is_refused(space, words):
+    with pytest.raises(pulse.InvalidValueError, match=words):
+        pulse.QuantumSystem.from_spectrum(
+            space, name="c", levels=3, resonators={2: "readout"}, t1_us=0.0, t2_star_us=0.0
+        )
+
+
 def test_a_ladder_system_is_unchanged():
     q = PhysicalQudit(0, 5.0e9, 50.0, 30.0, anharmonicity_hz=-2.0e8)
     assert "energies_hz" not in repr(q) and "operator" not in repr(MicrowaveDrive())

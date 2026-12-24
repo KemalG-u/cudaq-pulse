@@ -878,6 +878,61 @@ class QuantumSystem:
         ``json.load`` reads it; see ``load``, and its *backends*."""
         return _with_backends(backends, _from_data, data)
 
+    @staticmethod
+    def from_spectrum(
+        device: Any,
+        /,
+        *,
+        name: str,
+        levels: int | Mapping[int, int] | None = None,
+        drive: Any = None,
+        t1_us: float | Mapping[int, float] | None = None,
+        t2_star_us: float | Mapping[int, float] | None = None,
+        resonators: str | Mapping[int, str] = "auto",
+        **options: Any,
+    ) -> QuantumSystem:
+        """The quantum system of a whole device described in the user's own
+        model of it: an object with ``subsystem_list`` and
+        ``interaction_list`` (a scqubits ``HilbertSpace``, for one), an
+        object holding one as ``hilbertspace`` (a ``ParameterSweep``, read at
+        the parameters its space holds), an analysis whose
+        ``add_interaction()`` makes one (Quantum Metal's lumped
+        ``CompositeSystem``), or a single circuit. Each subsystem becomes a qudit
+        (``PhysicalQudit.from_spectrum``) at *levels* levels (an int, or a
+        dict by subsystem index; else the subsystem's ``truncated_dim``, else
+        3), and each interaction ``g Xa Xb`` (its ``operator_list`` and
+        ``g_strength``) a ``Coupling`` of those two operators in the
+        subsystems' eigenbases. A linear mode (evenly spaced levels) coupled
+        to one qudit alone is that qudit's readout resonator, a
+        ``DispersiveReadout`` at its frequency with the dispersive shift its
+        coupling gives, and the qudit's levels are those its resonator
+        dresses (in its ground level); any other is a qudit of its own.
+        *resonators* says
+        otherwise: ``"mode"`` for all, or ``{3: "mode"}`` by subsystem.
+        *drive*, *t1_us* and *t2_star_us* are ``from_spectrum``'s, for all
+        or as dicts by subsystem. *options* are ``quantum_system``'s
+        (``control_system=``, ``clock_ghz=``, ...). Nothing of the device's
+        package is imported.
+
+        Example::
+
+            hs = scq.HilbertSpace([t0, t1, bus])
+            hs.add_interaction(g_strength=0.01, op1=t0.n_operator, op2=bus.n_operator)
+            qs = pulse.QuantumSystem.from_spectrum(hs, name="chip", levels=4)
+        """
+        from .quantum_systems._spectrum import system_from_spectrum
+
+        made: QuantumSystem = system_from_spectrum(
+            device,
+            name,
+            levels,
+            drive,
+            resonators,
+            {"t1_us": t1_us, "t2_star_us": t2_star_us},
+            options,
+        )
+        return made
+
     if TYPE_CHECKING:
         # Read from the quantum system's description by __getattr__.
         @property

@@ -1786,7 +1786,7 @@ class Coupling:
         qudits: Sequence[int],
         strength_hz: float | None,
         calibrations: Mapping[Any, FluxCZ] = _NO_CALIBRATIONS,
-        operator: Callable[[Any, Any], Any] | None = None,
+        operator: Callable[[Any, Any], Any] | tuple[Any, Any] | None = None,
         control: Callable[[Any], Any] | None = _Calibrations,
         charge_coupling_hz: float | None = tuple,  # type: ignore[assignment]
     ) -> None:
