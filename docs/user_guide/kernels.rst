@@ -330,8 +330,21 @@ the most rounds the loop runs.
            drive(d, flip)
            sync(d, r)
 
-The ``break`` may be anywhere directly in the round. The loop stays one
-loop, at any budget: a compilation with ``loop_exit=`` keeps every loop of
+The ``break`` may be anywhere directly in the round. On a control system
+whose controllers support ``"loop_exit"`` (a controller that states no
+``supports`` does), the loop is left there while the program runs, and no
+``loop_exit=`` is needed. The loop stays one loop at any budget, a short
+one that would otherwise be written out round by round included. What
+follows it is placed for the loop left in its first round, and starts later
+by the rounds the loop ran when it is left later: ``program.timing`` lists
+that point, and the simulation runs each shot's own rounds (see "Leaving a
+loop at run time" in :doc:`scheduling`).
+
+A controller that cannot leave a counted loop early is told what to do
+instead with ``loop_exit=``, and a program that needs it is refused without
+it, naming the controller: ``loop_exit=`` on the kernel, as above, or on
+``pulse.compile(kernel, loop_exit="run_out")``, which is taken before the
+kernel's. A compilation with ``loop_exit=`` keeps every loop of
 the kernel one loop, as ``unroll_threshold=0`` does (any other
 ``unroll_threshold=`` with it is refused). A short loop elsewhere in the
 kernel, which would otherwise be written out round by round, is then a loop
@@ -339,11 +352,7 @@ too. The program does the same either way: it lasts as long and simulates
 the same. Its listings differ in form: the schedule and the controller
 export list a kept loop once with its count, where rounds written out one
 after the other are listed each, with pulses that follow each other on a
-line fused. A control system has to be able to leave a counted
-loop early for the program to end sooner; none can yet, so the compilation
-says what to do instead, and is refused without it: ``loop_exit=`` on the
-kernel, as above, or on ``pulse.compile(kernel, loop_exit="run_out")``, which
-is taken before the kernel's. The choice is the compilation's: a kernel
+line fused. The choice is the compilation's: a kernel
 called from another kernel is compiled with its caller, so the caller's
 choice (or ``pulse.compile``'s) counts and the called kernel's own does not.
 ``pulse.compile(kernel, loop_exit=...)`` leaves ``kernel`` as it is and

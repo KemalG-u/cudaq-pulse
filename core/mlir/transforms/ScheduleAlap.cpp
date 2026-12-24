@@ -527,6 +527,8 @@ static int64_t durationOf(mlir::Operation *op) {
   }
   if (auto move = mlir::dyn_cast<pulse::MoveOp>(op)) [[unlikely]]
     return pulse::moveCycles(move).value_or(0);
+  if (mlir::isa<pulse::LeaveIfOp>(op)) [[unlikely]]
+    return 0;
   return pulse::waitCycles(mlir::cast<pulse::WaitOp>(op)).value_or(0);
 }
 
@@ -10537,9 +10539,9 @@ private:
         placed.push_back(-1);
         continue;
       }
-      int64_t exit = loopExitCycles(
-          loop, isLineType(result.getType()) ? controllerOfLine(result)
-                                             : kAnyOwner);
+      int64_t exit = loopExitCycles(loop, isLineType(result.getType())
+                                              ? controllerOfLine(result)
+                                              : kAnyOwner);
       int64_t there = at + exit;
       most = std::max(most, ready(result) - there);
       readyAt[result] = there;
@@ -18073,6 +18075,15 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       while (around && aroundProblems.insert(around).second)
         around = around->getParentOp();
     });
+    // The place a loop is left at run time takes no time, and is placed in
+    // each round as the ops around it are.
+    if (pulse::leaveIfVerified()) [[unlikely]]
+      region.walk([&](pulse::LeaveIfOp leave) {
+        auto it = scheduler.samples.find(leave);
+        if (it != scheduler.samples.end())
+          (void)writeTiming(leave, root, it->second, scheduler.extrapolations,
+                            extrapolationsByLoop, scheduler.covers);
+      });
     // An expectation stands where the passes placed it, though it plays
     // nothing. The passes take one only at the top level of the function
     // (schedule() refuses any other), so it is placed once.

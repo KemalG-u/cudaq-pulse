@@ -13,6 +13,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **A loop is left early at a `break` on a readout.** `if not m: break`
+  directly in a `for _ in range(budget)` loop, on a measurement result or a
+  boolean answer, now compiles to a loop that is left there while the
+  program runs, on a control system whose controllers support the new
+  capability `"loop_exit"` (a controller with `supports=None` does). No
+  `loop_exit=` is needed: it stays for a controller that cannot leave a
+  counted loop, which names it in the error. What follows the loop is
+  placed for the loop left in its first round and starts later when it is
+  left later: `program.timing` lists it as a break of cause `"loop_exit"`
+  (its bounds are the shortest and the longest run), and
+  `LoopTiming.leave_cycles` is where in a round it is left. The leave
+  point waits for every line the loop holds and for the outcome on each
+  of their controllers (feedback latency, and peer latency from another
+  controller, which needs `"forward_outcome"`); `Controller.loop_exit_cycles`
+  states what the controller takes from there to the next operation. The
+  simulation leaves the loop on each shot's outcomes and starts what
+  follows at its moved time; a readout of a round that did not run is -1
+  in `records`. A loop short enough to be written out is kept one loop
+  when its round holds such a `break`. Backends read the place a loop is
+  left from the program tree (a `("leave", ...)` node) and from
+  `detail()` (a `compiler.Leave` record); `export_to_controller()` refuses
+  such a program by name, and format /2 is unchanged.
 - **`python -m cudaq_pulse --quantum-system` takes a system file.** The path
   of a file `QuantumSystem.load` reads, as in `--quantum-system my_qpu.json`,
   runs the script on that system, its layout, calibration and control system

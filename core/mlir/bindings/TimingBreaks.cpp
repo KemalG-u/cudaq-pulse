@@ -241,17 +241,17 @@ cudaq_pulse::TimingRead cudaq_pulse::timingBreaks(mlir::ModuleOp module) {
       auto loop = mlir::cast<mlir::scf::ForOp>(op->getParentOp());
       int64_t trips = pulse::constantTripCount(loop).value_or(1);
       llvm::ArrayRef<int64_t> periods = pulse::periodCycles(op);
-      int64_t most =
-          periods.empty() ? 0 : times(std::max<int64_t>(trips - 1, 0),
-                                      periods.back());
+      int64_t most = periods.empty() ? 0
+                                     : times(std::max<int64_t>(trips - 1, 0),
+                                             periods.back());
       most = std::max(
           most, classical::intAttr(op, "pulse.run_out_shift", int64_t{0}));
       // Its bounds: where the shortest run (left at the first round's leave
       // point) and the longest end.
-      int64_t at = pulse::scheduledStart(op, llvm::SmallVector<int64_t, 2>(
-                                                 pulse::enclosingLoops(op).size(),
-                                                 0))
-                       .value_or(0);
+      int64_t at =
+          pulse::scheduledStart(op, llvm::SmallVector<int64_t, 2>(
+                                        pulse::enclosingLoops(op).size(), 0))
+              .value_or(0);
       key = {"loop_exit", site, -1, "", at, plus(at, most), timeline};
     } else if (mlir::isa<pulse::WaitOp>(op)) {
       key = {"wait",

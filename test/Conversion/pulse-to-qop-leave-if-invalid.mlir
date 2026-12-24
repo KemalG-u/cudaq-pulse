@@ -3,8 +3,9 @@
 
 // RUN: cudaq-pulse-opt --pulse-to-qop --verify-diagnostics %s
 
-// The lowering to the simulator refuses a loop that is left at run time, by
-// name; it does not run every round.
+// The lowering to the simulator takes a loop that is left at run time as
+// any program that measures: it is lowered along a path of outcomes
+// (pulse.path), which says in which round the loop is left.
 
 !d = !pulse.drive_line
 !r = !pulse.readout_line
@@ -27,11 +28,11 @@ func.func @main() {
   %ro = pulse.square %c400, %amp, %zero : i64, f64, f64 -> !w
   %x = pulse.square %c40, %amp, %zero : i64, f64, f64 -> !w
   %d9, %t9, %r9, %u9 = scf.for %i = %c0 to %c16 step %c1 iter_args(%d = %d0, %t = %t0, %r = %r0, %u = %u0) -> (!d, !t, !r, !t) {
+    // expected-error @+1 {{a program that measures evolves in intervals between measurements; lower it along a measurement-outcome path (pulse.path), as pulse.simulate() does}}
     %r1, %u1, %m = pulse.readout %r, %ro, %u, iq : !r, !w, !t -> !r, !t, !m
     %d1, %r2 = pulse.sync %d, %r1 : !d, !r -> !d, !r
     %one = pulse.is_set %m : !m -> i1
     %zero_read = arith.xori %one, %true : i1
-    // expected-error @+1 {{a loop that is left at run time (pulse.leave_if) is not scheduled yet; the lowering to the simulator (pulse-to-qop) cannot take it}}
     %d5, %t5, %r5, %u5 = pulse.leave_if %zero_read, %d1, %t, %r2, %u1 : !d, !t, !r, !t
     %d3, %t3 = pulse.drive %d5, %x, %t5 : !d, !w, !t -> !d, !t
     %d4, %r3 = pulse.sync %d3, %r5 : !d, !r -> !d, !r

@@ -2039,8 +2039,7 @@ struct ControllerWalk : ControllerExpressions {
           inner.getAttrOfType<mlir::DenseI64ArrayAttr>("pulse.leave_ready");
       if (!ready)
         return;
-      for (auto [result, at] :
-           llvm::zip(loop.getResults(), ready.asArrayRef()))
+      for (auto [result, at] : llvm::zip(loop.getResults(), ready.asArrayRef()))
         if (at >= 0)
           if (mlir::Operation *allocation = trace(result))
             setReached(allocation, at);

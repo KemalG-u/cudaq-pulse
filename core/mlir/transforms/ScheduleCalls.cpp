@@ -2061,7 +2061,7 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
             llvm::ArrayRef<std::pair<int64_t, int64_t>>(),
             /*peer_latency_stated=*/false, /*start_uncertainty_cycles=*/0,
             persistent, /*blocks_on_calls=*/false, /*max_duration_cycles=*/0,
-          /*loop_exit_cycles=*/0));
+            /*loop_exit_cycles=*/0));
       }
       mlir::OperationState qudit(loc, "pulse.qudit_alloc");
       qudit.addAttribute("qudit", mlir::IntegerAttr::get(i64, qudits++));

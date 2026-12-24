@@ -3,13 +3,11 @@
 
 // RUN: cudaq-pulse-opt %s --verify-diagnostics --pulse-schedule-asap
 // RUN: cudaq-pulse-opt %s --verify-diagnostics --pulse-schedule-alap
-// RUN: cudaq-pulse-opt %s --verify-diagnostics --pulse-schedule-rcp
-// RUN: cudaq-pulse-opt %s --verify-diagnostics "--pulse-schedule-rcp=alap"
 
-// A loop that is left at run time is not scheduled yet, with or without a
-// pulse.call in the module: the schedule pass on a module that holds calls
-// refuses the loop as the pass on one function does, where the loop is left,
-// and places no call of the function.
+// A loop that is left at run time in a kernel that calls another with
+// pulse.call is not scheduled yet: the schedule pass on a module that holds
+// calls refuses the loop where it is left, and places no call of the
+// function.
 
 !d = !pulse.drive_line
 !r = !pulse.readout_line
@@ -42,7 +40,7 @@ func.func @main(%q: !pulse.qudit) {
     %d1, %r2 = pulse.sync %d, %r1 : !d, !r -> !d, !r
     %one = pulse.is_set %m : !m -> i1
     %zero_read = arith.xori %one, %true : i1
-    // expected-error @+1 {{a loop that is left at run time (pulse.leave_if) is not scheduled yet; the schedule passes cannot take it}}
+    // expected-error @+1 {{a loop that is left at run time (pulse.leave_if) in a kernel that calls another with pulse.call is not scheduled yet}}
     %d5, %t5, %r5, %u5 = pulse.leave_if %zero_read, %d1, %t, %r2, %u1 : !d, !t, !r, !t
     %d3, %t3 = pulse.call @x(%d5, %t5) : (!d, !t) -> (!d, !t)
     %d4, %r3 = pulse.sync %d3, %r5 : !d, !r -> !d, !r

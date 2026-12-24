@@ -10002,7 +10002,8 @@ public:
           if (pulse::isLeaveIf(&inner)) {
             llvm::SmallVector<int64_t, 2> round(
                 pulse::enclosingLoops(&inner).size(), 0);
-            if (auto at = pulse::scheduledStart(&inner, round); at && first >= 0)
+            if (auto at = pulse::scheduledStart(&inner, round);
+                at && first >= 0)
               left = *at - first;
             break;
           }

@@ -717,9 +717,9 @@ private:
         shifts.erase(target);
   }
 
-  /// `loop`, left in the round the walk is in at `leaving`: its results are the values the
-  /// leave point takes, moved by the rounds before (the leave point's start
-  /// in this round, against its start in the first).
+  /// `loop`, left in the round the walk is in at `leaving`: its results are the
+  /// values the leave point takes, moved by the rounds before (the leave
+  /// point's start in this round, against its start in the first).
   [[gnu::noinline]] bool leftLoop(mlir::scf::ForOp loop) {
     mlir::Operation *leave = leaving;
     leaving = nullptr;

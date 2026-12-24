@@ -520,14 +520,6 @@ def left_tracer(base: Any) -> Any:
     return made
 
 
-def leaves(prog: DecodedCode, for_idx: int, exit_idx: int) -> bool:
-    """Whether the round of the loop at *for_idx* has an if with an arm that
-    only leaves the loop: a loop short enough to be written out is first
-    tried as one loop, which is kept if that if is on a value known only
-    when the program runs."""
-    return bool(_leaving_ifs(_own(prog).instrs, for_idx, exit_idx))
-
-
 def _leaving_ifs(instrs: Any, for_idx: int, exit_idx: int) -> tuple[int, ...]:
     """The ifs directly in the round of the loop at *for_idx* with an arm
     that only leaves the loop."""
