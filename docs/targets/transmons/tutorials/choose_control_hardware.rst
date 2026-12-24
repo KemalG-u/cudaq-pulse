@@ -223,8 +223,6 @@ large:
 .. code-block:: python
    :class: fragment
 
-   import time
-
    import numpy as np
    import scqubits as scq
    import cudaq_pulse as pulse
@@ -255,17 +253,14 @@ large:
        for q in corners:
            space.add_interaction(check_validity=False, g_strength=0.004, op1=qubits[n_data + a].n_operator, op2=qubits[q].n_operator)
 
-   t = time.perf_counter()
    chip = pulse.QuantumSystem.from_spectrum(space, name="d25", t1_us=100.0, t2_star_us=80.0)
    print(f"{len(chip.physical_qudits)} qudits, {len(chip.couplings)} couplings, every qudit read out: "
          f"{all(q.readout is not None for q in chip.physical_qudits.values())}")
-   print(f"imported in {time.perf_counter() - t:.1f} s")
 
 .. code-block:: text
    :class: output
 
    1249 qudits, 2400 couplings, every qudit read out: True
-   imported in 1.1 s
 
 With this ``chip`` and ``D = 25``, the steps, the kernel and ``layout``
 above, unchanged, give:
@@ -284,13 +279,11 @@ above, unchanged, give:
    drives x4, readout x8, 16-channel: 470 lines, 32 controllers, 512 channels, round 1560 ns
    drives x4, readout x8, 32-channel: 470 lines, 16 controllers, 512 channels, round 1560 ns
 
-On this machine, 100 kept rounds of this program compiled in 5.3 s, a
-Ramsey point on all 1249 qubits in 0.04 s, and 20 layers of random
-single-qubit pulses in 0.9 s. The same patch drawn in Quantum Metal, its
-capacitance tiled from one unit cell's electrostatics
-(:doc:`import_quantum_metal`), imported at distance 17, 577 pockets and
-their readout pads with every coupling above 1 MHz (9543), in 1.4 s, and
-compiled 100 rounds in 1.2 s.
+The same patch drawn in Quantum Metal, its capacitance tiled from one
+unit cell's electrostatics (:doc:`import_quantum_metal`), imports at
+distance 17 as 577 pockets and their readout pads, with every coupling
+above 1 MHz (9543), and its round on each of these layouts is the same
+1560 ns.
 
 Where to go next
 ----------------
