@@ -163,6 +163,16 @@ struct Read {
       if (op.hasAttr("classical.variable") || op.hasAttr("classical.blocking"))
         points.push_back({&op, place, outer, -1, trips,
                           pulse::scheduledStart(&op, first).value_or(-1)});
+      else if (pulse::isLeaveIf(&op)) [[unlikely]]
+        // Once per run of its loop, however many rounds that runs.
+        points.push_back(
+            {&op, place, outer, -1,
+             trips / std::max<int64_t>(
+                         pulse::constantTripCount(
+                             mlir::cast<mlir::scf::ForOp>(op.getParentOp()))
+                             .value_or(1),
+                         1),
+             pulse::scheduledStart(&op, first).value_or(-1)});
       if (timed ||
           mlir::isa<pulse::SyncOp, classical::SubmitOp, classical::WaitOp>(
               op)) {
@@ -224,7 +234,26 @@ cudaq_pulse::TimingRead cudaq_pulse::timingBreaks(mlir::ModuleOp module) {
     int64_t site = classical::intAttr(op, "pulse.break_line", -1);
     int64_t timeline = read.timelineOf(op);
     Key key;
-    if (mlir::isa<pulse::WaitOp>(op)) {
+    if (pulse::isLeaveIf(op)) [[unlikely]] {
+      // A loop left at run time: what follows it starts from 0 (left in
+      // its first round) to the most cycles later (left in its last, or run
+      // to the end of its budget).
+      auto loop = mlir::cast<mlir::scf::ForOp>(op->getParentOp());
+      int64_t trips = pulse::constantTripCount(loop).value_or(1);
+      llvm::ArrayRef<int64_t> periods = pulse::periodCycles(op);
+      int64_t most =
+          periods.empty() ? 0 : times(std::max<int64_t>(trips - 1, 0),
+                                      periods.back());
+      most = std::max(
+          most, classical::intAttr(op, "pulse.run_out_shift", int64_t{0}));
+      // Its bounds: where the shortest run (left at the first round's leave
+      // point) and the longest end.
+      int64_t at = pulse::scheduledStart(op, llvm::SmallVector<int64_t, 2>(
+                                                 pulse::enclosingLoops(op).size(),
+                                                 0))
+                       .value_or(0);
+      key = {"loop_exit", site, -1, "", at, plus(at, most), timeline};
+    } else if (mlir::isa<pulse::WaitOp>(op)) {
       key = {"wait",
              site,
              read.lineOf(op),

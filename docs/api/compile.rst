@@ -74,6 +74,10 @@ for how calling a kernel compiles it and reuses the compilation.
    :members:
    :undoc-members:
 
+.. autoclass:: cudaq_pulse.compiler.Leave
+   :members:
+   :undoc-members:
+
 .. autoclass:: cudaq_pulse.compiler.Acquisition
    :members:
    :undoc-members:

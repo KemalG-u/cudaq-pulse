@@ -74,6 +74,10 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
+#include "cudaq-pulse/Dialect/Pulse/PulseTimingFormat.h"
+#include "mlir/Bytecode/BytecodeOpInterface.h"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIfOp.h.inc"
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
 #define GET_TYPEDEF_CLASSES
@@ -2170,6 +2174,94 @@ constexpr int64_t kMostRegroupedInAll = 16;
 
 /// The carried times after each of a loop's last iterations simulated, up
 /// to the most two runs of kMostRegrouped iterations compare.
+// ── Loops left at run time ──────────────────────────────────────────────
+
+/// The pulse.leave_if directly in the body of `loop`, if it has one.
+static pulse::LeaveIfOp leaveOf(mlir::scf::ForOp loop) {
+  for (mlir::Operation &op : loop.getBody()->without_terminator())
+    if (auto leave = mlir::dyn_cast<pulse::LeaveIfOp>(op))
+      return leave;
+  return {};
+}
+
+/// Whether `leave` runs its loop's budget out instead of leaving it
+/// (loop_exit="run_out"): what follows the loop is then placed after every
+/// round, as for a loop that is not left.
+static bool runsOut(pulse::LeaveIfOp leave) {
+  return leave->hasAttr(pulse::kRunOutAttr);
+}
+
+/// On a pulse.leave_if the schedule placed, for each value its loop carries
+/// in their order: the cycle at which what follows the loop has it, for a
+/// loop left in its first round (the leave point there, and the exit cycles
+/// of the controller of a line; -1 for a value of no time).
+inline constexpr llvm::StringLiteral kLeaveReadyAttr = "pulse.leave_ready";
+/// On a pulse.leave_if the schedule placed: how many cycles later than
+/// placed what follows the loop starts when no round leaves it and it runs
+/// its whole budget.
+inline constexpr llvm::StringLiteral kRunOutShiftAttr = "pulse.run_out_shift";
+
+/// The cycles controller `c` of `module` (-1: the most of any) takes from
+/// the leave point of a loop to its next operation after the loop
+/// (`loop_exit_cycles`), in program cycles.
+static int64_t loopExitCycles(mlir::Operation *within, int64_t c) {
+  auto module = within->getParentOfType<mlir::ModuleOp>();
+  pulse::ControlSystemAttr system =
+      module ? pulse::controlSystemOf(module) : pulse::ControlSystemAttr();
+  if (!system)
+    return 0;
+  int64_t most = 0;
+  for (auto [index, controller] : llvm::enumerate(system.getControllers())) {
+    if (c >= 0 && static_cast<int64_t>(index) != c)
+      continue;
+    int64_t num = controller.getClockRatioNumerator();
+    int64_t den = controller.getClockRatioDenominator();
+    int64_t cycles = controller.getLoopExitCycles();
+    most = std::max(most, (cycles * den + num - 1) / num);
+  }
+  return most;
+}
+
+/// The refusal of a loop left at run time in a place the schedule passes do
+/// not place one yet, or nothing; whether `function` holds such a loop that
+/// is left (not run out) in `kept`.
+static mlir::LogicalResult checkLeaves(mlir::func::FuncOp function,
+                                       const Resources &resources,
+                                       bool withCalls, bool &kept) {
+  kept = false;
+  mlir::WalkResult found = function.walk([&](pulse::LeaveIfOp leave) {
+    auto loop = mlir::cast<mlir::scf::ForOp>(leave->getParentOp());
+    auto refuse = [&](llvm::StringRef where) {
+      leave.emitError("a loop that is left at run time (pulse.leave_if) ")
+          << where << " is not scheduled yet";
+      return mlir::WalkResult::interrupt();
+    };
+    if (loop->getParentOfType<mlir::scf::ForOp>())
+      return refuse("inside another loop");
+    if (loop->getParentOfType<mlir::scf::IfOp>())
+      return refuse("inside an arm of an if");
+    if (loop->getParentOfType<pulse::ScheduleBlockOp>())
+      return refuse("inside a kernel with its own schedule");
+    if (!pulse::constantTripCount(loop))
+      return refuse("with bounds that are not constants");
+    if (runsOut(leave))
+      return mlir::WalkResult::advance();
+    if (resources.enabled)
+      return refuse("under rcp or alap_rcp");
+    if (withCalls && function
+                         .walk([](mlir::Operation *op) {
+                           return op->getName().getStringRef() == "pulse.call"
+                                      ? mlir::WalkResult::interrupt()
+                                      : mlir::WalkResult::advance();
+                         })
+                         .wasInterrupted())
+      return refuse("in a kernel that calls another with pulse.call");
+    kept = true;
+    return mlir::WalkResult::advance();
+  });
+  return mlir::failure(found.wasInterrupted());
+}
+
 class RecentStates {
 public:
   void push(llvm::ArrayRef<int64_t> state) {
@@ -2609,6 +2701,9 @@ public:
   /// (jumpRounds), and the loop to split, and where, whose jump did not
   /// hold: the pass stopped there, so its schedule is not complete.
   bool mayJump = true;
+  /// Whether the region holds a loop that is left at run time
+  /// (pulse.leave_if): see afterLeftLoop.
+  bool leftLoops = false;
   std::optional<Regroup> jumpSplit;
   /// The loops gone through without jumps: a jump in each did not hold, and
   /// no value caught up with another where it failed (jumpSplitAt).
@@ -10382,6 +10477,79 @@ private:
     return mlir::success();
   }
 
+  /// Forward, the place in its round where a loop is left at run time
+  /// (pulse.leave_if): once every value the loop carries is there and its
+  /// flag is known on the controller of each line the loop carries (the
+  /// reader's own feedback latency, and the peer latency to another). Every
+  /// line the loop carries meets there, as at a sync; it takes no time.
+  [[gnu::cold, gnu::noinline]] mlir::LogicalResult
+  forwardLeave(pulse::LeaveIfOp leave) {
+    mlir::Operation *op = leave.getOperation();
+    int64_t t = timelineOf(op);
+    int64_t time = floorOf(t);
+    llvm::SmallVector<int64_t, 4> owners;
+    for (mlir::Value value : leave.getValues()) {
+      if (!isTimedType(value.getType()))
+        continue;
+      time = std::max(time, ready(value));
+      if (isLineType(value.getType()))
+        owners.push_back(controllerOfLine(value));
+    }
+    if (classical)
+      time = std::max(time, ready(leave.getFlag()));
+    if (!armFloors.empty())
+      time = std::max(time, armFloorOf(kAnyOwner));
+    Outcome outcome = outcomeFromLeaves(conditionMeasurements(leave.getFlag()));
+    if (several() && !owners.empty()) {
+      for (auto [reader, at] : outcome)
+        for (int64_t owner : owners)
+          time = std::max(time, at + controllers.extra(reader, owner));
+    } else {
+      time = std::max(time, latestOf(outcome));
+    }
+    for (mlir::Value result : op->getResults())
+      readyAt[result] = time;
+    record(op, time);
+    if (!iteration.empty() && iteration.back() == 0)
+      leaveFirst.try_emplace(op, time);
+    tailNoted = true;
+    tailsEnd = std::max(tailsEnd, time);
+    noteEnd(time, t);
+    return mlir::success();
+  }
+
+  /// Forward, after `loop`, which `leave` leaves at run time: what follows
+  /// it is placed for the loop left in its first round, each value the loop
+  /// gives there at the leave point (and a line the exit cycles of its
+  /// controller later). In a run it starts a whole number of the loop's
+  /// periods later; one that runs out the budget, by the most the values
+  /// are ready later after the last round (kRunOutShiftAttr).
+  [[gnu::cold, gnu::noinline]] void afterLeftLoop(mlir::scf::ForOp loop,
+                                                  pulse::LeaveIfOp leave) {
+    auto found = leaveFirst.find(leave.getOperation());
+    if (found == leaveFirst.end())
+      return;
+    int64_t at = found->second;
+    int64_t most = 0;
+    llvm::SmallVector<int64_t, 4> placed;
+    for (mlir::Value result : loop.getResults()) {
+      if (!isTimedType(result.getType())) {
+        placed.push_back(-1);
+        continue;
+      }
+      int64_t exit = loopExitCycles(
+          loop, isLineType(result.getType()) ? controllerOfLine(result)
+                                             : kAnyOwner);
+      int64_t there = at + exit;
+      most = std::max(most, ready(result) - there);
+      readyAt[result] = there;
+      placed.push_back(there);
+    }
+    mlir::Builder builder(loop.getContext());
+    leave->setAttr(kLeaveReadyAttr, builder.getDenseI64ArrayAttr(placed));
+    leave->setAttr(kRunOutShiftAttr, builder.getI64IntegerAttr(most));
+  }
+
   mlir::LogicalResult forwardOp(mlir::Operation *op) {
     return forwardOpOf<false>(op);
   }
@@ -10549,8 +10717,13 @@ private:
         done = forwardLoop(loop);
       if (!heldPastLoops.empty()) [[unlikely]]
         holdPastLoop(loop);
+      if (leftLoops) [[unlikely]]
+        if (pulse::LeaveIfOp leave = leaveOf(loop); leave && !runsOut(leave))
+          afterLeftLoop(loop, leave);
       return done;
     }
+    if (auto leave = mlir::dyn_cast<pulse::LeaveIfOp>(op)) [[unlikely]]
+      return forwardLeave(leave);
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
       if constexpr (InRound)
         return forwardIfOf<true>(branch);
@@ -15290,6 +15463,9 @@ private:
   llvm::DenseMap<mlir::Operation *, bool> endsKnown;
   /// The names variableWait and heldFor read.
   mlir::StringAttr variableName, holdName;
+  /// Where each pulse.leave_if is placed in its loop's first round
+  /// (forwardLeave).
+  llvm::DenseMap<mlir::Operation *, int64_t> leaveFirst;
   void noteMargin(int64_t margin) {
     for (auto *margins : marginWatch)
       margins->push_back(margin);
@@ -17619,6 +17795,16 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // The rounds gone through: past the first, a loop may have been peeled,
   // split or written out.
   int64_t rounds = 0;
+  // A loop left at run time keeps its rounds as written: none is peeled
+  // off, regrouped, split or written out (a round peeled off has no loop to
+  // leave), so the region is not reshaped where it holds one.
+  bool leftLoops = false;
+  if (pulse::leaveIfVerified()) [[unlikely]]
+    leftLoops = region
+                    .walk([](pulse::LeaveIfOp) {
+                      return mlir::WalkResult::interrupt();
+                    })
+                    .wasInterrupted();
   while (true) {
     ++rounds;
     // Dropped before the round peels or unrolls a loop, which erases ops.
@@ -17640,6 +17826,12 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       next.splitAfterJump = &splitAfterJump;
       next.regroupedBy = regroupedBy;
       next.uncapped = roundUncapped;
+      if (leftLoops) [[unlikely]] {
+        next.leftLoops = true;
+        next.mayRegroup = false;
+        next.mayPeelHead = false;
+        next.mayJump = false;
+      }
       if constexpr (Gridded) {
         for (auto &entry : ownedOriginals)
           next.ownedRegroups.tentative.insert(entry.first);
@@ -18028,6 +18220,14 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
              llvm::none_of(scheduler.covers,
                            [&](const Cover &c) { return c.loop == loop; });
     };
+    if (leftLoops) [[unlikely]]
+      for (NotAffine &problem : problems)
+        if (pulse::LeaveIfOp leave = leaveOf(problem.loop))
+          return leave.emitError(
+              "the rounds of this loop, which is left at run time, are not "
+              "placed alike, and the schedule passes do not take a round "
+              "off a loop that is left at run time; give its rounds the "
+              "same shape, or state their period with round_period");
     for (NotAffine &problem : problems) {
       dropOriginal(problem.loop);
       // A loop whose changes cross: written out (at most 1024 rounds, as
@@ -18779,11 +18979,16 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
   // pulse.call: the pass on the module does (scheduleModule).
   if (!withCalls && mlir::failed(pulse::refuseCalls(function))) [[unlikely]]
     return mlir::failure();
-  // Nor a loop that is left at run time.
-  if (pulse::leaveIfVerified() &&
-      mlir::failed(pulse::refuseLeaveIf(function, "the schedule passes")))
-      [[unlikely]]
-    return mlir::failure();
+  // A loop that is left at run time is placed where the passes place one,
+  // and the function as soon as possible (what follows the loop starts as
+  // soon as it is left).
+  if (pulse::leaveIfVerified()) [[unlikely]] {
+    bool kept = false;
+    if (mlir::failed(checkLeaves(function, resources, withCalls, kept)))
+      return mlir::failure();
+    if (kept)
+      isAlap = false;
+  }
   // Nor, yet, an expectation anywhere but directly in the function.
   if (simulation::loaded()) [[unlikely]]
     if (mlir::failed(prepareStatements(function)))

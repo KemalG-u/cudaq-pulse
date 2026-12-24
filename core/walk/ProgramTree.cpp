@@ -15,6 +15,7 @@
 
 #include "ProgramTree.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/bit.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -688,6 +689,31 @@ private:
                   number(from && to ? std::optional<int64_t>(*to - *from)
                                     : std::nullopt),
                   std::move(shifts), truth(false)));
+      } else if (pulse::isLeaveIf(&op)) [[unlikely]] {
+        // The place a loop is left at run time: its start and shifts, the
+        // lines it carries, the readouts its flag is computed from, and
+        // whether the loop runs its budget out instead of leaving.
+        auto [start, shifts] = timing(op);
+        Ref joined = list(), readouts = list();
+        for (mlir::Value value : op.getOperands().drop_front())
+          if (isLine(value.getType()))
+            append(joined, number(indexOf(value)));
+        llvm::SmallVector<mlir::Value, 4> work{op.getOperand(0)};
+        llvm::SmallPtrSet<mlir::Operation *, 4> seen;
+        while (!work.empty()) {
+          mlir::Operation *def = work.pop_back_val().getDefiningOp();
+          if (!def || def->getNumRegions() != 0 || !seen.insert(def).second)
+            continue;
+          if (pulse::isOneOf<pulse::ReadoutOp, pulse::AcquireOp>(def)) {
+            append(readouts, opNumberOf(*def));
+            continue;
+          }
+          work.append(def->getOperands().begin(), def->getOperands().end());
+        }
+        append(out, tuple(word("leave"), opNumberOf(op), std::move(start),
+                          std::move(shifts), Ref(PyList_AsTuple(joined.get())),
+                          Ref(PyList_AsTuple(readouts.get())),
+                          truth(op.hasAttr(pulse::kRunOutAttr))));
       } else if (mlir::isa<pulse::SyncOp>(op)) {
         Ref joined = list();
         for (mlir::Value line : op.getOperands())

@@ -345,7 +345,8 @@ private:
     if (!start || !duration)
       return fail(op, "operation is not scheduled; schedule the program and "
                       "specialize all numeric values first");
-    occurrence = {op, iteration, *start, *duration, {}};
+    int64_t moved = shifts.empty() ? 0 : shiftOf(op);
+    occurrence = {op, iteration, *start + moved, *duration, {}};
     if (onTimed)
       onTimed(occurrence);
     return true;
@@ -359,9 +360,55 @@ private:
       }
       if (!step(&op))
         return false;
-      if (stopped)
+      if (!shifts.empty() && op.getNumRegions() == 0) [[unlikely]]
+        spread(&op, shiftOf(&op));
+      if (stopped || leaving)
         return true;
     }
+    return true;
+  }
+
+  /// How much later than placed `op` runs on this path: the most any value
+  /// it takes is moved by (what follows a loop left in a later round than
+  /// the first, or one that runs its whole budget).
+  int64_t shiftOf(mlir::Operation *op) const {
+    int64_t most = 0;
+    for (mlir::Value operand : op->getOperands())
+      if (auto found = shifts.find(operand); found != shifts.end())
+        most = std::max(most, found->second);
+    return most;
+  }
+
+  /// Each result of `op` moved by `by`.
+  void spread(mlir::Operation *op, int64_t by) {
+    for (mlir::Value result : op->getResults())
+      if (by > 0)
+        shifts[result] = by;
+      else if (!shifts.empty())
+        shifts.erase(result);
+  }
+
+  /// A pulse.leave_if (`op`, in the body of the loop the walk is in): when
+  /// its flag is set on this path, or not decided yet, the loop is left
+  /// here, its results the values the op takes, and what follows it is
+  /// moved by the rounds the loop ran before this one (it is placed for the
+  /// loop left in its first round). Otherwise the round goes on.
+  [[gnu::noinline]] bool leaveIf(mlir::Operation *op) {
+    mlir::Value flag = op->getOperand(0);
+    size_t known = undecided.size();
+    auto taken = evaluate(flag);
+    if (!taken && undecided.size() == known && !pendingAnswer(flag) &&
+        !waits(flag))
+      return fail(op, "cannot evaluate the flag that leaves this loop from "
+                      "measurement outcomes" +
+                          notComputed(flag));
+    if (taken && *taken == 0.0) {
+      if (!shifts.empty())
+        spread(op, shiftOf(op));
+      carry(op->getOperands().drop_front(), op->getResults());
+      return true;
+    }
+    leaving = op;
     return true;
   }
 
@@ -439,6 +486,8 @@ private:
       // The frame runs at its old frequency until the change: after a wait,
       // that is later than its tone's latest drive.
       if (auto start = scheduledStart(op, iteration)) {
+        if (!shifts.empty()) [[unlikely]]
+          *start += shiftOf(op);
         double changeNs = static_cast<double>(*start) / clockGHz;
         if (changeNs > tone.timeNs) {
           tone.phase += (tone.frequencyHz - tone.frameFrequencyHz) *
@@ -464,6 +513,8 @@ private:
       return forLoop(loop);
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
       return ifOp(branch);
+    if (isLeaveIf(op)) [[unlikely]]
+      return leaveIf(op);
     // Probes and acquisitions, which programs hold rarely: asked of the
     // op's class last, once every common op has been.
     if (isOneOf<ProbeOp>(op)) [[unlikely]] {
@@ -628,19 +679,85 @@ private:
       return fail(loop, "loop bounds are not constants");
     auto yield = loop.getBody()->getTerminator()->getOperands();
     carry(loop.getInitArgs(), loop.getRegionIterArgs());
+    if (!shifts.empty()) [[unlikely]]
+      carryShifts(loop.getInitArgs(), loop.getRegionIterArgs());
     iteration.push_back(0);
     for (int64_t k = 0; k < *trips && !stopped; ++k) {
       iteration.back() = k;
       if (!block(*loop.getBody()))
         return false;
+      if (leaving) [[unlikely]]
+        return leftLoop(loop);
       // The last round's values are the loop's results: a carried name it
       // yields is still what that round read.
-      if (k + 1 < *trips)
+      if (k + 1 < *trips) {
         carry(yield, loop.getRegionIterArgs());
+        if (!shifts.empty()) [[unlikely]]
+          carryShifts(yield, loop.getRegionIterArgs());
+      }
     }
     iteration.pop_back();
     carry(*trips ? yield : loop.getInitArgs(), loop.getResults());
+    if (!shifts.empty() || leaveIfVerified()) [[unlikely]]
+      ranOut(loop, *trips ? yield : loop.getInitArgs());
     return true;
+  }
+
+  /// Each of `to` moved as its value of `from` is.
+  void carryShifts(mlir::ValueRange from, mlir::ValueRange to) {
+    llvm::SmallVector<int64_t, 4> by;
+    for (mlir::Value source : from) {
+      auto found = shifts.find(source);
+      by.push_back(found == shifts.end() ? 0 : found->second);
+    }
+    for (auto [target, moved] : llvm::zip(to, by))
+      if (moved > 0)
+        shifts[target] = moved;
+      else
+        shifts.erase(target);
+  }
+
+  /// `loop`, left in the round the walk is in at `leaving`: its results are the values the
+  /// leave point takes, moved by the rounds before (the leave point's start
+  /// in this round, against its start in the first).
+  [[gnu::noinline]] bool leftLoop(mlir::scf::ForOp loop) {
+    mlir::Operation *leave = leaving;
+    leaving = nullptr;
+    int64_t by = shifts.empty() ? 0 : shiftOf(leave);
+    auto here = scheduledStart(leave, iteration);
+    llvm::SmallVector<int64_t, 1> first(iteration.size(), 0);
+    auto there = scheduledStart(leave, first);
+    if (here && there)
+      by += *here - *there;
+    iteration.pop_back();
+    carry(leave->getOperands().drop_front(), loop.getResults());
+    for (mlir::Value result : loop.getResults())
+      if (by > 0)
+        shifts[result] = by;
+      else if (!shifts.empty())
+        shifts.erase(result);
+    return true;
+  }
+
+  /// `loop`, which ran all its rounds: its results moved as the values it
+  /// gives are, and, where it holds a leave point no round took, by the
+  /// cycles the schedule gives a loop that runs its budget out
+  /// (pulse.run_out_shift).
+  [[gnu::noinline]] void ranOut(mlir::scf::ForOp loop, mlir::ValueRange given) {
+    carryShifts(given, loop.getResults());
+    mlir::Operation *leave = nullptr;
+    for (mlir::Operation &op : loop.getBody()->without_terminator())
+      if (isLeaveIf(&op)) {
+        leave = &op;
+        break;
+      }
+    if (!leave)
+      return;
+    auto extra = leave->getAttrOfType<mlir::IntegerAttr>("pulse.run_out_shift");
+    if (!extra || extra.getInt() <= 0)
+      return;
+    for (mlir::Value result : loop.getResults())
+      shifts[result] += extra.getInt();
   }
 
   /// Whether `value` is computed from an answer of a classical call that no
@@ -849,6 +966,8 @@ private:
     if (!block(arm))
       return false;
     carry(arm.getTerminator()->getOperands(), branch.getResults());
+    if (!shifts.empty()) [[unlikely]]
+      carryShifts(arm.getTerminator()->getOperands(), branch.getResults());
     return true;
   }
 
@@ -868,6 +987,12 @@ private:
   llvm::DenseMap<mlir::Value, double> bits;
   std::vector<int64_t> iteration;
   bool stopped = false;
+  /// The leave point the walk took in the round it is in, until its loop
+  /// ends there.
+  mlir::Operation *leaving = nullptr;
+  /// How much later than placed each value is on this path (none: not
+  /// moved): what follows a loop left at run time, see leaveIf.
+  llvm::DenseMap<mlir::Value, int64_t> shifts;
 
   friend class BitWalker;
   void reportBit(mlir::Value target, double bit);

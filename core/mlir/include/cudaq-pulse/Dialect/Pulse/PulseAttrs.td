@@ -186,6 +186,9 @@ def ControllerAttr : AttrDef<PulseDialect, "Controller"> {
     - `blocks_on_calls`: it plays nothing while one of its classical calls is
       out.
     - `max_duration_cycles`: scheduling fails if the program is longer.
+    - `loop_exit_cycles`: from the place in a round where a loop is left at
+      run time until its next operation after the loop, when it leaves one
+      (default 0).
 
     On a control system of several controllers, in program cycles, the
     outcome of a readout on controller `r` is usable on `r`
@@ -217,7 +220,8 @@ def ControllerAttr : AttrDef<PulseDialect, "Controller"> {
     "int64_t":$start_uncertainty_cycles,
     "bool":$persistent_frames,
     "bool":$blocks_on_calls,
-    "int64_t":$max_duration_cycles
+    "int64_t":$max_duration_cycles,
+    "int64_t":$loop_exit_cycles
   );
   let hasCustomAssemblyFormat = 1;
   let genVerifyDecl = 1;

@@ -1533,6 +1533,11 @@ class Controller:
     operation and the readouts. A drive line's ``feedback_from``
     (``DriveLine``) limits which readout lines its branches read.
     ``as_dict()`` and a system file hold it; no export lists it.
+    ``loop_exit_cycles``: on a controller that supports ``"loop_exit"``, the
+    cycles from the place a loop is left (a ``break`` on a value known only
+    while the QPU runs) to the first operation after the loop, on each line
+    the loop holds (0 by default). ``as_dict()`` and a system file hold it
+    when it is stated; no export lists it.
     """
 
     clock_ghz: float | None = None
@@ -1576,6 +1581,7 @@ class Controller:
     max_line_instructions: Mapping[str, int] = field(default_factory=dict)
     max_condition_readouts: int | None = None
     fine_delay_step_ns: float | Time = 0.0
+    loop_exit_cycles: int = 0
 
     if TYPE_CHECKING:
         # peer_latency_cycles as an outcome counts it: 0 where none is stated.
@@ -1630,7 +1636,7 @@ class Controller:
             "processors",
         )
         # The fields __hash__ reads: all but the backend.
-        _hashed = tuple(name for name in _exported if name != "backend")
+        _hashed = (*(name for name in _exported if name != "backend"), "loop_exit_cycles")
 
     # Not a field: a controller that has coupling lines is of a class made
     # from this one, which holds them (see with_coupling_lines), and
@@ -1819,6 +1825,10 @@ class Controller:
         if self.fine_delay_step_ns:
             # In no export: the compiler rounds each line's fine delay by it.
             data["fine_delay_step_ns"] = self.fine_delay_step_ns
+        if self.loop_exit_cycles:
+            # In no export: the compiler places what follows a loop that is
+            # left at run time by it.
+            data["loop_exit_cycles"] = self.loop_exit_cycles
         if _Line._named and (self.drive_lines or self.readout_lines):
             # Lines with a name, transition, Rabi scale or calibrations
             # (_named_lines) write them here, never in the exports.
@@ -2642,6 +2652,8 @@ class ControlSystem:
                 fields.append(f"start_uncertainty_cycles = {uncertainty}")
             if controller.blocks_on_calls:
                 fields.append("blocks_on_calls")
+            if controller.loop_exit_cycles:
+                fields.append(f"loop_exit_cycles = {controller.loop_exit_cycles}")
             if max_duration_cycles is not None:
                 fields.append(f"max_duration_cycles = {int(max_duration_cycles)}")
             entries.append(f"#pulse.controller<{', '.join(fields)}>")
@@ -3338,7 +3350,9 @@ class ControlSystem:
 
         def where(event: Mapping[str, Any]) -> str:
             text = f"the {event['kind']}"
-            if event["kind"] in _NEEDS:
+            if event["kind"] == "leave":
+                text = "the loop left at run time (a break on a readout)"
+            elif event["kind"] in _NEEDS:
                 text += f" on line {event['line']} (qudit {event['qudit']})"
             elif event["kind"] in ("submit", "answer"):
                 # As the kernel calls the function, not the version of it
@@ -3366,7 +3380,11 @@ class ControlSystem:
             )
             needs = f"{label}: {where(event)} needs {capability!r}"
             lacks = (
-                f"{needs}, which the one Controller compile() was given does not support; "
+                f"{needs}, which the controller does not support: it cannot leave a counted "
+                'loop early; compile with loop_exit="run_out" to run the rounds that remain as '
+                "waits, so the program always lasts its whole budget"
+                if capability == "loop_exit"
+                else f"{needs}, which the one Controller compile() was given does not support; "
                 f"write that part of the program without {capability!r}, or {_DESCRIBE}"
                 if getattr(self._machine, "_bare", False)
                 else f"{needs}, which the controller does not support; run that part of the "
@@ -3408,6 +3426,16 @@ class ControlSystem:
             elif kind == "sync":
                 for index in _known(owners[line] for line in event["lines"]):
                     need(index, "sync", event)
+            elif kind == "leave":
+                # Each controller of a line the loop holds leaves it, on an
+                # outcome its reader forwards to the others.
+                leaving = _known(owners[line] for line in event["lines"])
+                for index in leaving:
+                    need(index, "loop_exit", event)
+                for ref in event["readouts"]:
+                    source = owner(events[ref])
+                    if source is not None and any(i != source for i in leaving):
+                        need(source, "forward_outcome", events[ref])
         for event in events:
             kind = event["kind"]
             if kind == "submit" or kind == "answer":

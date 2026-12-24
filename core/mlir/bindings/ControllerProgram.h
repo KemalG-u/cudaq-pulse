@@ -2005,6 +2005,49 @@ struct ControllerWalk : ControllerExpressions {
     r.joined = std::move(lines);
   }
 
+  /// The place a loop is left at run time (pulse.leave_if): the lines it
+  /// carries, which meet there as at a sync, and the readout records its
+  /// flag is computed from.
+  [[gnu::cold, gnu::noinline]] void leave(mlir::Operation *op) {
+    std::vector<int64_t> lines, readouts, answers;
+    for (mlir::Value value : op->getOperands().drop_front()) {
+      if (!mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(
+              value.getType()))
+        continue;
+      mlir::Operation *allocation = trace(value);
+      if (auto at = lineIndex.find(allocation);
+          allocation && at != lineIndex.end() &&
+          !llvm::is_contained(lines, at->second))
+        lines.push_back(at->second);
+    }
+    inputs(op->getOperand(0), readouts, answers);
+    ControllerRecord &r = record("leave", op);
+    r.start = pulse::scheduledStart(op, iteration);
+    r.duration = r.start ? std::optional<int64_t>(0) : std::nullopt;
+    r.joined = std::move(lines);
+    r.refs = std::move(readouts);
+  }
+
+  /// After `loop`, which is left at run time: each line it carries has
+  /// reached where the schedule placed what follows it, for the loop left
+  /// in its first round (pulse.leave_ready on its leave point).
+  [[gnu::cold, gnu::noinline]] void afterLeft(mlir::scf::ForOp loop) {
+    for (mlir::Operation &inner : loop.getBody()->without_terminator()) {
+      if (!pulse::isLeaveIf(&inner))
+        continue;
+      auto ready =
+          inner.getAttrOfType<mlir::DenseI64ArrayAttr>("pulse.leave_ready");
+      if (!ready)
+        return;
+      for (auto [result, at] :
+           llvm::zip(loop.getResults(), ready.asArrayRef()))
+        if (at >= 0)
+          if (mlir::Operation *allocation = trace(result))
+            setReached(allocation, at);
+      return;
+    }
+  }
+
   /// A submission (with the readout records whose measurements it sends) or
   /// the wait for its answer, on its link.
   void call(mlir::Operation *op) {
@@ -2151,6 +2194,12 @@ struct ControllerWalk : ControllerExpressions {
         lastIteration(ids, sizes);
       if (loop->hasAttr("pulse.exit_updates"))
         listedUpdates(loop, "pulse.exit_updates");
+      if (pulse::leaveIfVerified()) [[unlikely]]
+        afterLeft(loop);
+      return;
+    }
+    if (pulse::isLeaveIf(op)) [[unlikely]] {
+      leave(op);
       return;
     }
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
@@ -4969,7 +5018,7 @@ private:
 
   nb::dict common(const ControllerRecord &r, size_t index) {
     nb::dict event;
-    bool sync = isKind(r.kind, "sync");
+    bool sync = isKind(r.kind, "sync") || isKind(r.kind, "leave");
     bool loop = isKind(r.kind, "loop");
     bool call = (r.kind[0] == 's' && !sync) || r.kind[0] == 'a';
     if (!compact)
@@ -5143,6 +5192,9 @@ private:
       frame(r, event);
     } else if (isKind(r.kind, "sync")) {
       put(event, key.lines, ints(r.joined));
+    } else if (isKind(r.kind, "leave")) [[unlikely]] {
+      put(event, key.lines, ints(r.joined));
+      put(event, nb::str("readouts").ptr(), ints(r.refs));
     } else if (r.kind[0] == 's' || r.kind[0] == 'a') {
       put(event, key.link, integer(r.line));
       if (r.qudit >= 0)

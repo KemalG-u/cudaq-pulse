@@ -438,7 +438,8 @@ LogicalResult ControllerAttr::verify(
     int64_t feedbackLatencyCycles, int64_t peerLatencyCycles,
     ArrayRef<std::pair<int64_t, int64_t>> peerLatencyByController,
     bool peerLatencyStated, int64_t startUncertaintyCycles,
-    bool persistentFrames, bool blocksOnCalls, int64_t maxDurationCycles) {
+    bool persistentFrames, bool blocksOnCalls, int64_t maxDurationCycles,
+    int64_t loopExitCycles) {
   if (gridCycles < 1)
     return emitError() << "grid_cycles is 1 or more, got " << gridCycles;
   if (clockRatioNumerator < 1 || clockRatioDenominator < 1)
@@ -452,7 +453,8 @@ LogicalResult ControllerAttr::verify(
                                       feedbackLatencyCycles},
         {"peer_latency_cycles", peerLatencyCycles},
         {"start_uncertainty_cycles", startUncertaintyCycles},
-        {"max_duration_cycles", maxDurationCycles}})
+        {"max_duration_cycles", maxDurationCycles},
+        {"loop_exit_cycles", loopExitCycles}})
     if (cycles < 0)
       return emitError() << name << " is 0 or more, got " << cycles;
   if (!peerLatencyByController.empty() &&
@@ -478,7 +480,7 @@ LogicalResult ControllerAttr::verify(
 // #pulse.controller<clock_ratio = 3/5, peer_latency_cycles = {1 = 10}>
 Attribute ControllerAttr::parse(AsmParser &parser, Type) {
   int64_t grid = 1, numerator = 1, denominator = 1, feedback = 0, peer = 0,
-          uncertainty = 0, budget = 0;
+          uncertainty = 0, budget = 0, exit = 0;
   SmallVector<std::pair<int64_t, int64_t>> peers;
   bool persistent = false, blocks = false, stated = false;
   FieldParser fields{parser, "controller"};
@@ -522,12 +524,13 @@ Attribute ControllerAttr::parse(AsmParser &parser, Type) {
               {"start_uncertainty_cycles",
                [&] { return fields.integer(uncertainty); }},
               {"max_duration_cycles", [&] { return fields.integer(budget); }},
+              {"loop_exit_cycles", [&] { return fields.integer(exit); }},
           },
           {{"persistent_frames", &persistent}, {"blocks_on_calls", &blocks}}))
     return {};
   return parser.getChecked<ControllerAttr>(
       parser.getContext(), grid, numerator, denominator, feedback, peer, peers,
-      stated, uncertainty, persistent, blocks, budget);
+      stated, uncertainty, persistent, blocks, budget, exit);
 }
 
 void ControllerAttr::print(AsmPrinter &printer) const {
@@ -558,6 +561,8 @@ void ControllerAttr::print(AsmPrinter &printer) const {
   fields.flag("blocks_on_calls", getBlocksOnCalls());
   if (getMaxDurationCycles() != 0)
     fields.integer("max_duration_cycles", getMaxDurationCycles());
+  if (getLoopExitCycles() != 0)
+    fields.integer("loop_exit_cycles", getLoopExitCycles());
   printer << '>';
 }
 

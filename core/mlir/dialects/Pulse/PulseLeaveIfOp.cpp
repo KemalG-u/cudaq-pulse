@@ -27,6 +27,25 @@ namespace pulse {
 
 std::atomic<bool> detail::leaveIfVerified{false};
 
+std::optional<int64_t> LeaveIfTiming::getStartCycles() const {
+  return mlir::cast<LeaveIfOp>(op).getStartCycles();
+}
+std::optional<int64_t> LeaveIfTiming::getDurationCycles() const {
+  return mlir::cast<LeaveIfOp>(op).getDurationCycles();
+}
+llvm::ArrayRef<int64_t> LeaveIfTiming::getPeriodCycles() const {
+  return mlir::cast<LeaveIfOp>(op).getPeriodCycles();
+}
+void LeaveIfTiming::setStartCycles(std::optional<int64_t> start) const {
+  mlir::cast<LeaveIfOp>(op).setStartCycles(start);
+}
+void LeaveIfTiming::setDurationCycles(std::optional<int64_t> duration) const {
+  mlir::cast<LeaveIfOp>(op).setDurationCycles(duration);
+}
+void LeaveIfTiming::setPeriodCycles(llvm::ArrayRef<int64_t> periods) const {
+  mlir::cast<LeaveIfOp>(op).setPeriodCycles(periods);
+}
+
 /// The types of the values a pulse.leave_if takes, written once: its
 /// results have the same types. Nothing is written for a loop that carries
 /// no value.

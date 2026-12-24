@@ -32,7 +32,9 @@ class Capability(enum.StrEnum):
     a rolled loop unrolled, so each iteration counts against its
     ``max_pulses``. Unrolling does not change its waveform memory: a
     waveform is stored once per shape however often it plays, so only the
-    pulse count goes up.
+    pulse count goes up. ``loop_exit``: leave a counted loop before its
+    last round, at a ``break`` on a value known only while the QPU runs; a
+    controller without it needs ``loop_exit=`` on the compilation.
     """
 
     PLAY = "play"
@@ -46,3 +48,4 @@ class Capability(enum.StrEnum):
     RUNTIME_PHASE = "runtime_phase"
     FORWARD_OUTCOME = "forward_outcome"
     LOOP = "loop"
+    LOOP_EXIT = "loop_exit"

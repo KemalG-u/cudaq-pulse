@@ -1354,13 +1354,6 @@ struct PulseToQOpPass
       module.emitError("no @main function found");
       return signalPassFailure();
     }
-    // A loop that is left at run time is not walked yet.
-    if (pulse::leaveIfVerified() &&
-        failed(pulse::refuseLeaveIf(
-            module, "the lowering to the simulator (pulse-to-qop)")))
-        [[unlikely]]
-      return signalPassFailure();
-
     const double clockGHz = pulse::clockGHz(module);
 
     const pulse::LineGrid lineGrid(module);

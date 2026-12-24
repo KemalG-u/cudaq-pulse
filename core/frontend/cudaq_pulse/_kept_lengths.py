@@ -321,6 +321,7 @@ _VALUE_FREE = frozenset(
         "readout_lines",
         "peer_latency_cycles",
         "clock_skew_cycles",
+        "loop_exit_cycles",
         "backend",
         "model",
         "version",

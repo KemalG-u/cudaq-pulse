@@ -6818,6 +6818,20 @@ public:
   /// Whether the module plays a pulse.probe, whose pulse.acquire windows the
   /// controller exports do not carry: a backend reads it through the walk.
   /// Asked once per version of the module: an export asks it every time.
+  /// Whether the program leaves a loop at run time (a pulse.leave_if):
+  /// asked only in a process that has verified one.
+  bool leaves_loops() {
+    if (!pulse::leaveIfVerified())
+      return false;
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    return module_
+        ->walk([](mlir::Operation *op) {
+          return pulse::isLeaveIf(op) ? mlir::WalkResult::interrupt()
+                                      : mlir::WalkResult::advance();
+        })
+        .wasInterrupted();
+  }
+
   bool holds_probes() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     uint64_t version = version_.load();
@@ -9949,16 +9963,18 @@ public:
   /// trips (-1 when not a constant), the period it states (0: none), where
   /// its first round starts (-1: nothing in it runs), the cycles between
   /// the starts of its rounds as scheduled, the cycles one round spans, the
-  /// row of the loop around it (-1: none), and the file and line of its
-  /// place ("" and 0: none). Each op is read where the schedule passes
-  /// shaped it, before line delays (pulse::readLoopRounds). Each loop's body
-  /// is read once, in its first round, however often it runs.
+  /// row of the loop around it (-1: none), the file and line of its
+  /// place ("" and 0: none), and for a loop left at run time the cycles
+  /// from its first round's start to the place it is left (-1: none). Each
+  /// op is read where the schedule passes shaped it, before line delays
+  /// (pulse::readLoopRounds). Each loop's body is read once, in its first
+  /// round, however often it runs.
   std::vector<std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
-                         std::string, int64_t>>
+                         std::string, int64_t, int64_t>>
   loop_timings() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     std::vector<std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
-                           std::string, int64_t>>
+                           std::string, int64_t, int64_t>>
         rows;
     llvm::DenseMap<mlir::Operation *, int64_t> rowOf;
     pulse::readLoopRounds(*module_, [&](mlir::scf::ForOp loop, int64_t first,
@@ -9980,8 +9996,19 @@ public:
         file = place.getFilename().str();
         line = place.getLine();
       }
+      int64_t left = -1;
+      if (pulse::leaveIfVerified()) [[unlikely]]
+        for (mlir::Operation &inner : loop.getBody()->without_terminator())
+          if (pulse::isLeaveIf(&inner)) {
+            llvm::SmallVector<int64_t, 2> round(
+                pulse::enclosingLoops(&inner).size(), 0);
+            if (auto at = pulse::scheduledStart(&inner, round); at && first >= 0)
+              left = *at - first;
+            break;
+          }
       rows.emplace_back(pulse::constantTripCount(loop).value_or(-1), stated,
-                        first, repeat, span, parent, std::move(file), line);
+                        first, repeat, span, parent, std::move(file), line,
+                        left);
     });
     return rows;
   }
@@ -18223,6 +18250,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "argument sets it and drops what the walks kept")
       .def("rolled_walks", &PulseModule::rolled_walks,
            "How many rolled walks of controller_program() the module made")
+      .def("leaves_loops", &PulseModule::leaves_loops,
+           "Whether the module leaves a loop at run time (pulse.leave_if)")
       .def("holds_probes", &PulseModule::holds_probes,
            "Whether the module plays a pulse.probe (the controller exports "
            "do not carry its acquisitions)")

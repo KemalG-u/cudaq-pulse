@@ -520,6 +520,14 @@ def left_tracer(base: Any) -> Any:
     return made
 
 
+def leaves(prog: DecodedCode, for_idx: int, exit_idx: int) -> bool:
+    """Whether the round of the loop at *for_idx* has an if with an arm that
+    only leaves the loop: a loop short enough to be written out is first
+    tried as one loop, which is kept if that if is on a value known only
+    when the program runs."""
+    return bool(_leaving_ifs(_own(prog).instrs, for_idx, exit_idx))
+
+
 def _leaving_ifs(instrs: Any, for_idx: int, exit_idx: int) -> tuple[int, ...]:
     """The ifs directly in the round of the loop at *for_idx* with an arm
     that only leaves the loop."""
@@ -653,7 +661,7 @@ def _kept_or_refused(
     # the loop is told that first.
     if not _keeps(builder):
         loop_exit = _choice(builder)
-        if loop_exit != "run_out":
+        if loop_exit == "host":
             return _refused(prog, branch, loop_exit)
     if (
         loop is not None
@@ -984,7 +992,7 @@ class _Left:
         # What the compilation says to do with the loop.
         loop_exit = _choice(builder)
         run_out = loop_exit == "run_out"
-        if not (run_out or _keeps(builder)):
+        if loop_exit == "host" and not _keeps(builder):
             raise _refused(own, index, loop_exit)
         go_on = index + 1 if leaves_on_jump else target
         # The loop is left when the condition holds, or when it does not.

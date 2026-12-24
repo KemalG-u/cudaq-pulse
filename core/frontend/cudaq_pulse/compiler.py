@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from ._classical_report import ClassicalCall as ClassicalCall
     from ._detail import Acquisition as Acquisition
     from ._detail import Detail as Detail
+    from ._detail import Leave as Leave
     from ._detail import Pulse as Pulse
     from ._detail import ToneChange as ToneChange
     from ._detail import Wait as Wait
@@ -186,6 +187,12 @@ class _Module(ModuleType):
         from ._detail import ToneChange
 
         return ToneChange
+
+    @property
+    def Leave(self) -> type[Leave]:  # noqa: N802
+        from ._detail import Leave
+
+        return Leave
 
     @property
     def Acquisition(self) -> type[Acquisition]:  # noqa: N802

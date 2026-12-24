@@ -2024,7 +2024,8 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
           llvm::ArrayRef<std::pair<int64_t, int64_t>>(),
           /*peer_latency_stated=*/false, controller.getStartUncertaintyCycles(),
           persistent,
-          /*blocks_on_calls=*/false, /*max_duration_cycles=*/0));
+          /*blocks_on_calls=*/false, /*max_duration_cycles=*/0,
+          /*loop_exit_cycles=*/0));
   size_t rank = 0;
   mlir::IRMapping mapping;
   unsigned number = 0;
@@ -2059,7 +2060,8 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
             /*peer_latency_cycles=*/0,
             llvm::ArrayRef<std::pair<int64_t, int64_t>>(),
             /*peer_latency_stated=*/false, /*start_uncertainty_cycles=*/0,
-            persistent, /*blocks_on_calls=*/false, /*max_duration_cycles=*/0));
+            persistent, /*blocks_on_calls=*/false, /*max_duration_cycles=*/0,
+          /*loop_exit_cycles=*/0));
       }
       mlir::OperationState qudit(loc, "pulse.qudit_alloc");
       qudit.addAttribute("qudit", mlir::IntegerAttr::get(i64, qudits++));
@@ -2102,7 +2104,8 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
           /*peer_latency_cycles=*/0,
           llvm::ArrayRef<std::pair<int64_t, int64_t>>(),
           /*peer_latency_stated=*/false, /*start_uncertainty_cycles=*/0,
-          persistent, /*blocks_on_calls=*/false, /*max_duration_cycles=*/0));
+          persistent, /*blocks_on_calls=*/false, /*max_duration_cycles=*/0,
+          /*loop_exit_cycles=*/0));
     }
     mlir::Operation *acquired = acquire(drive, type);
     mapping.map(parameter, acquired->getResult(0));

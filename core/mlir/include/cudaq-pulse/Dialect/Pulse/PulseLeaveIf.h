@@ -6,10 +6,13 @@
 
 #pragma once
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
 #include "mlir/IR/Operation.h"
 
 #include <atomic>
+#include <cstdint>
+#include <optional>
 
 namespace pulse {
 
@@ -30,6 +33,24 @@ inline bool leaveIfVerified() {
 /// Refuses the first pulse.leave_if in `scope`, an error at the op that
 /// names `who` (the pass or function that does not take it).
 mlir::LogicalResult refuseLeaveIf(mlir::Operation *scope, llvm::StringRef who);
+
+/// The timing properties of a pulse.leave_if, whose class only a few files
+/// declare (it is generated on its own): what withTiming hands code that
+/// reads or writes the timing of any timed op.
+struct LeaveIfTiming {
+  mlir::Operation *op;
+  std::optional<int64_t> getStartCycles() const;
+  std::optional<int64_t> getDurationCycles() const;
+  llvm::ArrayRef<int64_t> getPeriodCycles() const;
+  void setStartCycles(std::optional<int64_t> start) const;
+  void setDurationCycles(std::optional<int64_t> duration) const;
+  void setPeriodCycles(llvm::ArrayRef<int64_t> periods) const;
+};
+
+/// Whether `op` is a pulse.leave_if (asked once one has been verified).
+inline bool isLeaveIf(mlir::Operation *op) {
+  return leaveIfVerified() && op->getName().getStringRef() == "pulse.leave_if";
+}
 
 /// On an scf.for that pulse-run-out-loops made of a loop that is left at
 /// run time: it runs its whole budget, and the last value it carries is the

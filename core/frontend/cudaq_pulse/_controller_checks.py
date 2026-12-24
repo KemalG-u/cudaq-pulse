@@ -364,6 +364,7 @@ CHECKS: tuple[_Check, ...] = (
     _Check("update_buses", _update_buses),
     _Check("peer_latency_cycles", _peer_latency),
     _Check("clock_skew_cycles", _skew),
+    _Check("loop_exit_cycles", _whole_cycles("loop_exit_cycles")),
     _Check("supports", _supports, each=_capability),
     _Check("backend", _backend),
     _Check("model", _text("model")),

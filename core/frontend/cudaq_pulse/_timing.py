@@ -36,7 +36,12 @@ class TimingBreak:
     ``cause`` is ``"wait"``, a wait whose length is an answer of a classical
     call, on line ``wait_line`` with ``bounds_cycles`` its lowest and highest
     length (``None``: no highest); or ``"answer"``, an answer waited for as
-    long as it takes. ``function`` is the classical function whose answer
+    long as it takes; or ``"loop_exit"``, a loop left at run time (a
+    ``break`` on a readout), placed for the loop left at the first round's
+    leave point: ``bounds_cycles`` are where its shortest run (left there)
+    and its longest (left in its last round, or run to the end of its
+    budget) end, and ``trips`` counts the loop's own runs. ``function`` is
+    the classical function whose answer
     decides it, as the kernel calls it (empty for a length taken from a
     value carried around a loop). ``source_file`` and ``source_line`` are the
     kernel line (``None`` and 0 where the program does not know it: one read
@@ -100,7 +105,9 @@ class LoopTiming:
     ``None``: its rounds repeat at the period the schedule found for them.
     ``source_file`` and ``source_line`` are the kernel line that states the
     period (``None`` and 0 where the program does not know one: a loop that
-    states none, or a program read from MLIR text).
+    states none, or a program read from MLIR text). ``leave_cycles``: for a
+    loop left at run time (a ``break`` on a readout), the cycles from the
+    start of a round to the place it is left; ``None`` for any other loop.
     """
 
     source_file: str | None
@@ -108,6 +115,7 @@ class LoopTiming:
     trips: int
     period_cycles: int | None
     held_cycles: int
+    leave_cycles: int | None = None
 
 
 class Timing:
@@ -195,12 +203,23 @@ class Timing:
             first = min(point.first_cycles for point in self.breaks)
             points = "1 point" if len(self.breaks) == 1 else f"{len(self.breaks)} points"
             out.append(f"elastic: timing can move at {points}; exact up to cycle {first}")
+        # The loops left at run time, in program order as their breaks are.
+        exits = iter([loop for loop in self.loops if loop.leave_cycles is not None])
         for point in self.breaks:
             where = "(no kernel line)"
             if point.source_file is not None:
                 where = f"{os.path.basename(point.source_file)}:{point.source_line}"
             source = f"an answer of {point.function}" if point.function else "an answer"
-            if point.cause == "wait":
+            if point.cause == "loop_exit":
+                assert point.bounds_cycles is not None
+                left = next(exits, None)
+                rounds = (
+                    f": 1 to {left.trips} rounds, left {left.leave_cycles} cycles into a round"
+                    if left is not None and left.trips > 0
+                    else ""
+                )
+                out.append(f"  {where}  loop left at run time{rounds}")
+            elif point.cause == "wait":
                 assert point.bounds_cycles is not None
                 lowest, highest = point.bounds_cycles
                 within = f"{lowest} cycles or more"
@@ -292,6 +311,24 @@ def report(program: ScheduledKernel) -> Timing:
             file = None
         top = None if highest < 0 else highest
         wait = kind == "wait"
+        if kind == "loop_exit":
+            breaks.append(
+                TimingBreak(
+                    cause=kind,
+                    source_file=file,
+                    source_line=line if file is not None else 0,
+                    function="",
+                    wait_line=None,
+                    bounds_cycles=(lowest, highest),
+                    shift_cycles=(0, highest - lowest),
+                    held_lines=tuple(held),
+                    free_lines=tuple(free),
+                    trips=trips,
+                    first_cycles=start,
+                )
+            )
+            moves.append(tuple(moved))
+            continue
         breaks.append(
             TimingBreak(
                 cause=kind,
@@ -317,7 +354,7 @@ def report(program: ScheduledKernel) -> Timing:
     with program._lock:
         found_loops = module.loop_timings()
     loops = []
-    for trips, stated, _, _, held, _, file, line in found_loops:
+    for trips, stated, _, _, held, _, file, line, left in found_loops:
         # A place of a module read from MLIR text is no kernel line.
         known = bool(file) and file != "-" and line > 0
         loops.append(
@@ -327,6 +364,7 @@ def report(program: ScheduledKernel) -> Timing:
                 trips=trips,
                 period_cycles=stated or None,
                 held_cycles=held,
+                leave_cycles=None if left < 0 else left,
             )
         )
     return Timing(

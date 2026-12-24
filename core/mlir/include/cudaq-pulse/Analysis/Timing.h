@@ -12,6 +12,7 @@
 // Include after the Pulse and Classical dialect op headers.
 
 #include "cudaq-pulse/Analysis/Variant.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 
 // Included once per variant (see Variant.h).
 #if PULSE_COUPLED == 0
@@ -157,6 +158,8 @@ inline R withTiming(mlir::Operation *op, R otherwise, Fn &&fn) {
   if (id == mlir::TypeID::get<ProbeOp>()) [[unlikely]]
     return fn(ProbeOp(op));
 #undef PULSE_TIMED_AS
+  if (isLeaveIf(op)) [[unlikely]]
+    return fn(LeaveIfTiming{op});
   return otherwise;
 }
 

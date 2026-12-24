@@ -3505,10 +3505,21 @@ class PulseIREmitter:
         if count > threshold:
             return False
         calls = 0
+        branches = False
         for op, _ in prog.instrs[for_idx + 1 : exit_idx]:
             if op is CALL or op is bc.CALL_KW or op is bc.CALL_EX:
                 calls += 1
-        return count * max(calls, 1) <= threshold
+            elif op is JUMP_IF_FALSE or op is JUMP_IF_TRUE:
+                branches = True
+        if count * max(calls, 1) > threshold:
+            return False
+        if branches:
+            # A loop with a break is tried as one loop first: one left on a
+            # value known only when the program runs is kept one loop.
+            from ._loop_exit import leaves
+
+            return not leaves(prog, for_idx, exit_idx)
+        return True
 
     # Remember what *obj* held before a rolled body or branch arm changed it.
     # A rolled body's trace stops instead before it changes another object in

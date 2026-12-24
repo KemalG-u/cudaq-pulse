@@ -1557,6 +1557,13 @@ def export(
             "backend reads such a program through the walk (the program tree "
             "and Program.detail)"
         )
+    if lowered._module.leaves_loops():
+        raise UnsupportedError(
+            "this program leaves a loop at run time (a break on a readout), which the "
+            "controller export does not carry: no event of format /1 or /2 says where a "
+            "loop is left; a backend reads such a program through the walk (the program "
+            'tree and Program.detail), or compile with loop_exit="run_out"'
+        )
     program = _export(lowered, sample_rate_ghz, controller, version)
     if lowered._role is None or lowered._role.slots == 0:
         _native_frequencies(program, lowered.quantum_system)

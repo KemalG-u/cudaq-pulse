@@ -27,7 +27,7 @@ __tracebackhide__ = _hide
 if TYPE_CHECKING:
     from .compiler import ScheduledKernel
 
-__all__ = ["Acquisition", "Detail", "Pulse", "ToneChange", "Wait"]
+__all__ = ["Acquisition", "Detail", "Leave", "Pulse", "ToneChange", "Wait"]
 
 
 @dataclass(frozen=True)
@@ -67,6 +67,26 @@ class Wait:
     duration_cycles: int
     iteration: tuple[int, ...]
     conditions: tuple[Mapping[str, Any], ...]
+
+
+@dataclass(frozen=True)
+class Leave:
+    """The place in a round of a loop where the loop is left at run time
+    (a ``break`` on a readout), at ``start_cycles`` in the round
+    ``iteration``: when the condition holds there, the rest of that round
+    and the rounds after it do not run, and what follows the loop starts
+    the round's offset later than placed (placed for the loop left in its
+    first round). ``lines`` are the lines the loop holds, which meet there
+    as at a sync; ``readouts`` the ``index`` of each readout record its
+    condition is computed from. ``runs_out`` is ``False``: a loop compiled
+    with ``loop_exit="run_out"`` runs its whole budget instead."""
+
+    index: int
+    start_cycles: int
+    lines: tuple[int, ...]
+    readouts: tuple[int, ...]
+    iteration: tuple[int, ...]
+    runs_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -130,7 +150,7 @@ class Detail:
 
     clock_ghz: float
     lines: tuple[Mapping[str, Any], ...]
-    events: tuple[Pulse | Wait | ToneChange, ...]
+    events: tuple[Pulse | Wait | ToneChange | Leave, ...]
     acquisitions: tuple[Acquisition, ...]
 
 
@@ -143,7 +163,7 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
     # even in a program whose qudits are bound per call: the export names it
     # as a symbol instead, and is not changed.
     _native_frequencies(program, lowered.quantum_system)
-    events: list[Pulse | Wait | ToneChange] = []
+    events: list[Pulse | Wait | ToneChange | Leave] = []
     acquisitions: list[Acquisition] = []
     detectors: Mapping[int, int] | None = None
     # Where a readout line states its qudits' return delays, a window opens
@@ -184,6 +204,17 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
                     event.get("phase_rad"),
                     iteration,
                     conditions,
+                )
+            )
+            continue
+        if kind == "leave":
+            events.append(
+                Leave(
+                    event["index"],
+                    event["start_cycles"],
+                    tuple(event["lines"]),
+                    tuple(event["readouts"]),
+                    iteration,
                 )
             )
             continue

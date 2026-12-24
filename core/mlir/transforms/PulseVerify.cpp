@@ -28,6 +28,10 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
+#include "cudaq-pulse/Dialect/Pulse/PulseTimingFormat.h"
+#include "mlir/Bytecode/BytecodeOpInterface.h"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIfOp.h.inc"
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
 #define GET_TYPEDEF_CLASSES
@@ -237,6 +241,8 @@ private:
   void checkOp(mlir::Operation *op) {
     if (isTimedOp(op))
       return checkTimed(op);
+    if (auto leave = mlir::dyn_cast<pulse::LeaveIfOp>(op)) [[unlikely]]
+      return checkLeave(leave);
     if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
       return checkLoop(loop);
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
@@ -339,6 +345,45 @@ private:
       auto [held, fresh] = inside.back().try_emplace(physicalLine, end, op);
       if (!fresh && end > held->second.first)
         held->second = {end, op};
+    }
+  }
+
+  /// A pulse.leave_if, placed: no operation of its round before it on a
+  /// line ends after it (every line its loop carries meets there), and
+  /// no measurement its flag reads completes after it.
+  void checkLeave(pulse::LeaveIfOp leave) {
+    if (second)
+      return;
+    std::optional<int64_t> start = pulse::startCycles(leave);
+    if (!start) {
+      if (!unscheduled)
+        unscheduled = leave;
+      return;
+    }
+    if (!inside.empty())
+      for (auto &[line, held] : inside.back())
+        if (held.first > *start) {
+          error(leave, BeforeEnd,
+                "the loop is left at cycle " + llvm::Twine(*start) +
+                    ", before an operation of its round on a line it "
+                    "carries ends at " +
+                    llvm::Twine(held.first));
+          return;
+        }
+    llvm::SmallVector<mlir::Value> measurements;
+    llvm::DenseSet<mlir::Value> seen;
+    conditionMeasurements(leave.getFlag(), measurements, seen);
+    for (mlir::Value measurement : measurements) {
+      auto readout = measurement.getDefiningOp<pulse::ReadoutOp>();
+      if (!readout || readout->getBlock() != leave->getBlock())
+        continue;
+      auto from = pulse::startCycles(readout);
+      auto length = pulse::scheduledDuration(readout);
+      if (from && length && *from + *length > *start)
+        error(leave, BeforeMeasured,
+              "the loop is left at cycle " + llvm::Twine(*start) +
+                  ", before the measurement its flag reads completes at " +
+                  llvm::Twine(*from + *length));
     }
   }
 
@@ -467,11 +512,28 @@ private:
     // iteration, a whole number of its periods after the first.
     LineEnds ends = std::move(inside.back());
     inside.pop_back();
+    // A loop left at run time: what follows is placed for the loop left in
+    // its first round, each line it carries free where the schedule wrote
+    // (the leave point, and the exit cycles of its controller).
+    llvm::SmallDenseMap<mlir::Operation *, int64_t, 4> leftAt;
+    if (pulse::leaveIfVerified()) [[unlikely]]
+      for (mlir::Operation &inner : loop.getBody()->without_terminator())
+        if (auto ready = inner.getAttrOfType<mlir::DenseI64ArrayAttr>(
+                "pulse.leave_ready");
+            ready && mlir::isa<pulse::LeaveIfOp>(inner))
+          for (auto [result, at] :
+               llvm::zip(loop.getResults(), ready.asArrayRef()))
+            if (at >= 0)
+              if (mlir::Operation *line = trace(result))
+                leftAt[line] = at;
     for (auto &[line, held] : ends) {
       auto [end, op] = held;
       end += (*trips - 1) * pulse::periodCycles(op)[level];
       int64_t &last = lastEnd[line];
       last = std::max(last, end);
+      if (!leftAt.empty())
+        if (auto found = leftAt.find(line); found != leftAt.end())
+          last = end = found->second;
       if (!inside.empty()) {
         auto [outer, fresh] = inside.back().try_emplace(line, end, op);
         if (!fresh && end > outer->second.first)
@@ -1277,10 +1339,6 @@ struct PulseVerifyPass
 
   void runOnOperation() override {
     auto module = getOperation();
-    // The rules of a loop that is left at run time are not checked yet.
-    if (pulse::leaveIfVerified() &&
-        mlir::failed(pulse::refuseLeaveIf(module, "pulse-verify"))) [[unlikely]]
-      return signalPassFailure();
     // A module with pulse.call is checked as it is written out.
     if (pulse::moduleHasCalls(module)) [[unlikely]] {
       if (mlir::failed(pulse::checkCalls(module)))
