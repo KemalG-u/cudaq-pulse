@@ -76,6 +76,13 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       Image an atom, and drive it back to its ground level only if it was found in its Rydberg level
 
+   .. grid-item-card:: Many Rounds: Kept Loops, a Stated Period and an Early Exit
+      :link: ../../tutorials/many_rounds.html?target=neutral-atoms
+      :link-type: url
+      :link-alt: Many Rounds: Kept Loops, a Stated Period and an Early Exit
+
+      Run a round a thousand times as one loop, hold it to a period and leave it on a readout
+
 Estimate resources
 ~~~~~~~~~~~~~~~~~~
 

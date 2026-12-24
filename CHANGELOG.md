@@ -35,6 +35,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   left from the program tree (a `("leave", ...)` node) and from
   `detail()` (a `compiler.Leave` record); `export_to_controller()` refuses
   such a program by name, and format /2 is unchanged.
+- **Three tutorials: composed control hardware, loops of many rounds, and
+  coupling lines on a controller.** "Compose Your Control Hardware from
+  Parts" derives a control system from `pulse.electronics` parts and compiles
+  a feedback round against it; "Many Rounds: Kept Loops, a Stated Period and
+  an Early Exit" reads `timing.loops`, holds a loop with `pulse.round_period`
+  and compiles a `break` with `loop_exit="run_out"`; "Coupling Lines on Your
+  Controller" states a `CouplingLine`'s limits in volts and reads what a
+  backend gets. Each has a tab for each target it runs on. The hardware
+  composition guide shows what its code prints, and the neutral-atom target
+  page says that `pulse.simulate` keeps atoms at their starting sites.
 - **`python -m cudaq_pulse --quantum-system` takes a system file.** The path
   of a file `QuantumSystem.load` reads, as in `--quantum-system my_qpu.json`,
   runs the script on that system, its layout, calibration and control system
