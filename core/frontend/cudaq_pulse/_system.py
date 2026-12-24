@@ -1635,8 +1635,9 @@ class Controller:
             "version",
             "processors",
         )
-        # The fields __hash__ reads: all but the backend.
-        _hashed = (*(name for name in _exported if name != "backend"), "loop_exit_cycles")
+        # The fields __hash__ reads: all but the backend (and
+        # loop_exit_cycles, which only tells equal controllers apart).
+        _hashed = tuple(name for name in _exported if name != "backend")
 
     # Not a field: a controller that has coupling lines is of a class made
     # from this one, which holds them (see with_coupling_lines), and
@@ -3011,10 +3012,8 @@ class ControlSystem:
         the same controller for each line, and finds them in *events*
         otherwise."""
         from . import _clocks
-        from .controller import _as_run_out, _computes_at_run_time, _violations
+        from .controller import _computes_at_run_time, _violations
 
-        if lowered._module.leaves_loops():
-            events = _as_run_out(lowered, events)
         owners, found = self._owners(lines)
         if self._shares:
             found.extend(self._shares.violations(self, lowered, lines, events, unresolved))

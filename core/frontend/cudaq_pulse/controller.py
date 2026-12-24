@@ -62,7 +62,7 @@ import types
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, NoReturn, Protocol
 
 from ._errors import (
     ExecutionError,
@@ -1550,6 +1550,17 @@ def export(
         _check_scheduled(lowered)
     if sample_rate_ghz is not None:
         _check_sample_rate(sample_rate_ghz)
+    if lowered._module.export_refused():
+        _refuse_export(lowered)
+    program = _export(lowered, sample_rate_ghz, controller, version)
+    if lowered._role is None or lowered._role.slots == 0:
+        _native_frequencies(program, lowered.quantum_system)
+    return program
+
+
+def _refuse_export(lowered: ScheduledKernel) -> NoReturn:
+    """Raises the ``UnsupportedError`` of a program the controller export
+    cannot carry (``export_refused``)."""
     if lowered._module.holds_probes():
         raise UnsupportedError(
             "this program measures with pulse.probe and pulse.acquire, whose "
@@ -1557,18 +1568,13 @@ def export(
             "backend reads such a program through the walk (the program tree "
             "and Program.detail)"
         )
-    if lowered._module.leaves_loops():
-        raise UnsupportedError(
-            "this program leaves a loop at run time (a break on a readout), which the "
-            "controller export does not carry: no event of format /1 or /2 says where a "
-            'loop is left, or, with loop_exit="run_out", that the rounds after it do '
-            "nothing; a backend reads such a program through the walk (the program tree "
-            "and Program.detail, where the loop's leave point is a Leave)"
-        )
-    program = _export(lowered, sample_rate_ghz, controller, version)
-    if lowered._role is None or lowered._role.slots == 0:
-        _native_frequencies(program, lowered.quantum_system)
-    return program
+    raise UnsupportedError(
+        "this program leaves a loop at run time (a break on a readout), which the "
+        "controller export does not carry: no event of format /1 or /2 says where a "
+        'loop is left, or, with loop_exit="run_out", that the rounds after it do '
+        "nothing; a backend reads such a program through the walk (the program tree "
+        "and Program.detail, where the loop's leave point is a Leave)"
+    )
 
 
 # The classes export() has seen to be scheduled kernels: an export of one
@@ -3589,28 +3595,6 @@ def _busy(
     return found
 
 
-def _as_run_out(
-    lowered: ScheduledKernel, events: Sequence[dict[str, Any]]
-) -> Sequence[dict[str, Any]]:
-    """*events* as the limit checks place them. What follows a loop left at
-    run time is placed for the loop left in its first round, beside the
-    rounds that then do not run: a check places it where the loops before it
-    run their budgets out (``after_leave_cycles`` later), next to their last
-    rounds, as ``loop_exit="run_out"`` places it. Other events are as they
-    are. Asked only of a program that leaves a loop at run time."""
-    out = []
-    for event in events:
-        moved = event.get("after_leave_cycles")
-        if moved:
-            event = dict(event)
-            del event["after_leave_cycles"]
-            for key in ("start_cycles", "end_cycles"):
-                if event.get(key) is not None:
-                    event[key] += moved
-        out.append(event)
-    return out
-
-
 def _violations(
     lowered: ScheduledKernel,
     events: Sequence[dict[str, Any]],
@@ -3650,8 +3634,6 @@ def _violations(
     other controllers of the same events. *plan*, from a control system
     whose events come in each controller's own cycles without *clocks*,
     says whose cycles a return delay counts in."""
-    if lowered._module.leaves_loops():
-        events = _as_run_out(lowered, events)
     if clocks is None:
         found = []
     else:

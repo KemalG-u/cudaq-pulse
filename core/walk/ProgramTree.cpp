@@ -53,6 +53,7 @@
 
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
+#include "cudaq-pulse/Analysis/RunOutLeave.h"
 // clang-format on
 
 #include <cmath>
@@ -224,8 +225,8 @@ public:
       : module(module), values(values),
         variable(
             mlir::StringAttr::get(module->getContext(), "classical.variable")),
-        device(
-            mlir::StringAttr::get(module->getContext(), "classical.device")) {
+        device(mlir::StringAttr::get(module->getContext(), "classical.device")),
+        runsOutLoops(module->hasAttr(pulse::kRunsOutLoopsAttr)) {
     if (!calls)
       return;
     module.walk([&](pulse::CallOp call) {
@@ -544,9 +545,10 @@ private:
   /// with `shifts` per round: the lines among `carried`, the readouts
   /// `flag` is computed from, and whether the loop runs its budget out
   /// instead of leaving.
-  void leave(mlir::Operation &op, Ref start, Ref shifts,
-             mlir::ValueRange carried, mlir::Value flag, bool runsOut,
-             Ref &out) {
+  [[gnu::cold, gnu::noinline]] void leave(mlir::Operation &op, Ref start,
+                                          Ref shifts, mlir::ValueRange carried,
+                                          mlir::Value flag, bool runsOut,
+                                          Ref &out) {
     Ref joined = list(), readouts = list();
     for (mlir::Value value : carried)
       if (isLine(value.getType()))
@@ -570,17 +572,13 @@ private:
 
   /// An op's start at the first iteration of the loops around it and that
   /// start's shift per iteration of each, outermost first.
-  std::pair<Ref, Ref> timing(mlir::Operation &op, bool leave = false) {
-    auto startOf = [&](llvm::ArrayRef<int64_t> at) {
-      return leave ? pulse::leaveStart(&op, at)
-                   : pulse::scheduledStart(&op, at);
-    };
-    std::optional<int64_t> start = startOf(iteration);
+  std::pair<Ref, Ref> timing(mlir::Operation &op) {
+    std::optional<int64_t> start = pulse::scheduledStart(&op, iteration);
     Ref shifts = list();
     if (start)
       for (int64_t &k : iteration) {
         k = 1;
-        std::optional<int64_t> next = startOf(iteration);
+        std::optional<int64_t> next = pulse::scheduledStart(&op, iteration);
         k = 0;
         append(shifts, next ? number(*next - *start) : none());
       }
@@ -725,17 +723,6 @@ private:
                   number(from && to ? std::optional<int64_t>(*to - *from)
                                     : std::nullopt),
                   std::move(shifts), truth(false)));
-      } else if (mlir::isa<pulse::LeaveIfOp>(op)) [[unlikely]] {
-        // By its class: a module the walk parses is not verified, so
-        // pulse::isLeaveIf, which asks whether one has been, would not
-        // see it.
-        // The place a loop is left at run time: its start and shifts, the
-        // lines it carries, the readouts its flag is computed from, and
-        // whether the loop runs its budget out instead of leaving.
-        auto [start, shifts] = timing(op, /*leave=*/true);
-        leave(op, std::move(start), std::move(shifts),
-              op.getOperands().drop_front(), op.getOperand(0),
-              op.hasAttr(pulse::kRunOutAttr), out);
       } else if (mlir::isa<pulse::SyncOp>(op)) {
         Ref joined = list();
         for (mlir::Value line : op.getOperands())
@@ -772,31 +759,19 @@ private:
         iteration.pop_back();
         append(out, tuple(word("for"), number(trips), std::move(body)));
       } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
-        if (mlir::isa<mlir::scf::ForOp>(op.getParentOp()) &&
-            pulse::isRunOutGuard(branch)) [[unlikely]] {
-          // A round of a loop compiled with loop_exit="run_out": the round,
-          // which does nothing once the loop has been left.
-          build(*branch.elseBlock(), out);
-          continue;
-        }
-        if (int rest = pulse::runOutRestArm(branch); rest >= 0) [[unlikely]] {
-          // Where it is left, as a leave point that runs the budget out,
-          // and the rest of the round.
-          auto [at, periods] = pulse::runOutLeaveTiming(branch);
-          Ref shifts = list();
-          if (at)
-            for (size_t k = 0; k < iteration.size(); ++k)
-              append(shifts, k < periods.size() ? number(periods[k]) : none());
-          leave(op, number(at), std::move(shifts), op.getResults(),
-                branch.getCondition(), /*runsOut=*/true, out);
-          build(rest ? *branch.elseBlock() : *branch.thenBlock(), out);
-          continue;
-        }
+        if (runsOutLoops) [[unlikely]]
+          if (runOutIf(branch, out))
+            continue;
         Ref then = list(), other = list();
         build(branch.getThenRegion().front(), then);
         if (!branch.getElseRegion().empty())
           build(branch.getElseRegion().front(), other);
         append(out, tuple(word("if"), std::move(then), std::move(other)));
+      } else if (mlir::isa<pulse::LeaveIfOp>(op)) [[unlikely]] {
+        // By its class: a module the walk parses is not verified, so
+        // pulse::isLeaveIf, which asks whether one has been, would not
+        // see it.
+        leaveIf(op, out);
       } else {
         for (mlir::Region &region : op.getRegions())
           for (mlir::Block &nested : region)
@@ -805,10 +780,54 @@ private:
     }
   }
 
+  /// The node of a pulse.leave_if `op`, the place a loop is left at run
+  /// time: its start and shifts, the lines it carries, the readouts its
+  /// flag is computed from, and whether the loop runs its budget out
+  /// instead of leaving.
+  [[gnu::cold, gnu::noinline]] void leaveIf(mlir::Operation &op, Ref &out) {
+    std::optional<int64_t> start = pulse::leaveStart(&op, iteration);
+    Ref shifts = list();
+    if (start)
+      for (int64_t &k : iteration) {
+        k = 1;
+        std::optional<int64_t> next = pulse::leaveStart(&op, iteration);
+        k = 0;
+        append(shifts, next ? number(*next - *start) : none());
+      }
+    leave(op, number(start), std::move(shifts), op.getOperands().drop_front(),
+          op.getOperand(0), op.hasAttr(pulse::kRunOutAttr), out);
+  }
+
+  /// `branch` in a loop compiled with loop_exit="run_out", built here where
+  /// it is the round (isRunOutGuard: only the round does anything) or the
+  /// place the loop is left (runOutRestArm: a leave point that runs the
+  /// budget out, then the rest of the round); false for any other if.
+  [[gnu::cold, gnu::noinline]] bool runOutIf(mlir::scf::IfOp branch, Ref &out) {
+    if (pulse::isRunOutGuard(branch)) {
+      build(*branch.elseBlock(), out);
+      return true;
+    }
+    int rest = pulse::runOutRestArm(branch);
+    if (rest < 0)
+      return false;
+    auto [at, periods] = pulse::runOutLeaveTiming(branch);
+    Ref shifts = list();
+    if (at)
+      for (size_t k = 0; k < iteration.size(); ++k)
+        append(shifts, k < periods.size() ? number(periods[k]) : none());
+    leave(*branch, number(at), std::move(shifts), branch->getResults(),
+          branch.getCondition(), /*runsOut=*/true, out);
+    build(rest ? *branch.elseBlock() : *branch.thenBlock(), out);
+    return true;
+  }
+
   mlir::ModuleOp module;
   /// The values a call binds to the main function's arguments (bind()).
   llvm::ArrayRef<double> values;
   mlir::StringAttr variable, device;
+  /// Whether the module holds a loop compiled with loop_exit="run_out"
+  /// (runOutIf).
+  bool runsOutLoops;
   /// The functions a call runs.
   llvm::DenseMap<mlir::Operation *, Number> called;
   llvm::DenseMap<mlir::Operation *, Number> lineIndex;

@@ -131,6 +131,7 @@
 #include "cudaq-pulse/Analysis/Execution.h"
 #include "cudaq-pulse/Analysis/LineGrid.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
+#include "cudaq-pulse/Analysis/RunOutLeave.h"
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Analysis/ToneChanges.h"
 #include "cudaq-pulse/Analysis/Turns.h"
@@ -6904,6 +6905,11 @@ public:
   /// Whether the module plays a pulse.probe, whose pulse.acquire windows the
   /// controller exports do not carry: a backend reads it through the walk.
   /// Asked once per version of the module: an export asks it every time.
+  /// Whether the controller export cannot carry the module: it measures
+  /// with pulse.probe, or it leaves a loop at run time
+  /// (export_to_controller() says which). One call where the export asks.
+  bool export_refused() { return holds_probes() || leaves_loops(); }
+
   bool holds_probes() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     uint64_t version = version_.load();
@@ -18346,6 +18352,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "argument sets it and drops what the walks kept")
       .def("rolled_walks", &PulseModule::rolled_walks,
            "How many rolled walks of controller_program() the module made")
+      .def("export_refused", &PulseModule::export_refused,
+           "Whether the controller export cannot carry the module (probes, "
+           "or a loop left at run time)")
       .def("leaves_loops", &PulseModule::leaves_loops,
            "Whether the module leaves a loop at run time (pulse.leave_if, "
            "or a loop that runs its budget out)")

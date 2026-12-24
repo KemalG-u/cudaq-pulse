@@ -290,7 +290,8 @@ struct ControllerWalk : ControllerExpressions {
   }
 
   ControllerWalk(mlir::Operation *module, Walk walk)
-      : store{module}, walk(walk) {}
+      : store{module}, walk(walk),
+        runsOutLoops(module->hasAttr(pulse::kRunsOutLoopsAttr)) {}
   ~ControllerWalk() {
     if (counting)
       delete store.phases;
@@ -389,6 +390,9 @@ struct ControllerWalk : ControllerExpressions {
   /// Whether the module can compute something at run time (see "Run-time
   /// values").
   bool runTime = false;
+  /// Whether the module holds a loop compiled with loop_exit="run_out"
+  /// (runOutIf).
+  bool runsOutLoops = false;
   /// Whether any event can have something known only at run time: a tracked
   /// tone, a classical call, or a measurement used other than as a branch
   /// condition.
@@ -2038,6 +2042,23 @@ struct ControllerWalk : ControllerExpressions {
     r.refs = std::move(readouts);
   }
 
+  /// `branch` in a loop compiled with loop_exit="run_out", walked here
+  /// where it is the round (isRunOutGuard: only the round does anything) or
+  /// the place the loop is left (runOutRestArm: a leave point, then the rest
+  /// of the round); false for any other if.
+  [[gnu::cold, gnu::noinline]] bool runOutIf(mlir::scf::IfOp branch) {
+    if (pulse::isRunOutGuard(branch)) {
+      block(*branch.elseBlock());
+      return true;
+    }
+    int rest = pulse::runOutRestArm(branch);
+    if (rest < 0)
+      return false;
+    leaveRunOut(branch);
+    block(rest ? *branch.elseBlock() : *branch.thenBlock());
+    return true;
+  }
+
   /// The place a loop compiled with loop_exit="run_out" is left (`branch`,
   /// see runOutRestArm), as a leave point that runs the loop's budget out:
   /// the lines the round holds there and the readout records its flag is
@@ -2246,18 +2267,9 @@ struct ControllerWalk : ControllerExpressions {
       return;
     }
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
-      if (mlir::isa<mlir::scf::ForOp>(branch->getParentOp())) [[unlikely]]
-        if (pulse::isRunOutGuard(branch)) {
-          // A round of a loop run out: the round, which does nothing once
-          // the loop has been left (its leave point says where).
-          block(*branch.elseBlock());
+      if (runsOutLoops) [[unlikely]]
+        if (runOutIf(branch))
           return;
-        }
-      if (int rest = pulse::runOutRestArm(branch); rest >= 0) [[unlikely]] {
-        leaveRunOut(branch);
-        block(rest ? *branch.elseBlock() : *branch.thenBlock());
-        return;
-      }
       mlir::Value condition = branch.getCondition();
       std::vector<int64_t> readouts, answers;
       inputs(condition, readouts, answers);
@@ -5071,6 +5083,11 @@ private:
     return kind;
   }
 
+  static std::optional<int64_t> shifted(std::optional<int64_t> time,
+                                        int64_t by) {
+    return time ? std::optional<int64_t>(*time + by) : std::nullopt;
+  }
+
   nb::dict common(const ControllerRecord &r, size_t index) {
     nb::dict event;
     // A leave point ("leave", the one kind that starts with an l) meets its
@@ -5090,10 +5107,22 @@ private:
     if (!compact)
       put(event, key.qudit,
           sync || loop ? none() : integer(call ? -1 : r.qudit));
-    put(event, key.start, optional(r.start));
-    put(event, key.duration, optional(r.duration));
-    if (!compact)
-      put(event, key.end, optional(r.stop()));
+    // After a loop left at run time, a walk that is not the export's (a
+    // limit check) places what follows where the loops before it run their
+    // budgets out (afterLeave later), next to their last rounds, as
+    // loop_exit="run_out" places it; the export and detail() keep it where
+    // the schedule placed it, for the loop left in its first round.
+    if (r.afterLeave && !exportable) [[unlikely]] {
+      put(event, key.start, optional(shifted(r.start, r.afterLeave)));
+      put(event, key.duration, optional(r.duration));
+      if (!compact)
+        put(event, key.end, optional(shifted(r.stop(), r.afterLeave)));
+    } else {
+      put(event, key.start, optional(r.start));
+      put(event, key.duration, optional(r.duration));
+      if (!compact)
+        put(event, key.end, optional(r.stop()));
+    }
     if (!compact || !r.iteration.empty()) {
       nb::list iteration = list(r.iteration.size());
       for (size_t i = 0; i < r.iteration.size(); ++i)
@@ -5104,8 +5133,6 @@ private:
     int64_t segment = r.start ? r.segment : 0;
     if (!compact || segment)
       put(event, key.segment, integer(segment));
-    if (r.afterLeave && !compact) [[unlikely]]
-      put(event, nb::str("after_leave_cycles").ptr(), integer(r.afterLeave));
     if (r.start &&
         llvm::any_of(r.steps, [](const auto &s) { return s.segment; })) {
       nb::list steps = list(r.steps.size());
