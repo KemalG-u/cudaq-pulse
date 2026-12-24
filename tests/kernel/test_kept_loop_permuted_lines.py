@@ -92,7 +92,7 @@ def test_a_kept_loop_that_leaves_a_list_out_of_order_is_refused_by_name(case):
 def test_the_same_loop_written_out_compiles(case):
     between = _PERMUTED[case][0]
     lowered = _lower(between, unroll_threshold=10**6)
-    assert "scf.for" not in lowered.mlir()
+    assert lowered.timing.loops == ()
     assert lowered.schedule
 
 
@@ -100,7 +100,7 @@ def test_the_same_loop_written_out_compiles(case):
 def test_a_body_that_restores_the_order_keeps_the_loop(case):
     between = _KEPT[case]
     kept = _lower(between)
-    assert "scf.for" in kept.mlir()
+    assert len(kept.timing.loops) == 1
     assert _events(kept) == _events(_lower(between, unroll_threshold=10**6))
 
 
