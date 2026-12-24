@@ -108,14 +108,21 @@ def until_one(qudit):
         sync(drive_line, readout_line)
 
 
-try:
-    until_one.lower(qubit)
-except pulse.CompilationError as error:
-    print(str(error).split(";")[0])
+program = until_one.lower(qubit)
+(loop,) = program.timing.loops
+(exit_point,) = program.timing.breaks
+print(loop.trips, loop.leave_cycles)
+print(exit_point.bounds_cycles, exit_point.shift_cycles)
+print(program.timing)
 
-# Prints, wrapped here, with ... for text left out:
-#   this loop is left when the program runs (line 8), and the control system cannot
-#     leave a counted loop early (it does not support "loop_exit")
+# Prints:
+#   1000 220
+#   (220, 220000) (0, 219780)
+#   elastic: timing can move at 1 point; exact up to cycle 220
+#     (no kernel line)  loop left at run time: 1 to 1000 rounds, left 220 cycles into a round
+#         what follows starts 0 to 219780 cycles later
+#         held back, moving together: q4.drive, q4.readout
+#   latest end: cycle 220000
 
 
 program = pulse.compile(until_one, loop_exit="run_out").lower(qubit)

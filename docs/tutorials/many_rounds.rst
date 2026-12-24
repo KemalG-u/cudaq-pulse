@@ -55,8 +55,9 @@ What you'll learn:
   ``program.timing.loops`` says about it;
 - how ``pulse.round_period`` holds every round to a fixed period, and what
   a period too short for the round gives;
-- how a loop that is left on a readout (``if outcome: break``) compiles,
-  with ``loop_exit="run_out"``.
+- how a loop that is left on a readout (``if outcome: break``) compiles
+  and where its schedule can move, and what ``loop_exit="run_out"`` gives
+  a controller that cannot leave a loop early.
 
 Nothing on this page simulates: every number comes from the compiled
 schedule. :doc:`../user_guide/scheduling` is the reference for loops and
@@ -391,8 +392,8 @@ Leave the loop on a readout
 
 A repeat-until-success loop stops once a readout says the round
 succeeded: ``if outcome: break``. Whether the loop goes on is known only
-while the program runs, and no control system leaves a counted loop early
-yet, so the kernel is refused until it says what to do instead:
+while the program runs. The shipped control systems can leave a counted
+loop early, so the loop stays one loop, left where the ``break`` is:
 
 .. code-block:: python
 
@@ -408,18 +409,87 @@ yet, so the kernel is refused until it says what to do instead:
            sync(drive_line, readout_line)
 
 
-   try:
-       until_one.lower(qubit)
-   except pulse.CompilationError as error:
-       print(str(error).split(";")[0])
+.. tab-set::
+   :sync-group: target
 
-.. code-block:: text
-   :class: output abridged
+   .. tab-item:: Transmons
+      :sync: transmons
 
-   this loop is left when the program runs (line 8), and the control system cannot
-     leave a counted loop early (it does not support "loop_exit")
+      .. code-block:: python
 
-With ``loop_exit="run_out"`` the loop runs its whole budget: once it is
+         program = until_one.lower(qubit)
+         (loop,) = program.timing.loops
+         (exit_point,) = program.timing.breaks
+         print(loop.trips, loop.leave_cycles)
+         print(exit_point.bounds_cycles, exit_point.shift_cycles)
+         print(program.timing)
+
+      .. code-block:: text
+         :class: output
+
+         1000 840
+         (840, 840000) (0, 839160)
+         elastic: timing can move at 1 point; exact up to cycle 840
+           (no kernel line)  loop left at run time: 1 to 1000 rounds, left 840 cycles into a round
+               what follows starts 0 to 839160 cycles later
+               held back, moving together: q14.drive, q14.readout
+         latest end: cycle 840000
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         program = until_one.lower(qubit)
+         (loop,) = program.timing.loops
+         (exit_point,) = program.timing.breaks
+         print(loop.trips, loop.leave_cycles)
+         print(exit_point.bounds_cycles, exit_point.shift_cycles)
+         print(program.timing)
+
+      .. code-block:: text
+         :class: output
+
+         1000 220
+         (220, 220000) (0, 219780)
+         elastic: timing can move at 1 point; exact up to cycle 220
+           (no kernel line)  loop left at run time: 1 to 1000 rounds, left 220 cycles into a round
+               what follows starts 0 to 219780 cycles later
+               held back, moving together: q4.drive, q4.readout
+         latest end: cycle 220000
+
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      .. code-block:: python
+
+         program = until_one.lower(qubit)
+         (loop,) = program.timing.loops
+         (exit_point,) = program.timing.breaks
+         print(loop.trips, loop.leave_cycles)
+         print(exit_point.bounds_cycles, exit_point.shift_cycles)
+         print(program.timing)
+
+      .. code-block:: text
+         :class: output
+
+         1000 10125
+         (10125, 10125000) (0, 10114875)
+         elastic: timing can move at 1 point; exact up to cycle 10125
+           (no kernel line)  loop left at run time: 1 to 1000 rounds, left 10125 cycles into a round
+               what follows starts 0 to 10114875 cycles later
+               held back, moving together: q0.drive, q0.readout
+         latest end: cycle 10125000
+
+The loop is left at the readout's end, the leave point. What follows the
+loop is placed for a shot that reads 1 in its first round; a shot that runs
+every round reaches it as many cycles later as the other 999 rounds take.
+``program.timing`` names that one point where the schedule can move.
+
+A controller that cannot leave a counted loop early (one whose
+``supports`` leaves out ``"loop_exit"``) refuses this kernel by name. A
+program for such a controller says what to do instead with
+``loop_exit="run_out"``: the loop runs its whole budget, and once it is
 left, the rounds that remain do nothing and take the time they would have
 taken, so the program always lasts as long:
 
