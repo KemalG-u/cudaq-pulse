@@ -700,8 +700,10 @@ whose readout gives 0, and a readout of a round it did not run holds -1 in
 
 .. code-block:: python
 
+   import numpy as np
+
    result = pulse.simulate(left, levels=2, shots_count=1000, seed=7)
-   print(result.records[:3])
+   print(np.asarray(result.records)[:3])
 
 .. code-block:: text
    :class: output

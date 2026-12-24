@@ -5030,7 +5030,9 @@ private:
 
   nb::dict common(const ControllerRecord &r, size_t index) {
     nb::dict event;
-    bool sync = isKind(r.kind, "sync") || isKind(r.kind, "leave");
+    // A leave point ("leave", the one kind that starts with an l) meets its
+    // lines as a sync does.
+    bool sync = isKind(r.kind, "sync") || r.kind[0] == 'l';
     bool loop = isKind(r.kind, "loop");
     bool call = (r.kind[0] == 's' && !sync) || r.kind[0] == 'a';
     if (!compact)
@@ -5206,7 +5208,7 @@ private:
       frame(r, event);
     } else if (isKind(r.kind, "sync")) {
       put(event, key.lines, ints(r.joined));
-    } else if (isKind(r.kind, "leave")) [[unlikely]] {
+    } else if (r.kind[0] == 'l') [[unlikely]] {
       put(event, key.lines, ints(r.joined));
       put(event, nb::str("readouts").ptr(), ints(r.refs));
     } else if (r.kind[0] == 's' || r.kind[0] == 'a') {

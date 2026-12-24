@@ -3013,7 +3013,8 @@ class ControlSystem:
         from . import _clocks
         from .controller import _as_run_out, _computes_at_run_time, _violations
 
-        events = _as_run_out(lowered, events)
+        if lowered._module.leaves_loops():
+            events = _as_run_out(lowered, events)
         owners, found = self._owners(lines)
         if self._shares:
             found.extend(self._shares.violations(self, lowered, lines, events, unresolved))

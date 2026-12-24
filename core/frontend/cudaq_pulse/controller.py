@@ -3595,10 +3595,8 @@ def _as_run_out(
     run time is placed for the loop left in its first round, beside the
     rounds that then do not run: a check places it where the loops before it
     run their budgets out (``after_leave_cycles`` later), next to their last
-    rounds, as ``loop_exit="run_out"`` places it. Other events, and the
-    events of a program that leaves no loop, are as they are."""
-    if not lowered._module.leaves_loops():
-        return events
+    rounds, as ``loop_exit="run_out"`` places it. Other events are as they
+    are. Asked only of a program that leaves a loop at run time."""
     out = []
     for event in events:
         moved = event.get("after_leave_cycles")
@@ -3651,7 +3649,8 @@ def _violations(
     other controllers of the same events. *plan*, from a control system
     whose events come in each controller's own cycles without *clocks*,
     says whose cycles a return delay counts in."""
-    events = _as_run_out(lowered, events)
+    if lowered._module.leaves_loops():
+        events = _as_run_out(lowered, events)
     if clocks is None:
         found = []
     else:

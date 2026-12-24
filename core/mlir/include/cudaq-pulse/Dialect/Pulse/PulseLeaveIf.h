@@ -48,8 +48,12 @@ struct LeaveIfTiming {
 };
 
 /// Whether `op` is a pulse.leave_if (asked once one has been verified).
-inline bool isLeaveIf(mlir::Operation *op) {
-  return leaveIfVerified() && op->getName().getStringRef() == "pulse.leave_if";
+/// Inlined: code that walks every op asks it of each, and a program
+/// without the op pays one load and branch for it.
+[[gnu::always_inline]] inline bool isLeaveIf(mlir::Operation *op) {
+  if (!leaveIfVerified()) [[likely]]
+    return false;
+  return op->getName().getStringRef() == "pulse.leave_if";
 }
 
 /// On an scf.for that pulse-run-out-loops made of a loop that is left at

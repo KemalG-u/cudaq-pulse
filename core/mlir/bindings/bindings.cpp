@@ -6297,7 +6297,9 @@ private:
     const auto &[kind, line, qudit, start, duration, iteration, nodes,
                  frequency, phase, branches, joined, refs, callee, mode,
                  timeout] = item;
-    bool leave = kind == "leave";
+    // No other kind has five letters and starts with an l: one compare
+    // where a string compare would cost every event.
+    bool leave = kind.size() == 5 && kind[0] == 'l';
     bool sync = kind == "sync" || leave;
     bool call = kind == "submit" || kind == "answer";
     nb::object event = dict();
@@ -6882,9 +6884,6 @@ public:
   /// event_tree() treat a module with calls apart, and read only this.
   void noteCalls() { shape_.calls = pulse::moduleHasCalls(*module_); }
 
-  /// Whether the module plays a pulse.probe, whose pulse.acquire windows the
-  /// controller exports do not carry: a backend reads it through the walk.
-  /// Asked once per version of the module: an export asks it every time.
   /// Whether the program leaves a loop at run time (a pulse.leave_if):
   /// asked only in a process that has verified one.
   bool leaves_loops() {
@@ -6899,6 +6898,9 @@ public:
         .wasInterrupted();
   }
 
+  /// Whether the module plays a pulse.probe, whose pulse.acquire windows the
+  /// controller exports do not carry: a backend reads it through the walk.
+  /// Asked once per version of the module: an export asks it every time.
   bool holds_probes() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     uint64_t version = version_.load();
