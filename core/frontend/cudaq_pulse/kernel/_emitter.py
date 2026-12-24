@@ -1725,30 +1725,9 @@ def _choice_kind(value: Any) -> str | None:
 
 
 # Per (code, index of a for loop's FOR_ITER): the calls in a round of the
-# loop, or -1 for a round with a way out (_round_calls). What a kernel's code
-# says, read once; bounded, as kernels made from strings bring new code.
-_ROUNDS: dict[tuple[types.CodeType, int], int] = {}
-
-
-def _round_calls(prog: bc.DecodedCode, for_idx: int, exit_idx: int) -> int:
-    """The calls in a round of the loop at *for_idx* of *prog*, or -1 where
-    the round has a way out (a break, a return): such a loop is tried as one
-    loop first, which is kept if it is left on a value known only when the
-    program runs; the attempt at one left on a Python value stops, and the
-    loop is written out."""
-    calls = 0
-    # The function's own instructions, not a view's with an if's end in them.
-    instrs = getattr(prog, "base", prog).instrs
-    for op, arg in instrs[for_idx + 1 : exit_idx]:
-        if op is CALL or op is bc.CALL_KW or op is bc.CALL_EX:
-            calls += 1
-        elif op is bc.RETURN or op is JUMP and arg >= exit_idx:
-            calls = -1
-            break
-    if len(_ROUNDS) >= 4096:
-        _ROUNDS.clear()
-    _ROUNDS[prog.code, for_idx] = calls
-    return calls
+# loop, or -1 for a round with a way out (see _unrolls). Read once per loop of
+# a kernel's code, which the decoded code's cache keeps.
+_ROUNDS = {}
 
 
 class PulseIREmitter:
@@ -3531,9 +3510,24 @@ class PulseIREmitter:
             ) from None
         if count > threshold:
             return False
-        calls = _ROUNDS.get((prog.code, for_idx))
+        key = prog.code, for_idx
+        calls = _ROUNDS.get(key)
         if calls is None:
-            calls = _round_calls(prog, for_idx, exit_idx)
+            # The function's own instructions, not a view's with an if's end
+            # in them. A round with a way out (a break, a return) is tried
+            # as one loop first, which is kept if it is left on a value known
+            # only when the program runs; the attempt at one left on a Python
+            # value stops, and the loop is written out.
+            calls = 0
+            for op, arg in getattr(prog, "base", prog).instrs[for_idx + 1 : exit_idx]:
+                if op is CALL or op is bc.CALL_KW or op is bc.CALL_EX:
+                    calls += 1
+                elif op is bc.RETURN or op is JUMP and arg >= exit_idx:
+                    calls = -1
+                    break
+            if len(_ROUNDS) >= 4096:
+                _ROUNDS.clear()
+            _ROUNDS[key] = calls
         return (calls >= 0 or not count) and count * max(calls, 1) <= threshold
 
     # Remember what *obj* held before a rolled body or branch arm changed it.
