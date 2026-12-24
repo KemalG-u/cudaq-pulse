@@ -1970,7 +1970,11 @@ def _load_report() -> Callable[[ScheduledKernel], list[ClassicalCall]]:
 # kernel read state that changed), the line is left out rather than
 # guessed.
 def _rejected_literal(
-    fn: Any, trace_args: Sequence[Any], traced: Any, error: PackedValueError
+    fn: Any,
+    trace_args: Sequence[Any],
+    traced: Any,
+    error: PackedValueError,
+    refusal: CompilationError | None = None,
 ) -> CompilationError:
     from .kernel._emit_errors import add_source_note
 
@@ -1978,6 +1982,9 @@ def _rejected_literal(
     arms = message.startswith("arms:")
     if arms:
         located = _different_lines(message, None)
+    elif refusal is not None:
+        # The error to locate, made where the trace noted it.
+        located = refusal
     else:
         located = CompilationError(message, code="wrong_argument")
     from .kernel.packed_ir_builder import _MAX_CYCLES, _header
@@ -2015,7 +2022,7 @@ def _rejected_literal(
             return located
     if arms:
         located = _different_lines(message, finder.labels)
-    elif finder.written is not None:
+    elif refusal is None and finder.written is not None:
         from .kernel._shape_errors import sigma_message
 
         written = sigma_message(message, finder.written)
@@ -2353,6 +2360,20 @@ def _build(
         module, parameters = _with_definition_calls(
             fn, trace_args, builder, target, parameters, name, slots, freq, readout_freqs
         )
+    except ValueError as error:
+        # A kept loop whose body leaves a list of lines out of order: the
+        # trace noted its refusal by name (kernel/_permuted_lines.py).
+        permuted = vars(builder).get("permuted")
+        if permuted is None or error.__class__ is not ValueError:
+            raise
+        from .kernel._permuted_lines import CARRIED_TWICE
+
+        if str(error) != CARRIED_TWICE:
+            raise
+        refusal, word = permuted
+        raise _rejected_literal(
+            fn, trace_args, builder, PackedValueError(str(refusal), word), refusal
+        ) from None
     except CompilationError as failed:
         # The failure may be the late sign of something traced earlier.
         cause = None

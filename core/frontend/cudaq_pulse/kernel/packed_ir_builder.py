@@ -959,6 +959,10 @@ class PackedIRBuilder:
                 self._forget(region["cached"])
             inits = [v.vid if v.vid != UNDEFINED_VID else -1 for v in operands]
             yields = list(region.get("yield", ()))
+            if len(set(inits)) < len(inits):
+                from ._permuted_lines import note_permuted
+
+                note_permuted(self, attrs["iter_args"], operands, inits, yields)
             self._record(_FOR_END, [len(results), *inits, *yields, *(r.vid for r in results)])
         elif kind == "scf.if":
             self._record(_IF_BEGIN, [operands[0].vid])

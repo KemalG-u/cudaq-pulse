@@ -3718,6 +3718,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kept loop whose body leaves a list of lines out of order is refused
+  by name.** A body that swaps two places of a list of lines or tones,
+  reverses it or rotates it, and does not put it back, failed with an
+  internal `ValueError` ("packed: one loop value carried to two different
+  values"). It is now a `CompilationError` that names the list and the
+  place, and says to restore the order before the round ends or to write
+  the loop out with a larger `unroll_threshold`, with which it compiles.
 - **A kept loop no longer uses a value a round took away.** A name
   deleted in a loop body (`if m: del z`), then read in the next round,
   was read kept and at the default `unroll_threshold` with the value it
