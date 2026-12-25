@@ -726,17 +726,20 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
 # of the one sentence it raised: the call takes two arguments more, the
 # tracer and the arm's start (2 nodes each).
 #
-# _emitter, 30,858 -> 30,851 nodes: a loop short enough to be written out is
+# _emitter, 30,858 -> 30,860 nodes: a loop short enough to be written out is
 # tried as one loop first when its round has a way out (a break), so that one
 # left on a value known only when the program runs is kept one loop: the scan
 # of the round that counts its calls also notes a jump past the loop or a
 # return (38), and is made once per loop of a kernel's code, kept by the code
 # and the loop's place (88, with its type written out), so that a compile
 # after the first does not scan again (it ran 100 bytecodes of
-# compile_dd_cpmg8's 9,234 per compile). Less 133: nine errors (an envelope
-# value, unpacking, a subscript store or del, unequal durations, kernel calls
-# nested too deep, a ** argument, a value known only at run time, a choice of
-# too many values) are worded in kernel/_emit_errors.py, loaded when raised.
+# compile_dd_cpmg8's 9,234 per compile). Less 124: the refusals of custom()'s
+# arguments and of an envelope value, unequal durations, kernel calls nested
+# too deep, a ** argument, a value known only at run time used while tracing
+# or outside its if, a choice of too many values, a loop too long, range()'s
+# arity, a starred pulse value, keyword arguments with no signature, an
+# unassigned closure variable and an if on a value of another type are
+# worded in kernel/_emit_errors.py, loaded when one is raised.
 _FIRST_COMPILE = {
     # The test of a value that results chose and the check of what an if
     # can choose are not counted here: they are in _conditions, each behind

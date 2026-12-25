@@ -421,11 +421,9 @@ class _NotMeasurement(_UndecidableComparisons):
         self.operand = operand
 
     def __bool__(self) -> bool:
-        raise CompilationError(
-            f"cannot decide {self!r} at trace time: it is known only when the program runs",
-            code="runtime_value",
-            fix="use it directly as an if condition",
-        )
+        from ._emit_errors import undecided
+
+        raise undecided(self)
 
     def __eq__(self, other: object) -> Any:
         from ._conditions import not_compared
@@ -1041,41 +1039,20 @@ def _sample_envelope(
     duration: Any, envelope: Any, rate: tuple[int, int] | None = None
 ) -> list[float]:
     scale = 1.0
-    if isinstance(envelope, str):
-        raise CompilationError(
-            f"custom(): got the name {envelope!r}; pass a callable f(t) that returns "
-            "the envelope at t clock cycles, or the samples to custom_samples()",
-            code="wrong_argument",
-        )
-    if not callable(envelope):
-        raise CompilationError(
-            f"custom(): argument 2 must be a callable f(t), got {_describe(envelope)}",
-            code="wrong_argument",
-        )
-    if is_symbolic(duration):
-        raise CompilationError(
-            "custom(): the duration must be known while tracing, since the envelope "
-            "is sampled then; pass it as an int argument or a constant",
-            code="invalid_duration",
-        )
-    try:
-        count = operator.index(duration)
-    except TypeError:
-        raise CompilationError(
-            f"custom(): the duration must be an int number of clock cycles, got {duration!r}",
-            code="invalid_duration",
-        ) from None
-    if rate is not None:
+    count = None
+    if not isinstance(envelope, str) and callable(envelope) and not is_symbolic(duration):
+        try:
+            count = operator.index(duration)
+        except TypeError:
+            pass
+    if count is not None and rate is not None:
         from ._durations import at_rate
 
         count, scale, envelope = at_rate(count, rate, envelope)
-    if count > MAX_CUSTOM_SAMPLES:
-        raise CompilationError(
-            f"custom(): a duration of {count} clock cycles is over the limit of "
-            f"{MAX_CUSTOM_SAMPLES}, one sample per cycle; split the envelope into "
-            "consecutive drives of at most that length",
-            code="limit_exceeded",
-        )
+    if count is None or count > MAX_CUSTOM_SAMPLES:
+        from ._emit_errors import custom_refused
+
+        raise custom_refused(duration, envelope, count)
     samples = []
     for k in range(count):
         t = k + 0.5
@@ -1577,10 +1554,9 @@ def _star_args(value: Any) -> list[Any]:
     if value.__class__ is tuple or value.__class__ is list:
         return list(value)
     if isinstance(value, IRValue):
-        raise CompilationError(
-            f"cannot unpack a pulse {value.vtype} value with *; pass it as an argument",
-            code="wrong_argument",
-        )
+        from ._emit_errors import starred_pulse_value
+
+        raise starred_pulse_value(value)
     return list(_iterate(value))
 
 
@@ -2041,9 +2017,11 @@ class PulseIREmitter:
                     if not isinstance(val, (tuple, list)):
                         val = _unpack_iterable(val, arg)
                     elif len(val) != arg:
-                        from ._emit_errors import unpack_count
-
-                        raise unpack_count(val, arg)
+                        raise CompilationError(
+                            f"cannot unpack {len(val)} values into {arg} names; "
+                            f"the {type(val).__name__} has {len(val)}",
+                            code="python_error",
+                        )
                     stack.extend(reversed(val))
 
                 elif op is _build_tuple or op is _build_list:
@@ -2162,9 +2140,10 @@ class PulseIREmitter:
                     try:
                         obj[index] = value
                     except (TypeError, IndexError, KeyError, ValueError) as e:
-                        from ._emit_errors import subscript_failed
-
-                        raise subscript_failed("assignment", obj, index, e) from e
+                        raise CompilationError(
+                            f"assignment failed: {type(obj).__name__}[{index!r}] = ...: {e}",
+                            code="python_error",
+                        ) from e
                     if index.__class__ is slice and obj.__class__ is list:
                         self._track_slots(obj, 0)
 
@@ -2235,9 +2214,10 @@ class PulseIREmitter:
                     try:
                         del obj[index]
                     except (TypeError, IndexError, KeyError) as e:
-                        from ._emit_errors import subscript_failed
-
-                        raise subscript_failed("del", obj, index, e) from e
+                        raise CompilationError(
+                            f"del failed: {type(obj).__name__}[{index!r}]: {e}",
+                            code="python_error",
+                        ) from e
                     if obj.__class__ is list:
                         self._track_slots(obj, 0)
 
@@ -2273,14 +2253,23 @@ class PulseIREmitter:
                 elif op is bc.UNPACK_EX:
                     before, after = arg
                     val = pop()
+                    if val.__class__ is IRValue:
+                        raise CompilationError(
+                            f"cannot unpack a pulse {val.vtype} value",
+                            code="wrong_argument",
+                        )
                     try:
-                        items = None if val.__class__ is IRValue else list(val)
+                        items = list(val)
                     except TypeError:
-                        items = None
-                    if items is None or len(items) < before + after:
-                        from ._emit_errors import unpack_rest
-
-                        raise unpack_rest(val, items, before + after)
+                        raise CompilationError(
+                            f"cannot unpack {type(val).__name__}", code="python_error"
+                        ) from None
+                    if len(items) < before + after:
+                        raise CompilationError(
+                            f"not enough values to unpack: expected at least {before + after}, "
+                            f"got {len(items)}",
+                            code="python_error",
+                        )
                     rest = items[before : len(items) - after]
                     self._track_slots(rest, 0)
                     self._note_fresh(rest)
@@ -2365,7 +2354,9 @@ class PulseIREmitter:
         negated = cond.__class__ is _NotMeasurement
         value = cond.value if negated else cond
         if value.vtype not in ("measurement", "i1"):
-            raise CompilationError(_BRANCH_TYPE_MESSAGE.format(value.vtype), code="runtime_value")
+            from ._emit_errors import branch_type
+
+            raise branch_type(value.vtype)
         if not self._can_roll:
             raise CompilationError(_PACKED_BRANCH_MESSAGE)
 
@@ -3499,11 +3490,9 @@ class PulseIREmitter:
         try:
             count = len(loop.rng)
         except OverflowError:
-            raise CompilationError(
-                f"for loop over {loop.rng!r} runs more than 2**63 - 1 times, "
-                "the most a loop can run",
-                code="limit_exceeded",
-            ) from None
+            from ._emit_errors import loop_too_long
+
+            raise loop_too_long(loop.rng) from None
         if count > threshold:
             return False
         key = prog.code, for_idx
@@ -3629,10 +3618,9 @@ class PulseIREmitter:
         if name in self._fn_closures:
             value = self._fn_closures[name]
             if value is _EMPTY_CELL:
-                raise CompilationError(
-                    f"closure variable {name!r} is referenced before assignment",
-                    code="unassigned_name",
-                )
+                from ._emit_errors import unassigned_closure
+
+                raise unassigned_closure(name)
             return value
         if name in _BUILTINS:
             return _BUILTINS[name]
@@ -4009,10 +3997,9 @@ class PulseIREmitter:
                 from ._kept import made_inside_error
 
                 raise made_inside_error(choice)
-            raise CompilationError(
-                f"{choice.origin} is used outside the loop or branch that if is in; use it there",
-                code="runtime_value",
-            )
+            from ._emit_errors import used_outside
+
+            raise used_outside(choice.origin)
 
     # Emit the op *fname* given a choice, once: each number or waveform
     # it chooses is one select on the choice's condition, which every op
@@ -4155,10 +4142,9 @@ class PulseIREmitter:
 
     def _push_range(self, call_args: list[StackVal]) -> None:
         if not 1 <= len(call_args) <= 3:
-            raise CompilationError(
-                f"range() takes 1 to 3 arguments, got {len(call_args)}",
-                code="wrong_argument",
-            )
+            from ._emit_errors import range_arity
+
+            raise range_arity(len(call_args))
         if not all(isinstance(a, int) for a in call_args):
             from ._emit_errors import range_error
 
@@ -4799,9 +4785,9 @@ def _bound(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal]) -> inspec
         try:
             hit = (fn, inspect.signature(fn, follow_wrapped=False))
         except (TypeError, ValueError) as e:
-            raise CompilationError(
-                f"cannot bind keyword arguments for {fn!r}", code="wrong_argument"
-            ) from e
+            from ._emit_errors import no_signature
+
+            raise no_signature(fn) from e
         _SIGNATURES[id(fn)] = hit
     try:
         bound = hit[1].bind(*args, **kwargs)

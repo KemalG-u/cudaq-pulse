@@ -345,6 +345,102 @@ def envelope_number(value: Any, t: float) -> complex:
     )
 
 
+def custom_refused(duration: Any, envelope: Any, count: int | None) -> CompilationError:
+    """custom(duration, envelope) refused: *count* is the number of samples,
+    None where the arguments give none."""
+    from ._emitter import MAX_CUSTOM_SAMPLES
+
+    if isinstance(envelope, str):
+        return CompilationError(
+            f"custom(): got the name {envelope!r}; pass a callable f(t) that returns "
+            "the envelope at t clock cycles, or the samples to custom_samples()",
+            code="wrong_argument",
+        )
+    if not callable(envelope):
+        return CompilationError(
+            f"custom(): argument 2 must be a callable f(t), got {_describe(envelope)}",
+            code="wrong_argument",
+        )
+    if is_symbolic(duration):
+        return CompilationError(
+            "custom(): the duration must be known while tracing, since the envelope "
+            "is sampled then; pass it as an int argument or a constant",
+            code="invalid_duration",
+        )
+    if count is None:
+        return CompilationError(
+            f"custom(): the duration must be an int number of clock cycles, got {duration!r}",
+            code="invalid_duration",
+        )
+    return CompilationError(
+        f"custom(): a duration of {count} clock cycles is over the limit of "
+        f"{MAX_CUSTOM_SAMPLES}, one sample per cycle; split the envelope into "
+        "consecutive drives of at most that length",
+        code="limit_exceeded",
+    )
+
+
+def loop_too_long(rng: range) -> CompilationError:
+    """A for loop over a range longer than a loop can run."""
+    return CompilationError(
+        f"for loop over {rng!r} runs more than 2**63 - 1 times, the most a loop can run",
+        code="limit_exceeded",
+    )
+
+
+def range_arity(count: int) -> CompilationError:
+    """range() called with *count* arguments, not 1 to 3."""
+    return CompilationError(
+        f"range() takes 1 to 3 arguments, got {count}",
+        code="wrong_argument",
+    )
+
+
+def starred_pulse_value(value: IRValue) -> CompilationError:
+    """A pulse value unpacked with *."""
+    return CompilationError(
+        f"cannot unpack a pulse {value.vtype} value with *; pass it as an argument",
+        code="wrong_argument",
+    )
+
+
+def undecided(value: Any) -> CompilationError:
+    """bool() of a value known only when the program runs."""
+    return CompilationError(
+        f"cannot decide {value!r} at trace time: it is known only when the program runs",
+        code="runtime_value",
+        fix="use it directly as an if condition",
+    )
+
+
+def no_signature(fn: Any) -> CompilationError:
+    """Keyword arguments for a callable with no signature to bind them to."""
+    return CompilationError(f"cannot bind keyword arguments for {fn!r}", code="wrong_argument")
+
+
+def used_outside(origin: Any) -> CompilationError:
+    """A value an if chose, used outside the loop or branch the if is in."""
+    return CompilationError(
+        f"{origin} is used outside the loop or branch that if is in; use it there",
+        code="runtime_value",
+    )
+
+
+def unassigned_closure(name: str) -> CompilationError:
+    """A closure variable read before it is assigned."""
+    return CompilationError(
+        f"closure variable {name!r} is referenced before assignment",
+        code="unassigned_name",
+    )
+
+
+def branch_type(vtype: str) -> CompilationError:
+    """An if on a pulse value that is not a measurement or a bit."""
+    from ._emitter import _BRANCH_TYPE_MESSAGE
+
+    return CompilationError(_BRANCH_TYPE_MESSAGE.format(vtype), code="runtime_value")
+
+
 def envelope_value(number: complex, t: float) -> CompilationError:
     """custom(): an envelope value that is complex or not finite."""
     if number.imag != 0.0:
@@ -356,43 +452,6 @@ def envelope_value(number: complex, t: float) -> CompilationError:
     return CompilationError(
         f"custom(): the envelope returned {number.real} at t={t}",
         code="invalid_waveform",
-    )
-
-
-def unpack_count(val: tuple[Any, ...] | list[Any], count: int) -> CompilationError:
-    """A tuple or list unpacked into *count* names it does not hold."""
-    return CompilationError(
-        f"cannot unpack {len(val)} values into {count} names; "
-        f"the {type(val).__name__} has {len(val)}",
-        code="python_error",
-    )
-
-
-def unpack_rest(val: Any, items: list[Any] | None, least: int) -> CompilationError:
-    """*val* unpacked into names with a starred one: a pulse value, a value
-    that is not iterable (*items* None), or one with fewer than *least*
-    items."""
-    if val.__class__ is IRValue:
-        return CompilationError(
-            f"cannot unpack a pulse {val.vtype} value",
-            code="wrong_argument",
-        )
-    if items is None:
-        return CompilationError(f"cannot unpack {type(val).__name__}", code="python_error")
-    return CompilationError(
-        f"not enough values to unpack: expected at least {least}, got {len(items)}",
-        code="python_error",
-    )
-
-
-def subscript_failed(what: str, obj: Any, index: Any, error: Exception) -> CompilationError:
-    """A subscript assignment (*what* "assignment") or del that Python refused."""
-    target = f"{type(obj).__name__}[{index!r}]"
-    return CompilationError(
-        f"assignment failed: {target} = ...: {error}"
-        if what == "assignment"
-        else f"del failed: {target}: {error}",
-        code="python_error",
     )
 
 
