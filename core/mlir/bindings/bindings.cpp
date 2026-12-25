@@ -17942,31 +17942,26 @@ struct ExitsMirror {
   ExitsMirror &operator=(const ExitsMirror &) = delete;
 };
 
-/// `method` of `held` called with the Python tuple `args`, converted as the
-/// extension's binding of it converts them: its result, or null with
-/// `failure` set to what it threw of this unit's own types.
+/// `method` of `held` called with the items of the Python tuple `args`,
+/// each converted to its parameter's type: its result.
+template <typename R, typename... A, size_t... I>
+nb::object callWith(PulseModule &held, R (PulseModule::*method)(A...),
+                    nb::handle args, std::index_sequence<I...>) {
+  auto items = nb::borrow<nb::tuple>(args);
+  return nb::cast((held.*method)(nb::cast<std::decay_t<A>>(items[I])...),
+                  nb::rv_policy::move);
+}
+
+/// `method` of `held` called with the Python tuple `args`: its result, or
+/// null with `failure` set to what it threw of this unit's own types.
 template <typename R, typename... A>
 nb::object callHeld(PulseModule &held, R (PulseModule::*method)(A...),
                     PyObject *args, cudaq_pulse::CoupledFailure &failure) {
-  nb::object call = nb::cpp_function([&held, method, &failure](A... a) {
-    nb::object out;
-    runCoupled(failure, [&] {
-      out =
-          nb::cast((held.*method)(std::forward<A>(a)...), nb::rv_policy::move);
-    });
-    if (failure.kind != cudaq_pulse::CoupledFailure::None) {
-      PyErr_SetString(PyExc_RuntimeError, failure.what.c_str());
-      throw nb::python_error();
-    }
-    return out;
+  nb::object out;
+  runCoupled(failure, [&] {
+    out = callWith(held, method, args, std::index_sequence_for<A...>());
   });
-  PyObject *out = PyObject_Call(call.ptr(), args, nullptr);
-  if (out)
-    return nb::steal(out);
-  if (failure.kind == cudaq_pulse::CoupledFailure::None)
-    throw nb::python_error();
-  PyErr_Clear();
-  return nb::object();
+  return out;
 }
 
 } // namespace
