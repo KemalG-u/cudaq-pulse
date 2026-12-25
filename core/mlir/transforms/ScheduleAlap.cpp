@@ -2330,6 +2330,23 @@ static mlir::LogicalResult checkLeaves(mlir::func::FuncOp function,
   return mlir::failure(found.wasInterrupted());
 }
 
+/// Whether alap places `function`, which holds a loop left at run time:
+/// one such loop, directly in its block, followed only by ops without
+/// regions, which keep their places after the leave point.
+static bool alapAroundLeaves(mlir::func::FuncOp function) {
+  if (function.getBody().getBlocks().size() != 1)
+    return false;
+  int loops = 0;
+  for (mlir::Operation &op : function.getBody().front()) {
+    if (loops > 0 && op.getNumRegions() != 0)
+      return false;
+    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
+      if (pulse::LeaveIfOp leave = leaveOf(loop); leave && !runsOut(leave))
+        ++loops;
+  }
+  return loops == 1;
+}
+
 class RecentStates {
 public:
   void push(llvm::ArrayRef<int64_t> state) {
@@ -2436,6 +2453,8 @@ public:
     lastEnd = kNever;
     if (tailNoted && !uncapped && tailMayPassOps())
       noteLastEnd();
+    if (leftLoops) [[unlikely]]
+      noteLeftStarts();
     samples.clear();
     callsInArms.clear();
     extrapolations.clear();
@@ -2445,7 +2464,87 @@ public:
     // that may hold one.
     if (expectations) [[unlikely]]
       return backwardBlockWithExpectations(region->front());
+    if (leftLoops) [[unlikely]]
+      return backwardAfterLeaves(region->front());
     return backwardBlock(region->front());
+  }
+
+  /// Backward, where a loop is left at run time: every op keeps its forward
+  /// start where it has one (backwardAfterLeaves, backwardLeave).
+  [[gnu::cold, gnu::noinline]] void noteLeftStarts() {
+    for (auto &[op, list] : samples)
+      for (const Sample &sample : list)
+        forwardStarts[op][sample.iteration] = sample.start;
+    forwardExtrapolations = extrapolations;
+    forwardExtrapolationsByLoop = ExtrapolationsByLoop(extrapolations);
+    noteForwardCovers();
+  }
+
+  /// backwardBlock() of the function's block, which holds a loop left at
+  /// run time (alap around such a loop): what follows the loop keeps its
+  /// forward start, tied to where the loop is left in its first round; the
+  /// loop's last round ends where it ended forward, and the ops of its
+  /// rounds and those before it are placed as late as that allows.
+  [[gnu::cold, gnu::noinline]] mlir::LogicalResult
+  backwardAfterLeaves(mlir::Block &block) {
+    bool after = true;
+    for (mlir::Operation &op : llvm::reverse(block.without_terminator())) {
+      if (after) {
+        if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
+          if (pulse::LeaveIfOp leave = leaveOf(loop);
+              leave && !runsOut(leave)) {
+            after = false;
+            for (mlir::Value result : loop.getResults())
+              if (auto it = leftLoopEnds.find(result); it != leftLoopEnds.end())
+                lateAt[result] = it->second;
+          }
+        if (after && op.getNumRegions() == 0 && forwardStarts.contains(&op)) {
+          int64_t start = forwardStartOf(&op);
+          pinned.insert(&op);
+          record(&op, start);
+          armStart = std::min(armStart, start);
+          for (mlir::Value operand : op.getOperands())
+            if (isTimedType(operand.getType()))
+              bound(operand, start);
+          continue;
+        }
+      }
+      if (mlir::failed(backwardOp(&op)))
+        return mlir::failure();
+    }
+    return mlir::success();
+  }
+
+  /// Backward, the place in its round where a loop is left at run time: it
+  /// keeps its forward start (what follows the loop is tied to it), the
+  /// values the loop carries are there by then, and its flag's readouts are
+  /// known there on the controller of each line the loop carries.
+  [[gnu::cold, gnu::noinline]] void backwardLeave(pulse::LeaveIfOp leave) {
+    mlir::Operation *op = leave.getOperation();
+    int64_t start = forwardStartOf(op);
+    pinned.insert(op);
+    record(op, start);
+    llvm::SmallVector<int64_t, 4> owners;
+    for (mlir::Value value : leave.getValues()) {
+      if (!isTimedType(value.getType()))
+        continue;
+      bound(value, start);
+      if (isLineType(value.getType()))
+        owners.push_back(controllerOfLine(value));
+    }
+    mlir::Value flag = leave.getFlag();
+    if (several() && !owners.empty())
+      lateInto(flag, perReader(flag, [&](int64_t reader) {
+                 int64_t latest = start;
+                 for (int64_t owner : owners)
+                   latest = std::min(latest,
+                                     start - controllers.extra(reader, owner));
+                 return latest;
+               }));
+    else
+      lateInto(flag, perReader(flag, [&](int64_t) { return start; }));
+    if (classical)
+      bound(flag, start);
   }
 
   /// Whether a hold or a sync may end after the forward schedule's last
@@ -10610,6 +10709,9 @@ private:
                                               : kAnyOwner);
       int64_t there = at + exit;
       most = std::max(most, ready(result) - there);
+      // Backward, under alap, the loop's last round ends where it ends
+      // here (backwardAfterLeaves).
+      leftLoopEnds[result] = ready(result);
       readyAt[result] = there;
       placed.push_back(there);
     }
@@ -14036,6 +14138,11 @@ private:
     }
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
       return backwardIf(branch);
+    if (leftLoops) [[unlikely]]
+      if (auto leave = mlir::dyn_cast<pulse::LeaveIfOp>(op)) {
+        backwardLeave(leave);
+        return mlir::success();
+      }
     int64_t time = kNever;
     for (mlir::Value result : op->getResults())
       if (classical || isTimedType(result.getType()))
@@ -15534,6 +15641,9 @@ private:
   /// Where each pulse.leave_if is placed in its loop's first round
   /// (forwardLeave).
   llvm::DenseMap<mlir::Operation *, int64_t> leaveFirst;
+  /// Where each value a loop left at run time carries is ready after its
+  /// last round, forward (afterLeftLoop).
+  llvm::DenseMap<mlir::Value, int64_t> leftLoopEnds;
   void noteMargin(int64_t margin) {
     for (auto *margins : marginWatch)
       margins->push_back(margin);
@@ -19064,14 +19174,16 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
   // pulse.call: the pass on the module does (scheduleModule).
   if (!withCalls && mlir::failed(pulse::refuseCalls(function))) [[unlikely]]
     return mlir::failure();
-  // A loop that is left at run time is placed where the passes place one,
-  // and the function as soon as possible (what follows the loop starts as
-  // soon as it is left).
+  // A loop that is left at run time is placed where the passes place one.
+  // Under alap, its rounds and what comes before it are placed as late as
+  // its last round allows, and what follows it keeps its place after the
+  // leave point (backwardAfterLeaves); where what follows is not a list of
+  // plain ops, the function is placed as soon as possible.
   if (pulse::leaveIfVerified()) [[unlikely]] {
     bool kept = false;
     if (mlir::failed(checkLeaves(function, resources, withCalls, kept)))
       return mlir::failure();
-    if (kept)
+    if (kept && isAlap && !alapAroundLeaves(function))
       isAlap = false;
   }
   // Nor, yet, an expectation anywhere but directly in the function.

@@ -726,8 +726,12 @@ The scheduler does not yet place such a loop in every case. It refuses one
 that is nested in another loop or in an ``if`` arm, one under a
 ``schedule`` block, one without a constant count, one under ``"rcp"`` or
 ``"alap_rcp"``, and one in a kernel that calls another kernel with
-``pulse.call``. A kernel with such a loop is scheduled as early as possible
-under ``"alap"``.
+``pulse.call``. Under ``"alap"``, the ops of the loop's rounds and the ops
+before the loop are placed as late as the loop's last round allows, and
+what follows the loop keeps its place after the leave point. When something
+after the loop holds a loop or an ``if`` of its own, or the kernel leaves
+more than one loop at run time, the kernel is scheduled as early as
+possible instead.
 
 .. _schedule-summary:
 

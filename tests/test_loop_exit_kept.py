@@ -13,7 +13,7 @@ import inspect
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
-from cudaq_pulse.compiler import Leave
+from cudaq_pulse.compiler import Leave, Pulse
 from cudaq_pulse.controller import ControllerLimitError
 from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, sync
 
@@ -201,3 +201,63 @@ def test_a_loop_run_out_needs_a_branch_not_a_loop_exit():
     no_branch = _controller(supports=[c for c in pulse.Capability if c != "branch"])
     with pytest.raises(ControllerLimitError, match="needs 'branch'"):
         _run_out(system=_on(no_branch))
+
+
+@pulse.kernel
+def flip_then_reset(qudit, tries: int):
+    d = get_drive_line(qudit)
+    r = get_readout_line(qudit)
+    flip = d.get_calibration(pulse.gates.X)
+    ro = r.get_calibration(pulse.gates.READOUT)
+    drive(d, flip)
+    for _ in range(tries):
+        m = readout(r, ro)
+        sync(d, r)
+        if not m:
+            break
+        drive(d, flip)
+        sync(d, r)
+    drive(d, flip)
+
+
+def _drives_outside_the_loop(program):
+    return [
+        event.start_cycles
+        for event in program.detail().events
+        if isinstance(event, Pulse) and event.kind == "drive" and not event.iteration
+    ]
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+def test_what_follows_a_loop_left_at_run_time_stays_at_the_leave_point(schedule):
+    compiled = pulse.compile(flip_then_reset, quantum_system=QS, schedule=schedule)
+    program = compiled.lower(Q0, 8)
+    (loop,) = program.timing.loops
+    (left,) = program.timing.breaks
+    before, after = _drives_outside_the_loop(program)
+    # The drive after the loop starts where the loop is left in its first
+    # round, under either schedule; at the latest the budget runs out.
+    assert after == loop.leave_cycles == left.bounds_cycles[0]
+    assert before < loop.leave_cycles < left.bounds_cycles[1]
+
+
+def test_alap_places_what_comes_before_a_left_loop_late():
+    def lowered(schedule):
+        return pulse.compile(flip_then_reset, quantum_system=QS, schedule=schedule).lower(Q0, 8)
+
+    asap, alap = lowered("asap"), lowered("alap")
+    (early, _), (late, _) = _drives_outside_the_loop(asap), _drives_outside_the_loop(alap)
+    flip = asap.schedule[0].duration_cycles
+    # Under asap the first flip starts the program; under alap it ends
+    # where the first round's sync needs its line, after the readout.
+    assert early == 0
+    assert late > early
+    first_readout = min(
+        event.start_cycles
+        for event in alap.detail().events
+        if isinstance(event, Pulse) and event.kind == "readout"
+    )
+    assert late + flip > first_readout
+    # The leave point and the budget are the same under both.
+    assert alap.timing.loops[0].leave_cycles == asap.timing.loops[0].leave_cycles
+    assert alap.timing.breaks[0].bounds_cycles == asap.timing.breaks[0].bounds_cycles
