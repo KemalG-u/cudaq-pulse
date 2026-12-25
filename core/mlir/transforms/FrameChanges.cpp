@@ -3115,7 +3115,7 @@ private:
     unsigned index = argument.getArgNumber() - 1;
     size_t level = pulse::enclosingLoops(loop).size();
     std::optional<Time> first =
-        carriedFree(loop.getInitArgs()[index], level, peeled);
+        carriedFree(beforeChanges(loop.getInitArgs()[index]), level, peeled);
     if (!first)
       return std::nullopt;
     // What the round hands on, back through the tone changes at its end:
