@@ -726,14 +726,17 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
 # of the one sentence it raised: the call takes two arguments more, the
 # tracer and the arm's start (2 nodes each).
 #
-# _emitter, 126 nodes: a loop short enough to be written out is tried as one
-# loop first when its round has a way out (a break), so that one left on a
-# value known only when the program runs is kept one loop: the scan of the
-# round that counts its calls also notes a jump past the loop or a return
-# (38), and is made once per loop of a kernel's code, kept by the code and
-# the loop's place (88, with its type written out), so that a compile after
-# the first does not scan again (it ran 100 bytecodes of compile_dd_cpmg8's
-# 9,234 per compile).
+# _emitter, 30,858 -> 30,851 nodes: a loop short enough to be written out is
+# tried as one loop first when its round has a way out (a break), so that one
+# left on a value known only when the program runs is kept one loop: the scan
+# of the round that counts its calls also notes a jump past the loop or a
+# return (38), and is made once per loop of a kernel's code, kept by the code
+# and the loop's place (88, with its type written out), so that a compile
+# after the first does not scan again (it ran 100 bytecodes of
+# compile_dd_cpmg8's 9,234 per compile). Less 133: nine errors (an envelope
+# value, unpacking, a subscript store or del, unequal durations, kernel calls
+# nested too deep, a ** argument, a value known only at run time, a choice of
+# too many values) are worded in kernel/_emit_errors.py, loaded when raised.
 _FIRST_COMPILE = {
     # The test of a value that results chose and the check of what an if
     # can choose are not counted here: they are in _conditions, each behind
@@ -834,7 +837,26 @@ _FIRST_COMPILE = {
     # the loop carries the line once (kernel/_line_names.py, loaded there):
     # carried for each name, the line had two values in the loop. The test
     # is one compare of two lengths a kept loop, after the names.
-    "cudaq_pulse.kernel._emitter": 31_254,
+    # Less 289 nodes (31,142 -> 30,853; the tracer had 31,128): the loops a
+    # trace is writing out now, read off the call stack for the error of a
+    # trace past its limit, are in kernel/_unrolled_loops.py, loaded there
+    # (721 nodes). Names a kept loop's body rebinds add 446: after a kept
+    # loop, a list its body made holds each line's value after the loop, as
+    # a name does (run by a kept loop whose body changed a list); a body
+    # that changed a list, or is traced again with list places entering on
+    # new channels, has its list places looked at in kernel/_kept_slots.py
+    # (loaded there); a waveform left by the body, a name an arm binds
+    # alone, a choice of too many values and a line both arms fetch are each
+    # an import and a call in the branch that meets them
+    # (kernel/_kept_waveforms.py, _round_joins.py, _settled.py,
+    # _arm_lines.py); a roll undone gives back the rounds its trace counted
+    # as written out; and a loop the default threshold writes out, written
+    # out kept as its rounds differ, is not traced as one body again (one
+    # look per roll at a set that is None until then, and its slot of
+    # _Lines). Plus 8 (30,853 -> 30,861) from main: the count of changes
+    # a kept loop's ifs compare is kept per trace, in the list the emitters
+    # share.
+    "cudaq_pulse.kernel._emitter": 30_861,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
