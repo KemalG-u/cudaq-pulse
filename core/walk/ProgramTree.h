@@ -116,8 +116,15 @@ PyObject *programTree(mlir::ModuleOp module, bool calls,
 /// programTree() of a module that holds a coupling line or takes a move
 /// line (ProgramTreeCoupled.cpp).
 PyObject *coupledProgramTree(mlir::ModuleOp module, bool calls,
-                             llvm::ArrayRef<double> values = {},
-                             bool exits = false);
+                             llvm::ArrayRef<double> values = {});
+
+/// programTree() of a program that leaves a loop at run time
+/// (ProgramTreeExits.cpp), and of one that also holds a coupling line or
+/// takes a move line (ProgramTreeCoupledExits.cpp).
+PyObject *exitsProgramTree(mlir::ModuleOp module, bool calls,
+                           llvm::ArrayRef<double> values = {});
+PyObject *coupledExitsProgramTree(mlir::ModuleOp module, bool calls,
+                                  llvm::ArrayRef<double> values = {});
 
 } // namespace cudaq_pulse
 

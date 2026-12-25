@@ -26,6 +26,8 @@ nanobind_add_module(
   WalkNative.cpp
   ProgramTree.cpp
   ProgramTreeCoupled.cpp
+  ProgramTreeExits.cpp
+  ProgramTreeCoupledExits.cpp
   # The dialects of the main extension's shared context.
   "${CUDAQ_PULSE_SOURCE_DIR}/core/mlir/bindings/ContextDialects.cpp"
 )
