@@ -527,12 +527,9 @@ class _Choice(Selection):
         self.vtype = "waveform" if getattr(then, "vtype", None) == "waveform" else None
         self.size = _choice_size(then) + _choice_size(other)
         if self.size > _MAX_CHOICE_VALUES:
-            raise CompilationError(
-                f"{self.origin} would have more than {_MAX_CHOICE_VALUES} values, one for "
-                "each combination of measurement outcomes it depends on; use it inside "
-                "the arms of the ifs instead",
-                code="limit_exceeded",
-            )
+            from ._emit_errors import too_many_values
+
+            raise too_many_values(self.origin)
 
     @property
     def origin(self) -> str:
@@ -612,12 +609,9 @@ class _Choice(Selection):
             raise outcome_error(convert, (self,), error) from None
 
     def _not_concrete(self, operation: str) -> NoReturn:
-        raise CompilationError(
-            f"{self.origin} is known only when the program runs, so it cannot be "
-            f"used for {operation} while the kernel traces; use it in a pulse op or "
-            "as an if condition, or do this inside each arm of the if",
-            code="runtime_value",
-        )
+        from ._emit_errors import not_concrete
+
+        raise not_concrete(self.origin, operation)
 
     def __repr__(self) -> str:
         if self.vtype == "condition":
@@ -1099,17 +1093,10 @@ def _sample_envelope(
             from ._emit_errors import envelope_number
 
             number = envelope_number(value, t * scale)
-        if number.imag != 0.0:
-            raise CompilationError(
-                f"custom(): the envelope returned {number} at t={t * scale}; complex envelopes "
-                "are not supported yet, so return real values",
-                code="invalid_waveform",
-            )
-        if not math.isfinite(number.real):
-            raise CompilationError(
-                f"custom(): the envelope returned {number.real} at t={t * scale}",
-                code="invalid_waveform",
-            )
+        if number.imag != 0.0 or not math.isfinite(number.real):
+            from ._emit_errors import envelope_value
+
+            raise envelope_value(number, t * scale)
         samples.append(number.real)
     return samples
 
@@ -1602,10 +1589,9 @@ def _merge_kwargs(target: dict[Any, Any], other: Any, strict: bool) -> None:
     try:
         keys = other.keys()
     except AttributeError:
-        raise CompilationError(
-            f"argument after ** must be a mapping, not {type(other).__name__}",
-            code="wrong_argument",
-        ) from None
+        from ._emit_errors import not_mapping
+
+        raise not_mapping(other) from None
     for key in keys:
         if strict and key in target:
             raise CompilationError(
@@ -2055,11 +2041,9 @@ class PulseIREmitter:
                     if not isinstance(val, (tuple, list)):
                         val = _unpack_iterable(val, arg)
                     elif len(val) != arg:
-                        raise CompilationError(
-                            f"cannot unpack {len(val)} values into {arg} names; "
-                            f"the {type(val).__name__} has {len(val)}",
-                            code="python_error",
-                        )
+                        from ._emit_errors import unpack_count
+
+                        raise unpack_count(val, arg)
                     stack.extend(reversed(val))
 
                 elif op is _build_tuple or op is _build_list:
@@ -2178,10 +2162,9 @@ class PulseIREmitter:
                     try:
                         obj[index] = value
                     except (TypeError, IndexError, KeyError, ValueError) as e:
-                        raise CompilationError(
-                            f"assignment failed: {type(obj).__name__}[{index!r}] = ...: {e}",
-                            code="python_error",
-                        ) from e
+                        from ._emit_errors import subscript_failed
+
+                        raise subscript_failed("assignment", obj, index, e) from e
                     if index.__class__ is slice and obj.__class__ is list:
                         self._track_slots(obj, 0)
 
@@ -2252,10 +2235,9 @@ class PulseIREmitter:
                     try:
                         del obj[index]
                     except (TypeError, IndexError, KeyError) as e:
-                        raise CompilationError(
-                            f"del failed: {type(obj).__name__}[{index!r}]: {e}",
-                            code="python_error",
-                        ) from e
+                        from ._emit_errors import subscript_failed
+
+                        raise subscript_failed("del", obj, index, e) from e
                     if obj.__class__ is list:
                         self._track_slots(obj, 0)
 
@@ -2291,23 +2273,14 @@ class PulseIREmitter:
                 elif op is bc.UNPACK_EX:
                     before, after = arg
                     val = pop()
-                    if val.__class__ is IRValue:
-                        raise CompilationError(
-                            f"cannot unpack a pulse {val.vtype} value",
-                            code="wrong_argument",
-                        )
                     try:
-                        items = list(val)
+                        items = None if val.__class__ is IRValue else list(val)
                     except TypeError:
-                        raise CompilationError(
-                            f"cannot unpack {type(val).__name__}", code="python_error"
-                        ) from None
-                    if len(items) < before + after:
-                        raise CompilationError(
-                            f"not enough values to unpack: expected at least {before + after}, "
-                            f"got {len(items)}",
-                            code="python_error",
-                        )
+                        items = None
+                    if items is None or len(items) < before + after:
+                        from ._emit_errors import unpack_rest
+
+                        raise unpack_rest(val, items, before + after)
                     rest = items[before : len(items) - after]
                     self._track_slots(rest, 0)
                     self._note_fresh(rest)
@@ -4204,11 +4177,9 @@ class PulseIREmitter:
     ) -> None:
         code = fn.__code__
         if self._depth >= MAX_INLINE_DEPTH:
-            raise CompilationError(
-                f"{fn.__name__}: kernel calls nest more than {MAX_INLINE_DEPTH} deep; "
-                "a recursive kernel must stop at a condition known at compile time",
-                code="limit_exceeded",
-            )
+            from ._emit_errors import nested_too_deep
+
+            raise nested_too_deep(fn)
         general = code.co_kwonlyargcount or code.co_flags & _VARIADIC
         if general:
             # *args, **kwargs and keyword-only parameters bind as Python binds them.
@@ -4541,11 +4512,9 @@ class PulseIREmitter:
             if len(operands) == 2:
                 right = known.get(operands[1].vid)
                 if left is not None and right is not None and left != right:
-                    raise CompilationError(
-                        f"{fname}() operands have durations {left} and {right}; "
-                        "waveform arithmetic needs equal durations",
-                        code="invalid_waveform",
-                    )
+                    from ._emit_errors import unequal_durations
+
+                    raise unequal_durations(fname, left, right)
                 return left if left is not None else right
             return left
         if fname == "custom_samples":

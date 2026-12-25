@@ -345,6 +345,108 @@ def envelope_number(value: Any, t: float) -> complex:
     )
 
 
+def envelope_value(number: complex, t: float) -> CompilationError:
+    """custom(): an envelope value that is complex or not finite."""
+    if number.imag != 0.0:
+        return CompilationError(
+            f"custom(): the envelope returned {number} at t={t}; complex envelopes "
+            "are not supported yet, so return real values",
+            code="invalid_waveform",
+        )
+    return CompilationError(
+        f"custom(): the envelope returned {number.real} at t={t}",
+        code="invalid_waveform",
+    )
+
+
+def unpack_count(val: tuple[Any, ...] | list[Any], count: int) -> CompilationError:
+    """A tuple or list unpacked into *count* names it does not hold."""
+    return CompilationError(
+        f"cannot unpack {len(val)} values into {count} names; "
+        f"the {type(val).__name__} has {len(val)}",
+        code="python_error",
+    )
+
+
+def unpack_rest(val: Any, items: list[Any] | None, least: int) -> CompilationError:
+    """*val* unpacked into names with a starred one: a pulse value, a value
+    that is not iterable (*items* None), or one with fewer than *least*
+    items."""
+    if val.__class__ is IRValue:
+        return CompilationError(
+            f"cannot unpack a pulse {val.vtype} value",
+            code="wrong_argument",
+        )
+    if items is None:
+        return CompilationError(f"cannot unpack {type(val).__name__}", code="python_error")
+    return CompilationError(
+        f"not enough values to unpack: expected at least {least}, got {len(items)}",
+        code="python_error",
+    )
+
+
+def subscript_failed(what: str, obj: Any, index: Any, error: Exception) -> CompilationError:
+    """A subscript assignment (*what* "assignment") or del that Python refused."""
+    target = f"{type(obj).__name__}[{index!r}]"
+    return CompilationError(
+        f"assignment failed: {target} = ...: {error}"
+        if what == "assignment"
+        else f"del failed: {target}: {error}",
+        code="python_error",
+    )
+
+
+def unequal_durations(fname: str, left: int, right: int) -> CompilationError:
+    """Waveform arithmetic on operands of different durations."""
+    return CompilationError(
+        f"{fname}() operands have durations {left} and {right}; "
+        "waveform arithmetic needs equal durations",
+        code="invalid_waveform",
+    )
+
+
+def nested_too_deep(fn: Any) -> CompilationError:
+    """Kernel calls nested past MAX_INLINE_DEPTH."""
+    from ._emitter import MAX_INLINE_DEPTH
+
+    return CompilationError(
+        f"{fn.__name__}: kernel calls nest more than {MAX_INLINE_DEPTH} deep; "
+        "a recursive kernel must stop at a condition known at compile time",
+        code="limit_exceeded",
+    )
+
+
+def not_mapping(other: Any) -> CompilationError:
+    """A ** argument that is not a mapping."""
+    return CompilationError(
+        f"argument after ** must be a mapping, not {type(other).__name__}",
+        code="wrong_argument",
+    )
+
+
+def not_concrete(origin: Any, operation: str) -> CompilationError:
+    """A value known only when the program runs, used for *operation* while
+    the kernel traces."""
+    return CompilationError(
+        f"{origin} is known only when the program runs, so it cannot be "
+        f"used for {operation} while the kernel traces; use it in a pulse op or "
+        "as an if condition, or do this inside each arm of the if",
+        code="runtime_value",
+    )
+
+
+def too_many_values(origin: Any) -> CompilationError:
+    """A value chosen by measurement outcomes with too many possible values."""
+    from ._emitter import _MAX_CHOICE_VALUES
+
+    return CompilationError(
+        f"{origin} would have more than {_MAX_CHOICE_VALUES} values, one for "
+        "each combination of measurement outcomes it depends on; use it inside "
+        "the arms of the ifs instead",
+        code="limit_exceeded",
+    )
+
+
 def host_call(function: Any) -> CompilationError:
     """A classical function called in a kernel, not submitted."""
     from ._classical import overrides_submit
