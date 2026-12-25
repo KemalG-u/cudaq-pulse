@@ -154,12 +154,14 @@ def _call_sites(
 
 
 # A loop whose tone changes, made once their answers are in, cross the free
-# time of their line with no block of rounds that repeats.
+# time of their line with no block of rounds that repeats; or whose first
+# rounds, taken off where a change is made elsewhere, are too many.
 _CROSSING = re.compile(
     r"^the (?P<kind>shift_frequency|set_frequency|shift_phase|set_phase)"
     r"(?: of an answer of @(?P<symbol>\S+))?"
     r"(?P<loops>(?: in a loop (?:of \d+ rounds|whose rounds are known only as it runs))+), "
-    r"(?P<what>made once its value is in, .*?): (?P<fix>shorten the loop or restructure it)$"
+    r"(?P<what>made (?:once its value is in|where its tone is free), .*?): "
+    r"(?P<fix>shorten the loop or restructure it)$"
 )
 # Each kind's op and the attribute that holds its value.
 _RETUNE_KINDS = {

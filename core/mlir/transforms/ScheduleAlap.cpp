@@ -18054,10 +18054,27 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
             else
               error << " in a loop whose rounds are known only as it runs";
           }
-          error << ", made once its value is in, comes after the drives "
-                   "on its line end in some rounds and before in others, and "
-                   "no block of at most 1024 rounds repeats so that it is made "
-                   "there in every one: shorten the loop or restructure it";
+          // A change of a value known before the program runs is made
+          // where its tone is free, which only the first round of a loop
+          // differs in: that round taken off is more than the budget.
+          bool chosen = false;
+          if (change->getNumOperands() >= 2) {
+            mlir::Operation *def = change->getOperand(1).getDefiningOp();
+            chosen = !def || !def->hasTrait<mlir::OpTrait::ConstantLike>();
+          }
+          chosen = chosen || change->getParentOfType<mlir::scf::IfOp>();
+          if (chosen)
+            error << ", made once its value is in, comes after the drives "
+                     "on its line end in some rounds and before in others, "
+                     "and no block of at most 1024 rounds repeats so that "
+                     "it is made there in every one: shorten the loop or "
+                     "restructure it";
+          else
+            error << ", made where its tone is free, is free elsewhere in "
+                     "the loop's first round than in the rest, and taking "
+                     "first rounds off writes out more than "
+                  << kMostCrossingRounds
+                  << " rounds in all: shorten the loop or restructure it";
           return mlir::failure();
         }
         problems.push_back(NotAffine{mlir::cast<mlir::scf::ForOp>(loop), front,

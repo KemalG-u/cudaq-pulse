@@ -819,12 +819,13 @@ public:
     bool unanchored = opensRounds;
     std::optional<Time> time = freeAt(change->getOperand(0));
     // A change that retimes, of a tone a kept loop hands from round to
-    // round: where the rounds written out make it, its loop's first round
-    // taken off where that one makes it elsewhere. At the next pulse, or
+    // round (or that tone through the changes just before it, which take
+    // no time): where the rounds written out make it, its loop's first
+    // round taken off where that one makes it elsewhere. At the next pulse, or
     // at the start of a round, it would be made later or earlier than
     // there, and its tone would play with another phase.
-    if (!time && depth && !opensRounds && !outcomes.delayed() &&
-        retimes(change) && !chosenHere(change))
+    if (depth && !opensRounds && !outcomes.delayed() && retimes(change) &&
+        !chosenHere(change) && (!time || unknownBefore(change)))
       if (std::optional<Time> carried = carriedPlace(change, line, depth)) {
         finish(change, std::move(*carried), nullptr, opener, depth);
         return;
@@ -3146,6 +3147,26 @@ private:
     return after;
   }
 
+  /// `tone` back through the tone changes made where it is free, which
+  /// take no time: those before a change are made no later than it.
+  static mlir::Value beforeChanges(mlir::Value tone) {
+    while (mlir::Operation *def = tone.getDefiningOp()) {
+      if (!isFrameChange(def) || valueChosen(def))
+        break;
+      tone = def->getOperand(0);
+    }
+    return tone;
+  }
+
+  /// Whether the tone `change` changes is free at a time known only from
+  /// the tone changes before it: placed at the next pulse, or at the
+  /// start of a round, where the rounds written out make them elsewhere.
+  bool unknownBefore(mlir::Operation *change) {
+    mlir::Value tone = change->getOperand(0);
+    mlir::Value bare = beforeChanges(tone);
+    return bare != tone && !freeAt(bare);
+  }
+
   /// Whether `op` comes before `change` in program order, where changes
   /// are placed: so is placed already, in this pass.
   static bool placedBefore(mlir::Operation *op, mlir::Operation *change) {
@@ -3174,7 +3195,8 @@ private:
     llvm::SmallVector<mlir::scf::ForOp, 2> peeled;
     fresh = &found;
     placing = change;
-    std::optional<Time> at = carriedFree(change->getOperand(0), depth, peeled);
+    std::optional<Time> at =
+        carriedFree(beforeChanges(change->getOperand(0)), depth, peeled);
     if (at && line) {
       std::optional<Time> reached = carriedFree(line, depth, peeled);
       if (!reached)
@@ -3975,8 +3997,14 @@ private:
     }
     if (isFrameChange(def)) {
       // While carriedPlace looks, a change not placed yet in this pass (the
-      // one it places, or one after it) holds no time of this pass.
-      if (!pulse::hasStart(def) || (placing && !placedBefore(def, placing)))
+      // one it places, or one after it) holds no time of this pass: one
+      // made where its tone is free hands it on free where it came in.
+      if (placing && !placedBefore(def, placing)) {
+        if (def == placing || valueChosen(def))
+          return std::nullopt;
+        return freeAt(def->getOperand(0));
+      }
+      if (!pulse::hasStart(def))
         return std::nullopt;
       return timeOf(def, 0);
     }
