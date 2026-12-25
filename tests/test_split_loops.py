@@ -741,9 +741,12 @@ def test_the_bound_on_a_loop_written_out_counts_every_group():
     assert len(events) == 201 and not _loops(events)
     # 2.5e6 rounds are under the bound one group at a time (2.5e6 events)
     # and over it together (5e6): refused, as main refuses the whole loop.
+    # The loop's first round is taken off: under the default policy the
+    # second line's first drive starts later than its tone came into the
+    # loop, where the loop written out makes the first change.
     with pytest.raises(ValueError, match=r"iterations do not repeat one period apart") as refused:
         _retuned_pairs(2_500_000).export_to_controller(version=2)
-    assert re.search(r"this one's 2500000 iterations make more than 4194304", str(refused.value)), (
+    assert re.search(r"this one's 2499999 iterations make more than 4194304", str(refused.value)), (
         refused.value
     )
 
