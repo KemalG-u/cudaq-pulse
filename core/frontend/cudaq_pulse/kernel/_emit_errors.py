@@ -330,9 +330,8 @@ def line_op_arity_error(fname: str, count: int) -> CompilationError:
     return CompilationError(message, code="wrong_argument")
 
 
-# *value*, what a ``custom()`` envelope returned at *t* without
-# ``__float__``, as complex() reads it; a string, which complex() would
-# parse, is an error.
+# *value*, what a ``custom()`` envelope returned at *t* that is not a float,
+# as complex() reads it; a string, which complex() would parse, is an error.
 def envelope_number(value: Any, t: float) -> complex:
     if not isinstance(value, (str, bytes, bytearray)):
         try:

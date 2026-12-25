@@ -1093,17 +1093,14 @@ def _sample_envelope(
                 "wf_scale(custom(duration, f), amplitude)",
                 code="invalid_waveform",
             )
-        # A complex scalar that is not a Python complex (NumPy's complex128) has a
-        # __float__ that drops the imaginary part, so read it as a complex first.
-        if isinstance(value, numbers.Complex) and not isinstance(value, numbers.Real):
-            number: complex = complex(value)
+        if isinstance(value, float):
+            number: complex = value.__float__()
         else:
-            try:
-                number = value.__float__()
-            except (AttributeError, TypeError, ValueError):
-                from ._emit_errors import envelope_number
+            # Read as a complex: the __float__ of a NumPy complex drops its
+            # imaginary part.
+            from ._emit_errors import envelope_number
 
-                number = envelope_number(value, t * scale)
+            number = envelope_number(value, t * scale)
         if number.imag != 0.0:
             raise CompilationError(
                 f"custom(): the envelope returned {number} at t={t * scale}; complex envelopes "
