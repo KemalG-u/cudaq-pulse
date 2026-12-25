@@ -6948,26 +6948,32 @@ public:
   void noteCalls() { shape_.calls = pulse::moduleHasCalls(*module_); }
 
   /// Whether the program leaves a loop at run time: a pulse.leave_if
-  /// (asked only in a process that has verified one, once per version of
-  /// the module: the walk and the export ask it every time), or a loop
-  /// compiled with loop_exit="run_out" (marked on the module).
+  /// (looked for only in a process that has verified one), or a loop
+  /// compiled with loop_exit="run_out" (marked on the module). Asked of the
+  /// module once per version and per answer of pulse::leaveIfVerified():
+  /// the walks and the export ask it every time (leavesAt_).
   bool leaves_loops() {
-    if (!pulse::leaveIfVerified())
-      return (*module_)->hasAttr(pulse::kRunsOutLoopsAttr);
+    bool verified = pulse::leaveIfVerified();
+    uint64_t key = kLeavesAsked | (version_.load() << 1 | verified) << 1;
+    uint64_t at = leavesAt_.value.load(std::memory_order_relaxed);
+    if ((at | 1) == (key | 1)) [[likely]]
+      return at & 1;
+    return leavesLoopsAt(key, verified);
+  }
+
+  /// leaves_loops() asked of the module, kept at `key`.
+  LLVM_ATTRIBUTE_NOINLINE bool leavesLoopsAt(uint64_t key, bool verified) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    uint64_t version = version_.load();
-    if (leavesVersion_ != version) {
-      leaves_ = (*module_)->hasAttr(pulse::kRunsOutLoopsAttr) ||
-                module_
-                    ->walk([](mlir::Operation *op) {
-                      return pulse::isLeaveIf(op)
-                                 ? mlir::WalkResult::interrupt()
-                                 : mlir::WalkResult::advance();
-                    })
-                    .wasInterrupted();
-      leavesVersion_ = version;
-    }
-    return leaves_;
+    bool leaves = (*module_)->hasAttr(pulse::kRunsOutLoopsAttr) ||
+                  (verified && module_
+                                   ->walk([](mlir::Operation *op) {
+                                     return pulse::isLeaveIf(op)
+                                                ? mlir::WalkResult::interrupt()
+                                                : mlir::WalkResult::advance();
+                                   })
+                                   .wasInterrupted());
+    leavesAt_.value.store(key | leaves, std::memory_order_relaxed);
+    return leaves;
   }
 
   /// Whether the module plays a pulse.probe, whose pulse.acquire windows the
@@ -14108,10 +14114,12 @@ private:
   // it was asked at; none before it is first asked.
   uint64_t probesVersion_ = UINT64_MAX;
   bool probes_ = false;
-  // Whether the program leaves a loop at run time (leaves_loops), at the
-  // version_ it was asked at.
-  uint64_t leavesVersion_ = UINT64_MAX;
-  bool leaves_ = false;
+  // Whether the program leaves a loop at run time (leaves_loops), with the
+  // version_ and the answer of pulse::leaveIfVerified() it was asked at:
+  // kLeavesAsked | (version_, verified) << 1 | the answer; 0 before it is
+  // first asked.
+  static constexpr uint64_t kLeavesAsked = uint64_t(1) << 63;
+  Version leavesAt_;
   // What classical_calls() last found in a module that declares calls, for
   // call_events(): the version_ it was found at, how many calls it listed,
   // and whether an op is computed from an answer of one. There is none
