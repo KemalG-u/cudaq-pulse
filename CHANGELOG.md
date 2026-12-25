@@ -3817,6 +3817,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A NumPy complex envelope is refused like a Python one.** An envelope
+  passed to `custom()` that returned a `numpy.complex128` with a nonzero
+  imaginary part was sampled through its `__float__`, which keeps only the
+  real part: the imaginary part was dropped with only NumPy's
+  `ComplexWarning`, and the program compiled with a real envelope. It now
+  raises the same `CompilationError` as a Python `complex`, naming the value
+  and the time; NumPy floats and `complex128` values with a zero imaginary
+  part work as before (#1280).
+
 - **A coupling line both arms of a measured `if` fetch compiles.** Where each
   arm fetched one coupling line as its own and bound one name to it, the
   name, or a fetch of the line again, after the `if` stopped the trace with
