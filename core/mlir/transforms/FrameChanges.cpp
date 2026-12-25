@@ -23,10 +23,15 @@
 // each line's timeline starts its delay late: its first op, and the sync it
 // reaches, that much after the schedule places them. So a frequency changed
 // before a wait and changed back after it runs at the changed frequency through
-// the wait. Where that time is not one pattern over the iterations of a loop (a
-// change before the first pulse of an iteration on a tone the previous
-// iteration played), the change is placed at the start of the next drive or
-// readout that plays with it. In a kept loop a change keeps the place the
+// the wait. A frequency change, or a phase set in a function that changes a
+// frequency, of a tone a kept loop hands from round to round is made where the
+// rounds written out make it: where the round before left its tone and line,
+// in the first round where they came into the loop; a first round that makes
+// it elsewhere than the rest is taken off the loop. Otherwise, where that time
+// is not one pattern over the iterations of a loop (a change before the first
+// pulse of an iteration on a tone the previous iteration played), the change
+// is placed at the start of the next drive or readout that plays with it. In a
+// kept loop a change keeps the place the
 // iterations written out give it, at one time in each iteration where no op
 // of the loop moves its tone or line (period 0): made at the start of each
 // iteration, a frequency change or a phase set would be made later than
@@ -813,6 +818,17 @@ public:
     // segments, which start where the program gets there.
     bool unanchored = opensRounds;
     std::optional<Time> time = freeAt(change->getOperand(0));
+    // A change that retimes, of a tone a kept loop hands from round to
+    // round: where the rounds written out make it, its loop's first round
+    // taken off where that one makes it elsewhere. At the next pulse, or
+    // at the start of a round, it would be made later or earlier than
+    // there, and its tone would play with another phase.
+    if (!time && depth && !opensRounds && !outcomes.delayed() &&
+        retimes(change) && !chosenHere(change))
+      if (std::optional<Time> carried = carriedPlace(change, line, depth)) {
+        finish(change, std::move(*carried), nullptr, opener, depth);
+        return;
+      }
     if (time) {
       source = sourceOf(change->getOperand(0));
       // Free after a change made once its value is in: that change, in
@@ -3036,6 +3052,140 @@ private:
     return *anyRetune;
   }
 
+  /// Whether the function of `change` changes a frequency anywhere: only
+  /// then does the time a phase is set at change the phase its tone plays
+  /// with (retimes).
+  bool detunesIn(mlir::Operation *change) {
+    if (!anyDetune) {
+      mlir::Operation *function = change;
+      while (function->getParentOp() &&
+             !mlir::isa<mlir::ModuleOp>(function->getParentOp()))
+        function = function->getParentOp();
+      anyDetune =
+          function
+              ->walk([](mlir::Operation *op) {
+                if (mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(
+                        op))
+                  return mlir::WalkResult::interrupt();
+                return mlir::WalkResult::advance();
+              })
+              .wasInterrupted();
+    }
+    return *anyDetune;
+  }
+
+  /// Whether the time `change` is made at changes the phase its tone plays
+  /// with from there: a frequency change, or a phase set in a function that
+  /// changes a frequency. A phase shift adds the same whenever it is made.
+  bool retimes(mlir::Operation *change) {
+    if (mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(change))
+      return true;
+    return mlir::isa<pulse::SetPhaseOp>(change) && detunesIn(change);
+  }
+
+  /// Where `value`, a tone or line that a kept loop hands from round to
+  /// round (so freeAt finds no one pattern), is free over the `depth` loops
+  /// around it, as the rounds written out free it: in each round after the
+  /// first where the round before left it, and in the first where it came
+  /// into the loop. A loop whose rounds change a tone with tone changes
+  /// only, which take no time, hands it on where it came in. A loop whose
+  /// first round differs from the rest is added to `peeled`: that round is
+  /// taken off the loop, and the rest are at one start and period. None
+  /// where that is not known in some round.
+  std::optional<Time>
+  carriedFree(mlir::Value value, size_t depth,
+              llvm::SmallVectorImpl<mlir::scf::ForOp> &peeled) {
+    if (std::optional<Time> known = freeAt(value)) {
+      known->periods.resize(depth, 0);
+      return known;
+    }
+    auto argument = mlir::dyn_cast<mlir::BlockArgument>(value);
+    if (!argument || argument.getArgNumber() == 0)
+      return std::nullopt;
+    auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+        argument.getOwner()->getParentOp());
+    if (!loop)
+      return std::nullopt;
+    unsigned index = argument.getArgNumber() - 1;
+    size_t level = pulse::enclosingLoops(loop).size();
+    std::optional<Time> first =
+        carriedFree(loop.getInitArgs()[index], level, peeled);
+    if (!first)
+      return std::nullopt;
+    // What the round hands on, back through the tone changes at its end:
+    // those are made where the tone is free after what is before them, or
+    // where the line reaches them, which carriedPlace takes too.
+    mlir::Value back = loop.getBody()->getTerminator()->getOperand(index);
+    while (mlir::Operation *def = back.getDefiningOp()) {
+      if (!isFrameChange(def))
+        break;
+      back = def->getOperand(0);
+    }
+    if (back == argument) {
+      first->periods.resize(depth, 0);
+      return first;
+    }
+    std::optional<Time> after = freeAt(back);
+    if (!after || after->periods.size() != level + 1)
+      return std::nullopt;
+    after->base -= after->periods[level];
+    first->periods.resize(level + 1, 0);
+    if (first->base != after->base ||
+        !std::equal(first->periods.begin(), first->periods.begin() + level,
+                    after->periods.begin())) {
+      std::optional<int64_t> trips = pulse::constantTripCount(loop);
+      if (!trips)
+        return std::nullopt;
+      if (*trips <= 1) {
+        first->periods.resize(depth, 0);
+        return first;
+      }
+      peeled.push_back(loop);
+    }
+    after->periods.resize(depth, 0);
+    return after;
+  }
+
+  /// Where `change`, which retimes and whose tone a kept loop hands from
+  /// round to round, is made in each round as the rounds written out make
+  /// it: where its tone is free (carriedFree), or, when later in every
+  /// round, where `line` (null if none) is; never past the drive or readout
+  /// that plays with it. A loop whose first round makes it elsewhere than
+  /// the rest has that round taken off (crossed). None where that is not
+  /// one start and period.
+  std::optional<Time> carriedPlace(mlir::Operation *change, mlir::Value line,
+                                   size_t depth) {
+    llvm::SmallVector<mlir::Value, 8> found;
+    llvm::SmallVector<mlir::scf::ForOp, 2> peeled;
+    fresh = &found;
+    std::optional<Time> at = carriedFree(change->getOperand(0), depth, peeled);
+    if (at && line) {
+      std::optional<Time> reached = carriedFree(line, depth, peeled);
+      if (!reached)
+        at.reset();
+      else if (notBefore(*reached, *at))
+        at = std::move(reached);
+      else if (!notBefore(*at, *reached))
+        at.reset();
+    }
+    fresh = nullptr;
+    // Those times read values later in the round than the change, the
+    // change itself or tone changes after it, which are not placed yet:
+    // each is found again once they are.
+    for (mlir::Value value : found)
+      free.erase(value);
+    // Without the schedule passes taking a first round off (a module with
+    // a coupling line), the first round would differ.
+    if (!at || (pulse::kCoupled && !peeled.empty()))
+      return std::nullopt;
+    std::optional<Time> next = nextPulse(change->getResult(0), depth);
+    if (next && !notBefore(*next, *at))
+      return std::nullopt;
+    for (mlir::scf::ForOp loop : peeled)
+      crossed(change, loop, /*front=*/1);
+    return at;
+  }
+
   /// Where `line`, which a loop carries from round to round (so freeAt
   /// finds no one pattern), bounds a change made once its value is in at
   /// `known`: none where the value is in once the line is free in every
@@ -3724,6 +3874,8 @@ private:
       work.pop_back();
       std::optional<Time> time = findFree(value);
       free.try_emplace(value, std::move(time));
+      if (fresh) [[unlikely]]
+        fresh->push_back(value);
     }
     return free.find(tone)->second;
   }
@@ -3844,9 +3996,27 @@ private:
         mlir::Operation *source = sourceOf(value);
         return source && branch->isAncestor(source);
       };
-      if (then && !otherwise && roundsOwn(elseValue) && plays(thenValue))
+      // So too where it hands on a tone change of that value made before
+      // the branch that the arm that plays plays with: the change is made
+      // no later than that pulse.
+      auto handsOn = [&](mlir::Value value, mlir::Region &playing) {
+        mlir::Operation *def = value.getDefiningOp();
+        if (def && isFrameChange(def) && !branch->isAncestor(def)) {
+          mlir::Operation *first = firstPulse(value, /*intoLoops=*/false);
+          if (!first || !playing.isAncestor(first->getParentRegion()))
+            return false;
+          do {
+            value = def->getOperand(0);
+            def = value.getDefiningOp();
+          } while (def && isFrameChange(def));
+        }
+        return roundsOwn(value);
+      };
+      if (then && !otherwise && plays(thenValue) &&
+          handsOn(elseValue, branch.getThenRegion()))
         otherwise = then;
-      else if (otherwise && !then && roundsOwn(thenValue) && plays(elseValue))
+      else if (otherwise && !then && plays(elseValue) &&
+               handsOn(thenValue, branch.getElseRegion()))
         then = otherwise;
       if (!then || !otherwise)
         return std::nullopt;
@@ -3966,6 +4136,11 @@ private:
   std::optional<bool> anyChosen;
   /// retunesIn's answer, found once.
   std::optional<bool> anyRetune;
+  /// detunesIn's answer, found once.
+  std::optional<bool> anyDetune;
+  /// While carriedPlace looks, the values freeAt found: it forgets them
+  /// after (carriedPlace).
+  llvm::SmallVectorImpl<mlir::Value> *fresh = nullptr;
   struct ReadoutNode {
     mlir::Operation *readout;
     llvm::SmallVector<unsigned, 2> from;
@@ -4509,12 +4684,14 @@ pulse::loopsAnswersCross(mlir::Operation *op, int64_t latency) {
   auto module = function->getParentOfType<mlir::ModuleOp>();
   if (!module || pulse::saysCouplingLines(module))
     return loops;
-  // Only a loop that holds a tone change made once its value is in is
-  // written out (FramePlacement::crossed).
+  // Only a loop that holds a tone change made once its value is in, or one
+  // that retimes (FramePlacement::carriedPlace), is reshaped
+  // (FramePlacement::crossed).
   if (!function
            .walk([](mlir::Operation *op) {
              if (isFrameChange(op) && op->getParentOfType<mlir::scf::ForOp>() &&
-                 FramePlacement::hasChosenValue(op))
+                 (!mlir::isa<pulse::ShiftPhaseOp>(op) ||
+                  FramePlacement::hasChosenValue(op)))
                return mlir::WalkResult::interrupt();
              return mlir::WalkResult::advance();
            })

@@ -1,0 +1,230 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""A frequency change, or a phase set on a detuned tone, in a kept loop is
+made where the loop written out makes it, so every pulse after it plays with
+the same phase (issue #1319).
+
+The time such a change is made matters: from there the tone runs at its new
+frequency, and the phase it has at its next drive or readout is what it
+gained since. Of a tone the loop hands from round to round, the loop written
+out makes the change where the round before left the tone and its line, and
+in the first round where they came into the loop. A kept loop makes it there
+too, at one start and period over the rounds; a loop whose first round makes
+it elsewhere has that round taken off. Here the kept loop's export is
+compared with the export of the same loop written out, under ``asap`` and
+``alap``: hand-written programs (a change in an inner loop while another line
+is busy, one right before a measured ``if``, one in a loop that plays its
+tone later in the round) and generated ones.
+"""
+
+from __future__ import annotations
+
+import random
+from typing import Any
+
+import cudaq_pulse as pulse
+import pytest
+from cudaq_pulse.ops import (
+    drive,
+    get_drive_line,
+    get_readout_line,
+    readout,
+    set_phase,
+    shift_frequency,
+    shift_phase,
+    square,
+)
+from cudaq_pulse.quantum_systems import PhysicalQudit
+
+from ._exports import written_out_differs
+
+QS = pulse.quantum_system(
+    name="retuned",
+    qudits={
+        i: PhysicalQudit(i, 5.0e9 + 1.0e8 * i, 50.0, 30.0, anharmonicity_hz=-3.0e8)
+        for i in range(2)
+    },
+)
+POLICIES = ("asap", "alap")
+KEPT, WRITTEN_OUT = 0, 10**6
+SAID = ("kind", "line", "start_cycles", "duration_cycles", "amplitude", "frequency_hz", "phase_rad")
+
+
+# Two drives of different amplitudes: written out, the end of one round and
+# the start of the next do not fuse.
+@pulse.kernel
+def _two(d):
+    drive(d, square(16, 0.1))
+    drive(d, square(8, 0.2))
+
+
+@pulse.kernel
+def _read(r):
+    readout(r, square(24, 0.05))
+    readout(r, square(16, 0.07))
+
+
+NAMES: dict[str, Any] = {
+    "_two": _two,
+    "_read": _read,
+    "drive": drive,
+    "get_drive_line": get_drive_line,
+    "get_readout_line": get_readout_line,
+    "readout": readout,
+    "set_phase": set_phase,
+    "shift_frequency": shift_frequency,
+    "shift_phase": shift_phase,
+    "square": square,
+}
+
+
+def _kernel(body: str) -> Any:
+    source = (
+        "def k(q):\n"
+        "    r = get_readout_line(q)\n"
+        "    d = get_drive_line(q)\n"
+        f"{body}"
+        "    drive(get_drive_line(q), square(16, 0.45))\n"
+    )
+    names = dict(NAMES)
+    exec(compile(source, "<retuned>", "exec"), names)  # noqa: S102
+    return names["k"]
+
+
+def _lowered(body: str, threshold: int, policy: str) -> Any:
+    kernel = pulse.kernel(unroll_threshold=threshold)(_kernel(body))
+    return pulse.compile(kernel, quantum_system=QS, schedule=policy).lower(QS.qudits[0])
+
+
+def _events(lowered: Any) -> list[dict]:
+    """The drives and readouts of the flat export, in time order: each with
+    the frequency and phase it plays with."""
+    pulses = [
+        {key: event[key] for key in SAID}
+        for event in lowered.export_to_controller()["events"]
+        if event["kind"] != "frame_update"
+    ]
+    return sorted(pulses, key=lambda e: (e["start_cycles"], e["line"], e["kind"]))
+
+
+# The issue's program: the change in an inner loop, and a readout on another
+# line in each round.
+INNER = """\
+    for _ in range(3):
+        for _ in range(2):
+            shift_frequency(d.tone, 1e5)
+        _read(r)
+        _two(d)
+"""
+
+PROGRAMS = {
+    "inner_loop": INNER,
+    # Under alap the first round's drive starts later than the tone came in.
+    "before_drive": """\
+    for _ in range(3):
+        shift_frequency(d.tone, 1e5)
+        _read(r)
+        _two(d)
+""",
+    # Right before a measured if whose arm plays the tone.
+    "before_measured_if": """\
+    for _ in range(3):
+        shift_frequency(d.tone, 1e5)
+        if readout(r, square(24, 0.05)):
+            _two(d)
+""",
+    # The drives in a loop inside, after a loop of readouts.
+    "before_inner_drives": """\
+    for _ in range(2):
+        for _ in range(2):
+            _read(r)
+        shift_frequency(d.tone, 1e5)
+        for _ in range(3):
+            _two(d)
+""",
+    # A phase set on the detuned tone, in the inner loop.
+    "set_phase_inner": """\
+    shift_frequency(d.tone, 2e5)
+    for _ in range(3):
+        for _ in range(2):
+            set_phase(d.tone, 0.3)
+        _read(r)
+        _two(d)
+""",
+}
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("name", sorted(PROGRAMS))
+def test_kept_loop_retunes_as_written_out(name: str, policy: str) -> None:
+    body = PROGRAMS[name]
+    kept = _events(_lowered(body, KEPT, policy))
+    written = _events(_lowered(body, WRITTEN_OUT, policy))
+    assert written_out_differs(written, kept) == []
+
+
+# Generated programs: a loop kept or written out, of drives, readouts, tone
+# changes, loops inside and measured ifs.
+SEEDS = range(5000)
+
+
+def _statement(rng: random.Random, indent: str, depth: int, in_if: bool) -> list[str]:
+    k = rng.random()
+    if k < 0.3:
+        op = rng.choice(("shift_frequency", "set_phase", "shift_phase"))
+        value = {"shift_frequency": "1e5", "set_phase": "0.1", "shift_phase": "0.3"}[op]
+        return [f"{indent}{op}(d.tone, {value})"]
+    if k < 0.5:
+        return [f"{indent}_two(d)"]
+    if k < 0.6:
+        return [f"{indent}_read(r)"]
+    if k < 0.75 and not in_if and depth < 3:
+        lines = [f"{indent}if readout(r, square(24, 0.05)):"]
+        for _ in range(rng.randint(1, 2)):
+            lines += _statement(rng, indent + "    ", depth, True)
+        if rng.random() < 0.5:
+            lines.append(f"{indent}else:")
+            for _ in range(rng.randint(1, 2)):
+                lines += _statement(rng, indent + "    ", depth, True)
+        return lines
+    if k < 0.9 and depth < 3:
+        lines = [f"{indent}for _ in range({rng.choice((2, 3))}):"]
+        for _ in range(rng.randint(1, 3)):
+            lines += _statement(rng, indent + "    ", depth + 1, in_if)
+        return lines
+    return [f"{indent}_two(d)"]
+
+
+def _program(seed: int) -> str:
+    rng = random.Random(seed)
+    lines: list[str] = []
+    for _ in range(rng.randint(0, 2)):
+        lines += _statement(rng, "    ", 0, False)
+    lines.append(f"    for _ in range({rng.choice((2, 3))}):")
+    for _ in range(rng.randint(1, 4)):
+        lines += _statement(rng, "        ", 1, False)
+    return "\n".join(lines) + "\n"
+
+
+def _outcome(body: str, threshold: int, policy: str) -> list[dict] | str:
+    try:
+        return _events(_lowered(body, threshold, policy))
+    except pulse.PulseError as error:
+        if isinstance(error, pulse.InternalError):
+            raise
+        return type(error).__name__
+
+
+@pytest.mark.level2
+@pytest.mark.parametrize("policy", POLICIES)
+def test_generated_kept_loops_retune_as_written_out(policy: str) -> None:
+    wrong = []
+    for seed in SEEDS:
+        body = _program(seed)
+        written = _outcome(body, WRITTEN_OUT, policy)
+        if isinstance(written, str):
+            continue
+        kept = _outcome(body, KEPT, policy)
+        if isinstance(kept, str) or written_out_differs(written, kept):
+            wrong.append(seed)
+    assert wrong == [], f"seeds {wrong[:10]}, the first:\n{_program(wrong[0])}"

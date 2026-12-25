@@ -395,3 +395,40 @@ func.func @in_an_arm_in_a_loop() {
   }
   return
 }
+
+// -----
+
+// A frequency change in a loop inside a kept loop, of the tone the kept loop
+// hands from round to round, is made where the round before left its tone
+// and line: it repeats with the drive line, every 24 cycles, not with the
+// readout line beside it, every 40, and at one time in each round of the
+// loop inside (issue #1319).
+
+// CHECK-LABEL: func.func @retune_in_a_loop_inside
+func.func @retune_in_a_loop_inside() {
+  %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
+  %r, %rt = pulse.get_readout_line %q : (!pulse.qudit) -> (!pulse.readout_line, !pulse.tone)
+  %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+  %f = arith.constant 1.000000e+05 : f64
+  %ro_duration = arith.constant 40 : i64
+  %duration = arith.constant 24 : i64
+  %amplitude = arith.constant 5.000000e-02 : f64
+  %ro = pulse.gaussian %ro_duration, %amplitude, %amplitude : i64, f64, f64 -> !pulse.waveform
+  %wf = pulse.gaussian %duration, %amplitude, %amplitude : i64, f64, f64 -> !pulse.waveform
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c3 = arith.constant 3 : index
+  %res:4 = scf.for %i = %c0 to %c3 step %c1 iter_args(%l = %d, %tone = %t, %rl = %r, %rtone = %rt) -> (!pulse.drive_line, !pulse.tone, !pulse.readout_line, !pulse.tone) {
+    %t1 = scf.for %j = %c0 to %c2 step %c1 iter_args(%x = %tone) -> (!pulse.tone) {
+      // CHECK: pulse.shift_frequency
+      // CHECK-SAME: <{duration_cycles = 0 : i64, period_cycles = array<i64: 24, 0>, start_cycles = 0 : i64}>
+      %x1 = pulse.shift_frequency %x, %f : !pulse.tone, f64 -> !pulse.tone
+      scf.yield %x1 : !pulse.tone
+    }
+    %rl1, %rt1, %m = pulse.readout %rl, %ro, %rtone, iq <{duration_cycles = 40 : i64, period_cycles = array<i64: 40>, start_cycles = 0 : i64}> : !pulse.readout_line, !pulse.waveform, !pulse.tone -> !pulse.readout_line, !pulse.tone, !pulse.measurement
+    %l1, %t2 = pulse.drive %l, %wf, %t1 <{duration_cycles = 24 : i64, period_cycles = array<i64: 24>, start_cycles = 0 : i64}> : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+    scf.yield %l1, %t2, %rl1, %rt1 : !pulse.drive_line, !pulse.tone, !pulse.readout_line, !pulse.tone
+  }
+  return
+}

@@ -16298,14 +16298,16 @@ static bool walkPreOrder(mlir::Region &region, Fn &&fn) {
 /// The schedule blocks in `region` that no other block in it encloses, once
 /// each line in it, outside those blocks, has one timeline
 /// (checkOneAcquisition); whether an op of `region` reads a readout
-/// (readsReadout); and whether a tone change outside those blocks may wait
-/// for a value (toneChangeMayWait).
+/// (readsReadout); whether a tone change outside those blocks may wait
+/// for a value (toneChangeMayWait); and whether one in a loop sets a
+/// frequency or a phase (`retunesLooped`).
 [[gnu::always_inline]] static inline mlir::FailureOr<
     llvm::SmallVector<pulse::ScheduleBlockOp>>
 placeableBlocks(mlir::Region &region, bool &readsOutcomes, bool mayRead,
-                bool &changesWait, bool &permuted) {
+                bool &changesWait, bool &permuted, bool &retunesLooped) {
   llvm::SmallVector<pulse::ScheduleBlockOp> blocks;
   changesWait = false;
+  retunesLooped = false;
   // A function's body reads nothing from outside it (readsReadout).
   bool outside = !mlir::isa<mlir::func::FuncOp>(region.getParentOp());
   readsOutcomes = false;
@@ -16322,8 +16324,12 @@ placeableBlocks(mlir::Region &region, bool &readsOutcomes, bool mayRead,
   bool whole = walkPreOrder(region, [&](mlir::Operation *op) {
     if (!settled && readsReadout(op, region, outside))
       readsOutcomes = settled = true;
-    if (!changesWait && isToneChange(op)) [[unlikely]]
-      changesWait = toneChangeMayWait(op);
+    if (isToneChange(op)) [[unlikely]] {
+      if (!changesWait)
+        changesWait = toneChangeMayWait(op);
+      if (!retunesLooped && !mlir::isa<pulse::ShiftPhaseOp>(op))
+        retunesLooped = op->getParentOfType<mlir::scf::ForOp>() != nullptr;
+    }
     // A loop whose rounds hand its lines on in other places
     // (keepLinesInPlace).
     if (!permuted && mlir::isa<mlir::scf::ForOp>(op)) [[unlikely]]
@@ -17598,7 +17604,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
                bool isAlap, bool classical, const Timelines &timelines,
                const pulse::LineGrid &grid,
                const pulse::Controllers &controllers, bool readsOutcomes,
-               bool changesWait) {
+               bool changesWait, bool retunesLooped) {
   // Each round either writes an affine schedule, removes an iteration from
   // a loop, (a bounded number of times) regroups one, or schedules the same
   // round once more without the alap last end, so this terminates.
@@ -17617,9 +17623,10 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   llvm::DenseMap<mlir::Operation *, int64_t> frontPeels;
   int64_t latency = readoutLatencyOf(resources, controllers);
   // Whether a round met a tone change in a loop that waits for its value
-  // (Scheduler::chosenRetune): only then can a loop's changes cross
+  // (Scheduler::chosenRetune), or the region has one in a loop that sets a
+  // frequency or a phase: only then can a loop's changes cross
   // (pulse::loopsAnswersCross).
-  bool retunesChosen = false;
+  bool retunesChosen = retunesLooped;
   // Rounds the loops whose changes cross wrote out (or copied, peeling or
   // splitting a loop that holds rounds written out): in all, and inside
   // each loop, so that a loop around rounds written out counts each of
@@ -18263,17 +18270,18 @@ scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
                  Resources resources, bool isAlap, bool classical,
                  const Timelines &timelines, const pulse::LineGrid &grid,
                  const pulse::Controllers &controllers, bool mayRead) {
-  bool readsOutcomes = true, changesWait = true, permuted = false;
-  auto blocks =
-      placeableBlocks(region, readsOutcomes, mayRead, changesWait, permuted);
+  bool readsOutcomes = true, changesWait = true, permuted = false,
+       retunesLooped = false;
+  auto blocks = placeableBlocks(region, readsOutcomes, mayRead, changesWait,
+                                permuted, retunesLooped);
   if (mlir::failed(blocks))
     return mlir::failure();
   // Its blocks are copied with the loops written out.
   if (permuted) [[unlikely]] {
     if (mlir::failed(keepLinesInPlace(region)))
       return mlir::failure();
-    blocks =
-        placeableBlocks(region, readsOutcomes, mayRead, changesWait, permuted);
+    blocks = placeableBlocks(region, readsOutcomes, mayRead, changesWait,
+                             permuted, retunesLooped);
     if (mlir::failed(blocks))
       return mlir::failure();
   }
@@ -18295,23 +18303,25 @@ scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
   // reaches each controller at its own time.
   bool traced = grid.enabled() || controllers.enabled();
   if (mlir::failed(
-          traced ? scheduleRounds<true, false>(
-                       region, root, resources, isAlap, classical, timelines,
-                       grid, controllers, readsOutcomes, changesWait)
-                 : scheduleRounds<false, false>(
-                       region, root, resources, isAlap, classical, timelines,
-                       grid, controllers, readsOutcomes, changesWait))) {
+          traced
+              ? scheduleRounds<true, false>(
+                    region, root, resources, isAlap, classical, timelines, grid,
+                    controllers, readsOutcomes, changesWait, retunesLooped)
+              : scheduleRounds<false, false>(
+                    region, root, resources, isAlap, classical, timelines, grid,
+                    controllers, readsOutcomes, changesWait, retunesLooped))) {
     // A region that holds a loop that states its period is scheduled by the
     // code that knows of them.
     if (!std::exchange(statedRegionMet, false)) [[likely]]
       return mlir::failure();
-    if (mlir::failed(
-            traced ? scheduleRounds<true, true>(
-                         region, root, resources, isAlap, classical, timelines,
-                         grid, controllers, readsOutcomes, changesWait)
-                   : scheduleRounds<false, true>(
-                         region, root, resources, isAlap, classical, timelines,
-                         grid, controllers, readsOutcomes, changesWait)))
+    if (mlir::failed(traced ? scheduleRounds<true, true>(
+                                  region, root, resources, isAlap, classical,
+                                  timelines, grid, controllers, readsOutcomes,
+                                  changesWait, retunesLooped)
+                            : scheduleRounds<false, true>(
+                                  region, root, resources, isAlap, classical,
+                                  timelines, grid, controllers, readsOutcomes,
+                                  changesWait, retunesLooped)))
       return mlir::failure();
   }
 
