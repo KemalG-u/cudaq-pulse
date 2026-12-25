@@ -3195,8 +3195,9 @@ private:
     return bare != tone && !freeAt(bare);
   }
 
-  /// The tone changes just before `change` on its tone (in its block or
-  /// around the loops that hand the tone on with such changes only) that
+  /// The tone changes just before `change` on its tone (in its block, in
+  /// loops before it that hand the tone on with such changes only, or
+  /// before the loops around it, as their first round finds them) that
   /// were placed later than it (at a pulse after it): made with it, as the
   /// rounds written out make them, no later than it.
   void pullBack(mlir::Operation *change) {
@@ -3208,16 +3209,14 @@ private:
   void pullBack(mlir::Operation *change, mlir::Value tone, mlir::Value stop,
                 const Time &at) {
     while (tone != stop) {
+      // The loop's first round is given the tone from before it: those
+      // changes no later than `change` in that round.
       if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(tone)) {
         auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
             argument.getOwner()->getParentOp());
         if (!loop || argument.getArgNumber() == 0)
           return;
-        unsigned index = argument.getArgNumber() - 1;
-        if (beforeChanges(loop.getBody()->getTerminator()->getOperand(index),
-                          argument) != argument)
-          return;
-        tone = loop.getInitArgs()[index];
+        tone = loop.getInitArgs()[argument.getArgNumber() - 1];
         continue;
       }
       mlir::Operation *def = tone.getDefiningOp();

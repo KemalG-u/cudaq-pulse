@@ -2737,7 +2737,7 @@ def test_the_export_walks_alike_whether_or_not_a_check_walked_first(write_out_li
     # alone. At 5000 rounds the walk again writes the outer loop out.
     default = write_out_limit()
     turned_away = 0
-    for seed in (1775, 5769):
+    for seed in (1775, 3756, 5769):
         write_out_limit(default)
         lowered = _kept_program(_with_outer_rounds(seed, 5000))
         walked_again = lowered._concrete().rolled_again(False)

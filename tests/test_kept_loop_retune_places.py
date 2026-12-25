@@ -266,6 +266,15 @@ PROGRAMS = {
         if readout(r, square(24, 0.05)):
             _two(d)
 """,
+    # A phase shift before a loop whose rounds read out, retune and drive.
+    "before_a_loop_that_retunes": """\
+    for _ in range(2):
+        shift_phase(d.tone, 0.3)
+        for _ in range(2):
+            _read(r)
+            shift_frequency(d.tone, 1e5)
+            _two(d)
+""",
 }
 
 
