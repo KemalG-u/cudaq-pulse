@@ -3898,6 +3898,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   raises the same "complex envelopes are not supported yet" error as a
   Python `complex`.
 
+- **Indexing a pulse value names the value.** `line[0]` or `waveform[0]` in
+  a kernel, read, assigned or deleted, failed with "'IRValue' object is not
+  subscriptable", the tracer's own class. The error now says "a drive line
+  is not indexed", and for a waveform how to read its samples (#1271).
+
 - **Example 13 centres each Uhrig pulse on its time t_j.** Each pulse of
   `uhrig_dd` ended at t_j, so every centre was half a pulse early and the
   sequence was not symmetric about its middle.
