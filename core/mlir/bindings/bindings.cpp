@@ -6886,20 +6886,26 @@ public:
   void noteCalls() { shape_.calls = pulse::moduleHasCalls(*module_); }
 
   /// Whether the program leaves a loop at run time: a pulse.leave_if
-  /// (asked only in a process that has verified one), or a loop compiled
-  /// with loop_exit="run_out" (marked on the module).
+  /// (asked only in a process that has verified one, once per version of
+  /// the module: the walk and the export ask it every time), or a loop
+  /// compiled with loop_exit="run_out" (marked on the module).
   bool leaves_loops() {
     if (!pulse::leaveIfVerified())
       return (*module_)->hasAttr(pulse::kRunsOutLoopsAttr);
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    if ((*module_)->hasAttr(pulse::kRunsOutLoopsAttr))
-      return true;
-    return module_
-        ->walk([](mlir::Operation *op) {
-          return pulse::isLeaveIf(op) ? mlir::WalkResult::interrupt()
-                                      : mlir::WalkResult::advance();
-        })
-        .wasInterrupted();
+    uint64_t version = version_.load();
+    if (leavesVersion_ != version) {
+      leaves_ = (*module_)->hasAttr(pulse::kRunsOutLoopsAttr) ||
+                module_
+                    ->walk([](mlir::Operation *op) {
+                      return pulse::isLeaveIf(op)
+                                 ? mlir::WalkResult::interrupt()
+                                 : mlir::WalkResult::advance();
+                    })
+                    .wasInterrupted();
+      leavesVersion_ = version;
+    }
+    return leaves_;
   }
 
   /// Whether the module plays a pulse.probe, whose pulse.acquire windows the
@@ -13908,6 +13914,10 @@ private:
   // it was asked at; none before it is first asked.
   uint64_t probesVersion_ = UINT64_MAX;
   bool probes_ = false;
+  // Whether the program leaves a loop at run time (leaves_loops), at the
+  // version_ it was asked at.
+  uint64_t leavesVersion_ = UINT64_MAX;
+  bool leaves_ = false;
   // What classical_calls() last found in a module that declares calls, for
   // call_events(): the version_ it was found at, how many calls it listed,
   // and whether an op is computed from an answer of one. There is none
