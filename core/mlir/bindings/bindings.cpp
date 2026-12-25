@@ -114,6 +114,7 @@
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 
 #include "BindingsCoupled.h"
+#include "BindingsExits.h"
 #include "CalibrationDefinitions.h"
 #include "ContextDialects.h"
 #include "CoupledSites.h"
@@ -143,6 +144,15 @@
 #ifndef PULSE_BINDINGS_COUPLED
 #define PULSE_BINDINGS_COUPLED 0
 #endif
+// It is compiled a third time (bindingsExits.cpp) as the controller walks
+// of a program that leaves a loop at run time (BindingsExits.h), so that
+// what the walks compile to for a program that leaves none is what they
+// compiled to before loops could be left. The second compilation walks
+// such a program too.
+#ifndef PULSE_BINDINGS_EXITS
+#define PULSE_BINDINGS_EXITS 0
+#endif
+#define PULSE_BINDINGS_LEAVES (PULSE_BINDINGS_COUPLED || PULSE_BINDINGS_EXITS)
 
 #if PULSE_BINDINGS_COUPLED
 // The variant of the line trace and of the timing accessors that knows the
@@ -2642,6 +2652,12 @@ inline void throwCoupled(const cudaq_pulse::CoupledFailure &failure) {
     throw KernelRefused(failure.what);
   case CoupledFailure::Refused:
     throw Refused(failure.what);
+  case CoupledFailure::Walk:
+    throw WalkError(failure.what);
+  case CoupledFailure::InvalidValue:
+    throw InvalidValue(failure.what);
+  case CoupledFailure::ExpectationsHeld:
+    throw ExpectationsHeld(failure.what);
   }
 }
 #endif
@@ -3814,7 +3830,11 @@ struct ControllerEventWalk : ControllerExpressions {
   ControllerEventWalk(mlir::MLIRContext *context, mlir::Operation *module,
                       bool track = false)
       : module(module), names(ContextStore::names(context, ownNames)),
-        track(track), exits(pulse::leaveIfVerified()) {}
+        track(track) {
+#if PULSE_BINDINGS_LEAVES
+    exits = pulse::leaveIfVerified();
+#endif
+  }
 
   std::optional<AttrNames> ownNames;
   const AttrNames &names;
@@ -4515,8 +4535,10 @@ struct ControllerEventWalk : ControllerExpressions {
     auto start = pulse::scheduledStart(op, iteration);
     auto duration = pulse::scheduledDuration(op);
 #endif
+#if PULSE_BINDINGS_LEAVES
     if (afterLeaving && start) [[unlikely]]
       *start += afterLeaving;
+#endif
     std::vector<WaveformNode> nodes;
     double frequency = kUnknown, phase = kUnknown;
     if (!mlir::isa<pulse::WaitOp>(op)) {
@@ -4665,6 +4687,7 @@ struct ControllerEventWalk : ControllerExpressions {
     known.push_back(std::move(next));
   }
 
+#if PULSE_BINDINGS_LEAVES
   /// What the checks place after a loop left at run time is where the loops
   /// before it run their budgets out (their pulse.run_out_shift, added up),
   /// as loop_exit="run_out" places it: next to their last rounds, which the
@@ -4672,7 +4695,7 @@ struct ControllerEventWalk : ControllerExpressions {
   int64_t afterLeaving = 0;
   /// Whether the process has made a pulse.leave_if, so that the module may
   /// leave a loop at run time (leave, afterLeft): asked once per walk.
-  bool exits;
+  bool exits = false;
 
   /// The place a loop is left at run time (pulse.leave_if): the lines it
   /// carries, which meet there as at a sync, and the readouts its flag is
@@ -4714,6 +4737,7 @@ struct ControllerEventWalk : ControllerExpressions {
         return;
       }
   }
+#endif
 
   void sync(pulse::SyncOp op) {
     std::vector<int64_t> lines;
@@ -4779,6 +4803,7 @@ struct ControllerEventWalk : ControllerExpressions {
     // A call has no qudit: its slot holds the controller whose instance of
     // a per-controller link runs it (-1: none).
     segmentOf(op);
+#if PULSE_BINDINGS_LEAVES
     std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
     if (afterLeaving && start) [[unlikely]]
       *start += afterLeaving;
@@ -4786,6 +4811,12 @@ struct ControllerEventWalk : ControllerExpressions {
         submit ? "submit" : "answer", classical::intAttr(op, names.device),
         classical::intAttr(op, names.instance, -1), start,
         pulse::scheduledDuration(op),
+#else
+    result.emplace_back(
+        submit ? "submit" : "answer", classical::intAttr(op, names.device),
+        classical::intAttr(op, names.instance, -1),
+        pulse::scheduledStart(op, iteration), pulse::scheduledDuration(op),
+#endif
         std::vector<int64_t>(iteration.begin(), iteration.end()),
         std::vector<WaveformNode>{}, kUnknown, kUnknown, branches,
         std::vector<int64_t>{}, std::move(refs), std::move(callee),
@@ -4798,8 +4829,10 @@ struct ControllerEventWalk : ControllerExpressions {
     mlir::Operation *allocation = trace(op->getOperand(0));
     auto start = line_timing::scheduledStart(op, iteration);
     auto duration = line_timing::scheduledDuration(op);
+#if PULSE_BINDINGS_LEAVES
     if (afterLeaving && start) [[unlikely]]
       *start += afterLeaving;
+#endif
     std::vector<WaveformNode> nodes;
     waveform(op->getOperand(1), nodes);
     if (track) {
@@ -4864,8 +4897,10 @@ struct ControllerEventWalk : ControllerExpressions {
         if (!tracked.empty())
           frameChange(op, name.drop_front(6));
       std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
+#if PULSE_BINDINGS_LEAVES
       if (afterLeaving && start) [[unlikely]]
         *start += afterLeaving;
+#endif
       if (summarizing && start && *start < frame.cycles) [[unlikely]]
         heldBack.push_back(
             {op, std::vector<int64_t>(iteration.begin(), iteration.end()),
@@ -4901,8 +4936,10 @@ struct ControllerEventWalk : ControllerExpressions {
           (!RunTime || tracked.empty())) {
         summarizeLoop<RunTime>(*loop.getBody(), trips);
         iteration.pop_back();
+#if PULSE_BINDINGS_LEAVES
         if (exits) [[unlikely]]
           afterLeft(loop);
+#endif
         return;
       }
       for (int64_t k = 0; k < trips; ++k) {
@@ -4910,14 +4947,18 @@ struct ControllerEventWalk : ControllerExpressions {
         block<RunTime>(*loop.getBody());
       }
       iteration.pop_back();
+#if PULSE_BINDINGS_LEAVES
       if (exits) [[unlikely]]
         afterLeft(loop);
+#endif
       return;
     }
+#if PULSE_BINDINGS_LEAVES
     if (exits && pulse::isLeaveIf(op)) [[unlikely]] {
       leave(op);
       return;
     }
+#endif
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
       mlir::Value condition = branch.getCondition();
       std::vector<int64_t> readouts, answers;
@@ -6307,10 +6348,14 @@ private:
     const auto &[kind, line, qudit, start, duration, iteration, nodes,
                  frequency, phase, branches, joined, refs, callee, mode,
                  timeout] = item;
+#if PULSE_BINDINGS_LEAVES
     // No other kind has five letters and starts with an l: one compare
     // where a string compare would cost every event.
     bool leave = kind.size() == 5 && kind[0] == 'l';
     bool sync = kind == "sync" || leave;
+#else
+    bool sync = kind == "sync";
+#endif
     bool call = kind == "submit" || kind == "answer";
     nb::object event = dict();
     put(event, keys.index, integer(static_cast<int64_t>(index)));
@@ -6354,8 +6399,10 @@ private:
       put(event, keys.phase, number(phase));
     } else if (sync) {
       put(event, keys.lines, integers(joined));
+#if PULSE_BINDINGS_LEAVES
       if (leave) [[unlikely]]
         put(event, key("readouts"), integers(refs));
+#endif
     } else if (call) {
       put(event, keys.link, integer(line));
       if (qudit >= 0)
@@ -7736,6 +7783,68 @@ public:
   }
 #endif
 
+#if !PULSE_BINDINGS_LEAVES
+  /// `method` (the walk `walk`) of a module that leaves a loop at run time,
+  /// called with `args`: the third compilation's (BindingsExits.h), on its
+  /// PulseModule that holds what this one holds.
+  template <typename R, typename... P, typename... A>
+  LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) R
+  exitsWalk(R (PulseModule::*method)(P...), cudaq_pulse::ExitsWalk walk,
+            const A &...args) {
+    (void)method;
+    nb::object packed = nb::make_tuple(args...);
+    cudaq_pulse::ExitsState state;
+    {
+      std::lock_guard<std::recursive_mutex> guard(*lock_);
+      state.lock = lock_;
+      state.version = version_.load();
+      state.runTime = runTime_;
+      state.kernelCalls = kernelCalls_;
+      state.calls = shape_.calls;
+      state.firstLimit = firstLimit_.load();
+      state.writeOutLimit = ControllerWalk::mostWrittenOut.load();
+      state.recordLimit = recordLimit_;
+    }
+    cudaq_pulse::CoupledFailure failure;
+    PyObject *out = cudaq_pulse::exitsWalk(exitsMirror_, ctx_, *module_, state,
+                                           walk, packed.ptr(), failure);
+    {
+      std::lock_guard<std::recursive_mutex> guard(*lock_);
+      rolledWalks_ += state.walks;
+    }
+    throwCoupled(failure);
+    if (!out)
+      throw nb::python_error();
+    return nb::cast<R>(nb::steal(out));
+  }
+#endif
+#if PULSE_BINDINGS_EXITS
+  /// This PulseModule as the one that asked (BindingsExits.h) holds it: its
+  /// module, which this one never destroys (giveBack()), its lock, and what
+  /// the walks read. The caller holds the lock. What the walks kept is kept
+  /// where the module is as it was.
+  void mirror(mlir::ModuleOp module, const cudaq_pulse::ExitsState &state) {
+    if (module_.get() != module) {
+      (void)module_.release();
+      module_ = mlir::OwningOpRef<mlir::ModuleOp>(module);
+    }
+    lock_ = state.lock;
+    version_.value.store(state.version);
+    runTime_ = state.runTime;
+    kernelCalls_ = state.kernelCalls;
+    shape_.calls = state.calls;
+    firstLimit_.store(state.firstLimit);
+    ControllerWalk::mostWrittenOut.store(state.writeOutLimit);
+    if (recordLimit_ != state.recordLimit) {
+      recordLimit_ = state.recordLimit;
+      rolled_.reset();
+    }
+  }
+  void giveBack() { (void)module_.release(); }
+  /// rolled_walks() for the walk that asks, which holds the lock.
+  uint64_t walksMade() const { return rolledWalks_; }
+#endif
+
   /// Runs `read` on the module of `self` (a PulseModule), under its lock: how
   /// the unit that lists a module's lines reads it (Lines.cpp).
   static void readModule(void *self, cudaq_pulse::ModuleReader read,
@@ -8578,6 +8687,12 @@ public:
                               nb::object slots, nb::object repeats,
                               nb::object periods, nb::object segments,
                               nb::object phases) {
+#if !PULSE_BINDINGS_LEAVES
+    if (leaves_loops()) [[unlikely]]
+      return exitsWalk(&PulseModule::controller_events,
+                       cudaq_pulse::ExitsWalk::Events, parameters, amplitudes,
+                       slots, repeats, periods, segments, phases);
+#endif
     ControllerObjects objects(parameters, amplitudes);
     std::unique_ptr<ControllerEventWalk> walk;
     std::vector<ControllerLine> lines;
@@ -8826,6 +8941,11 @@ public:
   /// qudit's native frequency (see nativeOffset).
   std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
   controller_dependencies(nb::object tied) {
+#if !PULSE_BINDINGS_LEAVES
+    if (leaves_loops()) [[unlikely]]
+      return exitsWalk(&PulseModule::controller_dependencies,
+                       cudaq_pulse::ExitsWalk::Dependencies, tied);
+#endif
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     return withCallsInlined([&] {
       std::unique_ptr<ControllerWalk> walk = trackedWalk(tied);
@@ -8903,6 +9023,12 @@ public:
   /// if each copy plays the natives of the first: (natives, repeats, line
   /// periods).
   nb::object controller_native_tones(bool summarize, bool unsynced) {
+#if !PULSE_BINDINGS_LEAVES
+    if (leaves_loops()) [[unlikely]]
+      return exitsWalk(&PulseModule::controller_native_tones,
+                       cudaq_pulse::ExitsWalk::NativeTones, summarize,
+                       unsynced);
+#endif
     // Held for both walks: withCallsInlined swaps module_ for a copy while
     // it holds the lock.
     std::lock_guard<std::recursive_mutex> guard(*lock_);
@@ -8938,6 +9064,12 @@ public:
       bool segments,
       const std::vector<std::tuple<int64_t, std::string, int64_t>> &promoted,
       nb::handle tied) {
+#if !PULSE_BINDINGS_LEAVES
+    if (leaves_loops()) [[unlikely]]
+      return exitsWalk(&PulseModule::controller_rolled_dependencies,
+                       cudaq_pulse::ExitsWalk::RolledDependencies, segments,
+                       promoted, tied);
+#endif
     Ties ties = tiesOf(tied);
     nb::gil_scoped_release release;
     std::lock_guard<std::recursive_mutex> guard(*lock_);
@@ -9338,6 +9470,11 @@ public:
   std::vector<
       std::tuple<std::string, std::string, int64_t, std::optional<int64_t>>>
   unknown_tone(bool segments) {
+#if !PULSE_BINDINGS_LEAVES
+    if (leaves_loops()) [[unlikely]]
+      return exitsWalk(&PulseModule::unknown_tone,
+                       cudaq_pulse::ExitsWalk::UnknownTone, segments);
+#endif
     static constexpr const char *capabilities[2] = {"runtime_frequency",
                                                     "runtime_phase"};
     RolledWalk::Firsts first;
@@ -9374,6 +9511,11 @@ public:
   /// again and kept that walk (rolledWalk). Kept from that walk where the
   /// module is as it was.
   bool rolled_again(bool segments) {
+#if !PULSE_BINDINGS_LEAVES
+    if (leaves_loops()) [[unlikely]]
+      return exitsWalk(&PulseModule::rolled_again,
+                       cudaq_pulse::ExitsWalk::RolledAgain, segments);
+#endif
     nb::gil_scoped_release release;
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     if (!checkKept(segments)) {
@@ -9391,6 +9533,11 @@ public:
   /// same ops by these (controller_rolled_dependencies).
   std::vector<std::tuple<int64_t, std::string, int64_t>>
   rolled_promoted(bool segments, nb::handle tied) {
+#if !PULSE_BINDINGS_LEAVES
+    if (leaves_loops()) [[unlikely]]
+      return exitsWalk(&PulseModule::rolled_promoted,
+                       cudaq_pulse::ExitsWalk::RolledPromoted, segments, tied);
+#endif
     std::vector<std::tuple<int64_t, std::string, int64_t>> out;
     Ties ties = tiesOf(tied);
     nb::gil_scoped_release release;
@@ -9489,6 +9636,12 @@ public:
                      bool segments, bool rolled, nb::object waveform,
                      std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
                      nb::object slots, bool exportable, nb::object ids) {
+#if !PULSE_BINDINGS_LEAVES
+    if (leaves_loops()) [[unlikely]]
+      return exitsWalk(&PulseModule::controller_program,
+                       cudaq_pulse::ExitsWalk::Program, parameters, amplitudes,
+                       segments, rolled, waveform, own, slots, exportable, ids);
+#endif
     return programWith(parameters, amplitudes, segments, rolled,
                        std::move(waveform), own, std::move(slots), exportable,
                        std::move(ids), nb::none(), nb::none());
@@ -9504,6 +9657,13 @@ public:
       nb::object waveform,
       std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
       nb::object slots, bool exportable, nb::object split, nb::object tied) {
+#if !PULSE_BINDINGS_LEAVES
+    if (leaves_loops()) [[unlikely]]
+      return exitsWalk(&PulseModule::controller_program_split,
+                       cudaq_pulse::ExitsWalk::ProgramSplit, parameters,
+                       amplitudes, segments, rolled, waveform, own, slots,
+                       exportable, split, tied);
+#endif
     return programWith(parameters, amplitudes, segments, rolled,
                        std::move(waveform), own, std::move(slots), exportable,
                        nb::none(), std::move(split), std::move(tied));
@@ -9592,8 +9752,10 @@ public:
     // limit check) places what follows where the loops before it run their
     // budgets out, next to their last rounds; the export and detail() keep
     // it where the schedule placed it, for the loop left in its first round.
+#if PULSE_BINDINGS_LEAVES
     if (!exportable && walk.afterLeaving) [[unlikely]]
       walk.placeAfterLeaves();
+#endif
     ControllerEvents program(walk, waveforms, std::move(waveform), parameters,
                              amplitudes, rolled, exportable);
     nb::list events = program.build();
@@ -9647,6 +9809,12 @@ public:
                                  int64_t num, int64_t den, int64_t grid,
                                  nb::object slots, nb::object repeats,
                                  nb::object periods) {
+#if !PULSE_BINDINGS_LEAVES
+    if (leaves_loops()) [[unlikely]]
+      return exitsWalk(&PulseModule::controller_events_on,
+                       cudaq_pulse::ExitsWalk::EventsOn, parameters, amplitudes,
+                       num, den, grid, slots, repeats, periods);
+#endif
     if (num < 1 || den < 1 || grid < 1)
       throw std::invalid_argument("controller_events_on: the ratio and grid "
                                   "must be positive");
@@ -9755,6 +9923,14 @@ public:
                    const std::vector<std::string> &timeoutFunctions,
                    bool resolve,
                    const std::map<int64_t, int64_t> &detectorLate) {
+#if !PULSE_BINDINGS_LEAVES
+    if (leaves_loops()) [[unlikely]]
+      return exitsWalk(&PulseModule::controller_check,
+                       cudaq_pulse::ExitsWalk::Check, issue, gap, samplesNum,
+                       samplesDen, memory, maxFrequenciesPerLine, maxEvents,
+                       detectors, detectorRecovery, feedbackLatency,
+                       answerTimeouts, timeoutFunctions, resolve, detectorLate);
+#endif
     ControllerWalk walk(*module_, ControllerWalk::Walk::Sampled);
     // A branch on a window waits for the window it reads (holdsProbe notes
     // which).
@@ -9790,8 +9966,10 @@ public:
     // What follows a loop left at run time is checked where it is when the
     // loop runs its budget out: placed for the loop left in its first
     // round, it stands beside rounds that do not run then.
+#if PULSE_BINDINGS_LEAVES
     if (walk.afterLeaving) [[unlikely]]
       walk.placeAfterLeaves();
+#endif
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     bool unresolved = false, windows = false;
     auto found = checkControllerLimits(
@@ -13980,6 +14158,12 @@ private:
   // Python threads may call into one module concurrently once the GIL is
   // released; MLIR does not allow concurrent mutation of one module.
   std::shared_ptr<std::recursive_mutex> lock_;
+#if !PULSE_BINDINGS_LEAVES
+  // The third compilation's PulseModule that walks the module where it
+  // leaves a loop at run time (exitsWalk), made on first use. Last, so that
+  // it is destroyed before the module it walks.
+  std::shared_ptr<void> exitsMirror_;
+#endif
 };
 
 // -----------------------------------------------------------------------
@@ -17437,6 +17621,9 @@ struct BorrowedModule {
   BorrowedModule(const BorrowedModule &) = delete;
   BorrowedModule &operator=(const BorrowedModule &) = delete;
 };
+#endif
+
+#if PULSE_BINDINGS_LEAVES
 
 /// Runs `run`; what it throws of this unit's own types is written to
 /// `failure` for the unit that asked (BindingsCoupled.h).
@@ -17455,6 +17642,14 @@ void runCoupled(cudaq_pulse::CoupledFailure &failure, Run &&run) {
     failure = {CoupledFailure::KernelRefused, e.what(), 0};
   } catch (const Refused &e) {
     failure = {CoupledFailure::Refused, e.what(), 0};
+#if PULSE_BINDINGS_EXITS
+  } catch (const WalkError &e) {
+    failure = {CoupledFailure::Walk, e.what(), 0};
+  } catch (const InvalidValue &e) {
+    failure = {CoupledFailure::InvalidValue, e.what(), 0};
+  } catch (const ExpectationsHeld &e) {
+    failure = {CoupledFailure::ExpectationsHeld, e.what(), 0};
+#endif
   }
 }
 #endif
@@ -17730,6 +17925,112 @@ void cudaq_pulse::raiseKernelRefused(const char *what) {
   nb::object raised =
       nb::module_::import_("cudaq_pulse._errors").attr("CompilationError");
   PyErr_SetString(raised.ptr(), what);
+}
+
+#elif PULSE_BINDINGS_EXITS
+
+namespace {
+
+/// The PulseModule of this unit that walks a module of the extension's
+/// (BindingsExits.h): it holds the module but never destroys it.
+struct ExitsMirror {
+  PulseModule held;
+  explicit ExitsMirror(const std::shared_ptr<mlir::MLIRContext> &context)
+      : held(context, mlir::OwningOpRef<mlir::ModuleOp>()) {}
+  ~ExitsMirror() { held.giveBack(); }
+  ExitsMirror(const ExitsMirror &) = delete;
+  ExitsMirror &operator=(const ExitsMirror &) = delete;
+};
+
+/// `method` of `held` called with the Python tuple `args`, converted as the
+/// extension's binding of it converts them: its result, or null with
+/// `failure` set to what it threw of this unit's own types.
+template <typename R, typename... A>
+nb::object callHeld(PulseModule &held, R (PulseModule::*method)(A...),
+                    PyObject *args, cudaq_pulse::CoupledFailure &failure) {
+  nb::object call = nb::cpp_function([&held, method, &failure](A... a) {
+    nb::object out;
+    runCoupled(failure, [&] {
+      out =
+          nb::cast((held.*method)(std::forward<A>(a)...), nb::rv_policy::move);
+    });
+    if (failure.kind != cudaq_pulse::CoupledFailure::None) {
+      PyErr_SetString(PyExc_RuntimeError, failure.what.c_str());
+      throw nb::python_error();
+    }
+    return out;
+  });
+  PyObject *out = PyObject_Call(call.ptr(), args, nullptr);
+  if (out)
+    return nb::steal(out);
+  if (failure.kind == cudaq_pulse::CoupledFailure::None)
+    throw nb::python_error();
+  PyErr_Clear();
+  return nb::object();
+}
+
+} // namespace
+
+PyObject *
+cudaq_pulse::exitsWalk(std::shared_ptr<void> &mirror,
+                       const std::shared_ptr<mlir::MLIRContext> &context,
+                       mlir::ModuleOp module, ExitsState &state, ExitsWalk walk,
+                       PyObject *args, CoupledFailure &failure) {
+  PulseModule *held;
+  uint64_t before;
+  {
+    std::lock_guard<std::recursive_mutex> guard(*state.lock);
+    if (!mirror)
+      mirror = std::shared_ptr<void>(new ExitsMirror(context), [](void *made) {
+        delete static_cast<ExitsMirror *>(made);
+      });
+    held = &static_cast<ExitsMirror *>(mirror.get())->held;
+    held->mirror(module, state);
+    before = held->walksMade();
+  }
+  nb::object out;
+  switch (walk) {
+  case ExitsWalk::Events:
+    out = callHeld(*held, &PulseModule::controller_events, args, failure);
+    break;
+  case ExitsWalk::EventsOn:
+    out = callHeld(*held, &PulseModule::controller_events_on, args, failure);
+    break;
+  case ExitsWalk::Dependencies:
+    out = callHeld(*held, &PulseModule::controller_dependencies, args, failure);
+    break;
+  case ExitsWalk::NativeTones:
+    out = callHeld(*held, &PulseModule::controller_native_tones, args, failure);
+    break;
+  case ExitsWalk::RolledDependencies:
+    out = callHeld(*held, &PulseModule::controller_rolled_dependencies, args,
+                   failure);
+    break;
+  case ExitsWalk::UnknownTone:
+    out = callHeld(*held, &PulseModule::unknown_tone, args, failure);
+    break;
+  case ExitsWalk::RolledAgain:
+    out = callHeld(*held, &PulseModule::rolled_again, args, failure);
+    break;
+  case ExitsWalk::RolledPromoted:
+    out = callHeld(*held, &PulseModule::rolled_promoted, args, failure);
+    break;
+  case ExitsWalk::Program:
+    out = callHeld(*held, &PulseModule::controller_program, args, failure);
+    break;
+  case ExitsWalk::ProgramSplit:
+    out =
+        callHeld(*held, &PulseModule::controller_program_split, args, failure);
+    break;
+  case ExitsWalk::Check:
+    out = callHeld(*held, &PulseModule::controller_check, args, failure);
+    break;
+  }
+  {
+    std::lock_guard<std::recursive_mutex> guard(*state.lock);
+    state.walks = held->walksMade() - before;
+  }
+  return out.release().ptr();
 }
 
 #else // The extension's Python module: of the bindings only.

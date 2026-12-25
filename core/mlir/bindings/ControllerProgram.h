@@ -285,9 +285,12 @@ struct ControllerWalk : ControllerExpressions {
   }
 
   ControllerWalk(mlir::Operation *module, Walk walk)
-      : store{module}, walk(walk),
-        runsOutLoops(module->hasAttr(pulse::kRunsOutLoopsAttr)),
-        exits(runsOutLoops || pulse::leaveIfVerified()) {}
+      : store{module}, walk(walk) {
+#if PULSE_BINDINGS_LEAVES
+    runsOutLoops = module->hasAttr(pulse::kRunsOutLoopsAttr);
+    exits = runsOutLoops || pulse::leaveIfVerified();
+#endif
+  }
   ~ControllerWalk() {
     if (counting)
       delete store.phases;
@@ -386,12 +389,14 @@ struct ControllerWalk : ControllerExpressions {
   /// Whether the module can compute something at run time (see "Run-time
   /// values").
   bool runTime = false;
+#if PULSE_BINDINGS_LEAVES
   /// Whether the module holds a loop compiled with loop_exit="run_out"
   /// (runOutIf).
   bool runsOutLoops = false;
   /// Whether the module may leave a loop at run time: it runs one out, or
   /// the process has made a pulse.leave_if (exitStep, afterLeft).
   bool exits = false;
+#endif
   /// Whether any event can have something known only at run time: a tracked
   /// tone, a classical call, or a measurement used other than as a branch
   /// condition.
@@ -2013,6 +2018,7 @@ struct ControllerWalk : ControllerExpressions {
     r.joined = std::move(lines);
   }
 
+#if PULSE_BINDINGS_LEAVES
   /// What the records made from here on start later by where the loops
   /// left at run time before them run their budgets out (afterLeft).
   int64_t afterLeaving = 0;
@@ -2152,6 +2158,7 @@ struct ControllerWalk : ControllerExpressions {
       return;
     }
   }
+#endif
 
   /// A submission (with the readout records whose measurements it sends) or
   /// the wait for its answer, on its link.
@@ -2299,13 +2306,17 @@ struct ControllerWalk : ControllerExpressions {
         lastIteration(ids, sizes);
       if (loop->hasAttr("pulse.exit_updates"))
         listedUpdates(loop, "pulse.exit_updates");
+#if PULSE_BINDINGS_LEAVES
       if (exits) [[unlikely]]
         afterLeft(loop);
+#endif
       return;
     }
+#if PULSE_BINDINGS_LEAVES
     if (exits) [[unlikely]]
       if (exitStep(op))
         return;
+#endif
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
       mlir::Value condition = branch.getCondition();
       std::vector<int64_t> readouts, answers;
@@ -5122,9 +5133,13 @@ private:
 
   nb::dict common(const ControllerRecord &r, size_t index) {
     nb::dict event;
+#if PULSE_BINDINGS_LEAVES
     // A leave point ("leave", the one kind that starts with an l) meets its
     // lines as a sync does.
     bool sync = isKind(r.kind, "sync") || r.kind[0] == 'l';
+#else
+    bool sync = isKind(r.kind, "sync");
+#endif
     bool loop = isKind(r.kind, "loop");
     bool call = (r.kind[0] == 's' && !sync) || r.kind[0] == 'a';
     if (!compact)
@@ -5298,6 +5313,7 @@ private:
       frame(r, event);
     } else if (isKind(r.kind, "sync")) {
       put(event, key.lines, ints(r.joined));
+#if PULSE_BINDINGS_LEAVES
     } else if (r.kind[0] == 'l') [[unlikely]] {
       put(event, key.lines, ints(r.joined));
       put(event, nb::str("readouts").ptr(), ints(r.refs));
@@ -5305,6 +5321,7 @@ private:
       // left do nothing and take their time.
       if (!r.mode.empty())
         put(event, nb::str("runs_out").ptr(), nb::bool_(true));
+#endif
     } else if (r.kind[0] == 's' || r.kind[0] == 'a') {
       put(event, key.link, integer(r.line));
       if (r.qudit >= 0)

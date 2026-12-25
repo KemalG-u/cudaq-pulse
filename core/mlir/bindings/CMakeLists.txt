@@ -80,6 +80,9 @@ nanobind_add_module(
   DriveTonesCoupled.cpp
   # Last too: what backends._without_coupling_lines reads.
   WithoutCouplingLines.cpp
+  # Last too: the controller walks of a program that leaves a loop at run
+  # time (BindingsExits.h).
+  bindingsExits.cpp
 )
 
 # It derives from an LLVM class, whose type information an LLVM built

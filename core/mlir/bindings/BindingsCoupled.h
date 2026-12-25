@@ -46,7 +46,11 @@ struct CoupledFailure {
     NotSupportedYet,
     Unsupported,
     KernelRefused,
-    Refused
+    Refused,
+    // Of the walks of BindingsExits.h only.
+    Walk,
+    InvalidValue,
+    ExpectationsHeld
   };
   Kind kind = None;
   std::string what;
