@@ -348,7 +348,7 @@ def envelope_number(value: Any, t: float) -> complex:
 def custom_refused(duration: Any, envelope: Any, count: int | None) -> CompilationError:
     """custom(duration, envelope) refused: *count* is the number of samples,
     None where the arguments give none."""
-    from ._emitter import MAX_CUSTOM_SAMPLES
+    from .packed_ir_builder import MAX_CUSTOM_SAMPLES
 
     if isinstance(envelope, str):
         return CompilationError(
