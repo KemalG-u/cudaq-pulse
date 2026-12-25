@@ -3121,8 +3121,8 @@ private:
     // What the round hands on, back through the tone changes at its end:
     // those are made where the tone is free after what is before them, or
     // where the line reaches them, which carriedPlace takes too.
-    mlir::Value back =
-        beforeChanges(loop.getBody()->getTerminator()->getOperand(index));
+    mlir::Value back = beforeChanges(
+        loop.getBody()->getTerminator()->getOperand(index), argument);
     if (back == argument) {
       first->periods.resize(depth, 0);
       return first;
@@ -3152,13 +3152,29 @@ private:
   /// take no time: those before a change are made no later than it.
   /// So too through a loop whose rounds change it with such changes
   /// only: it hands the tone on where it came in.
-  static mlir::Value beforeChanges(mlir::Value tone) {
-    while (mlir::Operation *def = tone.getDefiningOp()) {
+  static mlir::Value beforeChanges(mlir::Value tone,
+                                   mlir::Value stop = nullptr) {
+    while (tone != stop) {
+      // A round given the tone by a loop whose rounds hand it on so: where
+      // it came into the loop.
+      if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(tone)) {
+        auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+            argument.getOwner()->getParentOp());
+        if (!loop || argument.getArgNumber() == 0)
+          break;
+        unsigned index = argument.getArgNumber() - 1;
+        if (beforeChanges(loop.getBody()->getTerminator()->getOperand(index),
+                          argument) != argument)
+          break;
+        tone = loop.getInitArgs()[index];
+        continue;
+      }
+      mlir::Operation *def = tone.getDefiningOp();
       if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
         unsigned index = mlir::cast<mlir::OpResult>(tone).getResultNumber();
-        mlir::Value back =
-            beforeChanges(loop.getBody()->getTerminator()->getOperand(index));
-        if (back != loop.getRegionIterArgs()[index])
+        mlir::Value inside = loop.getRegionIterArgs()[index];
+        if (beforeChanges(loop.getBody()->getTerminator()->getOperand(index),
+                          inside) != inside)
           break;
         tone = loop.getInitArgs()[index];
         continue;
@@ -3179,20 +3195,60 @@ private:
     return bare != tone && !freeAt(bare);
   }
 
-  /// The tone changes just before `change` on its tone, in its block, that
+  /// The tone changes just before `change` on its tone (in its block or
+  /// around the loops that hand the tone on with such changes only) that
   /// were placed later than it (at a pulse after it): made with it, as the
   /// rounds written out make them, no later than it.
   void pullBack(mlir::Operation *change) {
-    Time at = timeOf(change, 0);
-    for (mlir::Operation *def = change->getOperand(0).getDefiningOp();
-         def && def->getBlock() == change->getBlock() && isFrameChange(def) &&
-         !valueChosen(def) && pulse::hasStart(def);
-         def = def->getOperand(0).getDefiningOp()) {
-      Time was = timeOf(def, 0);
-      if (was.periods.size() != at.periods.size() || notBefore(at, was))
+    pullBack(change, change->getOperand(0), nullptr, timeOf(change, 0));
+  }
+
+  /// pullBack, from `tone` back to `stop`, the changes made no later than
+  /// `at`, `change`'s time.
+  void pullBack(mlir::Operation *change, mlir::Value tone, mlir::Value stop,
+                const Time &at) {
+    while (tone != stop) {
+      if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(tone)) {
+        auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+            argument.getOwner()->getParentOp());
+        if (!loop || argument.getArgNumber() == 0)
+          return;
+        unsigned index = argument.getArgNumber() - 1;
+        if (beforeChanges(loop.getBody()->getTerminator()->getOperand(index),
+                          argument) != argument)
+          return;
+        tone = loop.getInitArgs()[index];
         continue;
-      pulse::setTiming(def, at.base, 0, at.periods);
-      free.erase(def->getResult(0));
+      }
+      mlir::Operation *def = tone.getDefiningOp();
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
+        unsigned index = mlir::cast<mlir::OpResult>(tone).getResultNumber();
+        mlir::Value inside = loop.getRegionIterArgs()[index];
+        mlir::Value back = loop.getBody()->getTerminator()->getOperand(index);
+        if (beforeChanges(back, inside) != inside)
+          return;
+        pullBack(change, back, inside, at);
+        tone = loop.getInitArgs()[index];
+        continue;
+      }
+      if (!isFrameChange(def) || valueChosen(def) || !pulse::hasStart(def))
+        return;
+      // In the loops around both at `change`'s period, in the rest at the
+      // first round of `change`'s: no later than it in every round.
+      Time was = timeOf(def, 0);
+      size_t shared = 0;
+      for (mlir::scf::ForOp loop : pulse::enclosingLoops(def))
+        shared += loop->isAncestor(change);
+      Time with{at.base, {}};
+      with.periods.assign(was.periods.size(), 0);
+      for (size_t l = 0;
+           l < shared && l < at.periods.size() && l < with.periods.size(); ++l)
+        with.periods[l] = at.periods[l];
+      if (!notBefore(with, was)) {
+        pulse::setTiming(def, with.base, 0, with.periods);
+        free.erase(def->getResult(0));
+      }
+      tone = def->getOperand(0);
     }
   }
 

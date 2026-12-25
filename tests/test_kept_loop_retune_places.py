@@ -247,6 +247,25 @@ PROGRAMS = {
         shift_frequency(d.tone, 1e5)
         _two(d)
 """,
+    # A phase shift and a readout, then a loop of retunes.
+    "a_loop_of_retunes": """\
+    for _ in range(2):
+        shift_phase(d.tone, 0.3)
+        _read(r)
+        for _ in range(2):
+            shift_frequency(d.tone, 1e5)
+        _two(d)
+""",
+    # A loop of phase shifts, then one of retunes.
+    "loops_of_shifts_then_retunes": """\
+    for _ in range(2):
+        for _ in range(2):
+            shift_phase(d.tone, 0.3)
+        for _ in range(2):
+            shift_frequency(d.tone, 1e5)
+        if readout(r, square(24, 0.05)):
+            _two(d)
+""",
 }
 
 
