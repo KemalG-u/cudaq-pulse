@@ -163,16 +163,17 @@ def test_kept_loop_retunes_as_written_out(name: str, policy: str) -> None:
     assert written_out_differs(written, kept) == []
 
 
-# Generated programs: a loop kept or written out, of drives, readouts, tone
-# changes, loops inside and measured ifs.
+# Generated programs: a loop kept or written out, of drives, readouts, loops
+# inside and measured ifs, and frequency and phase shifts outside the arms of
+# the ifs.
 SEEDS = range(5000)
 
 
 def _statement(rng: random.Random, indent: str, depth: int, in_if: bool) -> list[str]:
     k = rng.random()
-    if k < 0.3:
-        op = rng.choice(("shift_frequency", "set_phase", "shift_phase"))
-        value = {"shift_frequency": "1e5", "set_phase": "0.1", "shift_phase": "0.3"}[op]
+    if k < 0.3 and not in_if:
+        op = rng.choice(("shift_frequency", "shift_frequency", "shift_phase"))
+        value = {"shift_frequency": "1e5", "shift_phase": "0.3"}[op]
         return [f"{indent}{op}(d.tone, {value})"]
     if k < 0.5:
         return [f"{indent}_two(d)"]

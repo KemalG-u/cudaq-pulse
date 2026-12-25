@@ -3146,6 +3146,21 @@ private:
     return after;
   }
 
+  /// Whether `op` comes before `change` in program order, where changes
+  /// are placed: so is placed already, in this pass.
+  static bool placedBefore(mlir::Operation *op, mlir::Operation *change) {
+    if (op == change || op->isAncestor(change))
+      return false;
+    for (mlir::Operation *at = op; at; at = at->getParentOp()) {
+      mlir::Operation *other = change;
+      while (other && other->getBlock() != at->getBlock())
+        other = other->getParentOp();
+      if (other)
+        return other != at && at->isBeforeInBlock(other);
+    }
+    return false;
+  }
+
   /// Where `change`, which retimes and whose tone a kept loop hands from
   /// round to round, is made in each round as the rounds written out make
   /// it: where its tone is free (carriedFree), or, when later in every
@@ -3158,6 +3173,7 @@ private:
     llvm::SmallVector<mlir::Value, 8> found;
     llvm::SmallVector<mlir::scf::ForOp, 2> peeled;
     fresh = &found;
+    placing = change;
     std::optional<Time> at = carriedFree(change->getOperand(0), depth, peeled);
     if (at && line) {
       std::optional<Time> reached = carriedFree(line, depth, peeled);
@@ -3169,6 +3185,7 @@ private:
         at.reset();
     }
     fresh = nullptr;
+    placing = nullptr;
     // Those times read values later in the round than the change, the
     // change itself or tone changes after it, which are not placed yet:
     // each is found again once they are.
@@ -3957,7 +3974,9 @@ private:
       return timeOf(def, pulse::scheduledDuration(def).value_or(0));
     }
     if (isFrameChange(def)) {
-      if (!pulse::hasStart(def))
+      // While carriedPlace looks, a change not placed yet in this pass (the
+      // one it places, or one after it) holds no time of this pass.
+      if (!pulse::hasStart(def) || (placing && !placedBefore(def, placing)))
         return std::nullopt;
       return timeOf(def, 0);
     }
@@ -3996,21 +4015,16 @@ private:
         mlir::Operation *source = sourceOf(value);
         return source && branch->isAncestor(source);
       };
-      // So too where it hands on a tone change of that value made before
-      // the branch that the arm that plays plays with: the change is made
-      // no later than that pulse.
+      // So too where it hands on any value from before the branch that the
+      // arm that plays plays with: that arm's first pulse with it starts
+      // no earlier than the value is free, and the arm ends later still.
       auto handsOn = [&](mlir::Value value, mlir::Region &playing) {
-        mlir::Operation *def = value.getDefiningOp();
-        if (def && isFrameChange(def) && !branch->isAncestor(def)) {
-          mlir::Operation *first = firstPulse(value, /*intoLoops=*/false);
-          if (!first || !playing.isAncestor(first->getParentRegion()))
-            return false;
-          do {
-            value = def->getOperand(0);
-            def = value.getDefiningOp();
-          } while (def && isFrameChange(def));
-        }
-        return roundsOwn(value);
+        if (roundsOwn(value))
+          return true;
+        if (branch->isAncestor(value.getParentRegion()->getParentOp()))
+          return false;
+        mlir::Operation *first = firstPulse(value, /*intoLoops=*/true);
+        return first && playing.isAncestor(first->getParentRegion());
       };
       if (then && !otherwise && plays(thenValue) &&
           handsOn(elseValue, branch.getThenRegion()))
@@ -4141,6 +4155,8 @@ private:
   /// While carriedPlace looks, the values freeAt found: it forgets them
   /// after (carriedPlace).
   llvm::SmallVectorImpl<mlir::Value> *fresh = nullptr;
+  /// The change carriedPlace places, while it looks.
+  mlir::Operation *placing = nullptr;
   struct ReadoutNode {
     mlir::Operation *readout;
     llvm::SmallVector<unsigned, 2> from;
