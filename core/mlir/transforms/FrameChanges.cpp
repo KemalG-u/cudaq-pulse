@@ -818,16 +818,18 @@ public:
     // segments, which start where the program gets there.
     bool unanchored = opensRounds;
     std::optional<Time> time = freeAt(change->getOperand(0));
-    // A change that retimes, of a tone a kept loop hands from round to
-    // round (or that tone through the changes just before it, which take
-    // no time): where the rounds written out make it, its loop's first
-    // round taken off where that one makes it elsewhere. At the next pulse, or
-    // at the start of a round, it would be made later or earlier than
-    // there, and its tone would play with another phase.
+    // A change that retimes, of a tone (or on a line) a kept loop hands
+    // from round to round, the tone maybe through the changes just before
+    // it, which take no time: where the rounds written out make it, its
+    // loop's first round taken off where that one makes it elsewhere. At
+    // the next pulse, or at the start of a round, it would be made later or
+    // earlier than there, and its tone would play with another phase.
     if (depth && !opensRounds && !outcomes.delayed() && retimes(change) &&
-        !chosenHere(change) && (!time || unknownBefore(change)))
+        !chosenHere(change) &&
+        (!time || unknownBefore(change) || (line && !freeAt(line))))
       if (std::optional<Time> carried = carriedPlace(change, line, depth)) {
         finish(change, std::move(*carried), nullptr, opener, depth);
+        pullBack(change);
         return;
       }
     if (time) {
@@ -3175,6 +3177,23 @@ private:
     mlir::Value tone = change->getOperand(0);
     mlir::Value bare = beforeChanges(tone);
     return bare != tone && !freeAt(bare);
+  }
+
+  /// The tone changes just before `change` on its tone, in its block, that
+  /// were placed later than it (at a pulse after it): made with it, as the
+  /// rounds written out make them, no later than it.
+  void pullBack(mlir::Operation *change) {
+    Time at = timeOf(change, 0);
+    for (mlir::Operation *def = change->getOperand(0).getDefiningOp();
+         def && def->getBlock() == change->getBlock() && isFrameChange(def) &&
+         !valueChosen(def) && pulse::hasStart(def);
+         def = def->getOperand(0).getDefiningOp()) {
+      Time was = timeOf(def, 0);
+      if (was.periods.size() != at.periods.size() || notBefore(at, was))
+        continue;
+      pulse::setTiming(def, at.base, 0, at.periods);
+      free.erase(def->getResult(0));
+    }
   }
 
   /// Whether `op` comes before `change` in program order, where changes

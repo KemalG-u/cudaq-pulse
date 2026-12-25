@@ -207,6 +207,46 @@ PROGRAMS = {
                 _two(d)
         shift_frequency(d.tone, 1e5)
 """,
+    # Phase shifts placed at a later arm's drive, before the retune.
+    "phase_shift_before_two_arms": """\
+    _two(d)
+    for _ in range(2):
+        shift_phase(d.tone, 0.3)
+        shift_frequency(d.tone, 1e5)
+        if readout(r, square(24, 0.05)):
+            _two(d)
+            _two(d)
+        else:
+            _two(d)
+""",
+    # In a loop of readouts that does not hand on the drive line.
+    "among_readouts": """\
+    for _ in range(2):
+        shift_frequency(d.tone, 1e5)
+        for _ in range(2):
+            _read(r)
+            shift_frequency(d.tone, 1e5)
+        _two(d)
+""",
+    # A phase shift, a loop of readouts, then the retune.
+    "past_a_loop_of_readouts": """\
+    for _ in range(2):
+        shift_phase(d.tone, 0.3)
+        for _ in range(2):
+            _read(r)
+        shift_frequency(d.tone, 1e5)
+        for _ in range(2):
+            _two(d)
+""",
+    # After a loop of readouts and phase shifts.
+    "after_readouts_and_phase_shifts": """\
+    for _ in range(2):
+        for _ in range(2):
+            _read(r)
+            shift_phase(d.tone, 0.3)
+        shift_frequency(d.tone, 1e5)
+        _two(d)
+""",
 }
 
 
@@ -272,68 +312,6 @@ def _outcome(body: str, threshold: int, policy: str) -> list[dict] | str:
         return type(error).__name__
 
 
-# The seeds whose kept loop still makes a change elsewhere than written out
-# (on main, 450 of these 10,000 programs): each a measured if in a loop
-# whose round ends with a tone change after the if, or inside a loop
-# within it, whose time is not one pattern over the rounds yet. Checked to
-# differ still, so that one fixed shows here.
-_STILL_DIFFER = {
-    "asap": {
-        241,
-        381,
-        459,
-        630,
-        661,
-        1041,
-        1389,
-        1741,
-        1893,
-        1908,
-        1942,
-        2422,
-        2637,
-        2657,
-        2753,
-        2849,
-        3061,
-        3362,
-        3488,
-        3526,
-        3581,
-        3689,
-        4004,
-        4294,
-        4376,
-        4437,
-        4911,
-        4971,
-    },
-    "alap": {
-        264,
-        445,
-        603,
-        621,
-        630,
-        1492,
-        1570,
-        1696,
-        1908,
-        2007,
-        2657,
-        3061,
-        3167,
-        3362,
-        3448,
-        3526,
-        4294,
-        4376,
-        4437,
-        4776,
-        4911,
-    },
-}
-
-
 @pytest.mark.level2
 @pytest.mark.parametrize("policy", POLICIES)
 def test_generated_kept_loops_retune_as_written_out(policy: str) -> None:
@@ -346,6 +324,4 @@ def test_generated_kept_loops_retune_as_written_out(policy: str) -> None:
         kept = _outcome(body, KEPT, policy)
         if isinstance(kept, str) or written_out_differs(written, kept):
             wrong.append(seed)
-    new = sorted(set(wrong) - _STILL_DIFFER[policy])
-    assert not new, f"seeds {new[:10]}, the first:\n{_program(new[0])}"
-    assert set(wrong) == _STILL_DIFFER[policy], sorted(_STILL_DIFFER[policy] - set(wrong))
+    assert not wrong, f"seeds {wrong}, the first:\n{_program(wrong[0])}"
