@@ -151,6 +151,62 @@ PROGRAMS = {
         _read(r)
         _two(d)
 """,
+    # A phase shift just before, placed at the measured if's drive.
+    "after_a_phase_shift": """\
+    for _ in range(2):
+        shift_phase(d.tone, 0.3)
+        shift_frequency(d.tone, 1e5)
+        if readout(r, square(24, 0.05)):
+            _two(d)
+""",
+    # The round hands its tone on through a phase shift after the if.
+    "phase_shift_after_the_if": """\
+    for _ in range(2):
+        for _ in range(2):
+            shift_frequency(d.tone, 1e5)
+            if readout(r, square(24, 0.05)):
+                _two(d)
+            shift_phase(d.tone, 0.3)
+""",
+    # The outer round hands its tone on through a loop whose round ends
+    # with a change after a measured if.
+    "retuned_after_an_inner_if": """\
+    for _ in range(2):
+        shift_frequency(d.tone, 1e5)
+        _two(d)
+        for _ in range(2):
+            if readout(r, square(24, 0.05)):
+                _read(r)
+            _two(d)
+            shift_frequency(d.tone, 1e5)
+""",
+    # After a loop of phase shifts only.
+    "after_a_loop_of_phase_shifts": """\
+    for _ in range(2):
+        for _ in range(2):
+            shift_phase(d.tone, 0.3)
+        shift_frequency(d.tone, 1e5)
+        if readout(r, square(24, 0.05)):
+            _two(d)
+""",
+    # In the innermost of three loops, before a measured if in the outer.
+    "three_loops_deep": """\
+    for _ in range(2):
+        for _ in range(2):
+            for _ in range(2):
+                shift_frequency(d.tone, 1e5)
+        if readout(r, square(24, 0.05)):
+            _two(d)
+""",
+    # After a measured if whose arm holds a loop of longer rounds.
+    "after_an_arm_with_a_loop": """\
+    for _ in range(2):
+        shift_phase(d.tone, 0.3)
+        if readout(r, square(24, 0.05)):
+            for _ in range(2):
+                _two(d)
+        shift_frequency(d.tone, 1e5)
+""",
 }
 
 

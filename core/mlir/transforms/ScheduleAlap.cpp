@@ -18062,7 +18062,10 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
             mlir::Operation *def = change->getOperand(1).getDefiningOp();
             chosen = !def || !def->hasTrait<mlir::OpTrait::ConstantLike>();
           }
-          chosen = chosen || change->getParentOfType<mlir::scf::IfOp>();
+          for (mlir::Operation *op = change->getParentOp();
+               !chosen && op && !mlir::isa<mlir::func::FuncOp>(op);
+               op = op->getParentOp())
+            chosen = mlir::isa<mlir::scf::IfOp>(op);
           if (chosen)
             error << ", made once its value is in, comes after the drives "
                      "on its line end in some rounds and before in others, "

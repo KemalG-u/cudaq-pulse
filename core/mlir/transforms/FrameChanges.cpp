@@ -23,28 +23,28 @@
 // each line's timeline starts its delay late: its first op, and the sync it
 // reaches, that much after the schedule places them. So a frequency changed
 // before a wait and changed back after it runs at the changed frequency through
-// the wait. A frequency change, or a phase set in a function that changes a
-// frequency, of a tone a kept loop hands from round to round is made where the
-// rounds written out make it: where the round before left its tone and line,
-// in the first round where they came into the loop; a first round that makes
-// it elsewhere than the rest is taken off the loop. Otherwise, where that time
-// is not one pattern over the iterations of a loop (a change before the first
-// pulse of an iteration on a tone the previous iteration played), the change
-// is placed at the start of the next drive or readout that plays with it. In a
-// kept loop a change keeps the place the
-// iterations written out give it, at one time in each iteration where no op
-// of the loop moves its tone or line (period 0): made at the start of each
-// iteration, a frequency change or a phase set would be made later than
-// written out, and the tone, detuned from there, would gain another phase by
-// its next drive or readout. In a function that changes no frequency and sets
-// no phase, a phase shift in a loop whose iterations do not play its tone is
-// at the start of each iteration, or, where it depends on readouts, once they
-// are in: it does the same whenever it is made. So is a change nothing places
-// (a loop carries its tone through a branch or its line through a sync, and
-// no readout or pulse places it), a change in a loop whose rounds open
-// segments (each round past the first is in a segment of its own), and a
-// change spacing for an update bus holds back. A change takes no time: no
-// drive, readout, loop or program starts, ends or lasts otherwise for it.
+// the wait. A frequency change of a tone a kept loop hands from round to
+// round, or a phase set of such a tone whose frequency changes, is made where
+// the rounds written out make it: where the round before left its tone and
+// line, in the first round where they came into the loop; a first round that
+// makes it elsewhere than the rest is taken off the loop. Otherwise, where that
+// time is not one pattern over the iterations of a loop (a change before the
+// first pulse of an iteration on a tone the previous iteration played), the
+// change is placed at the start of the next drive or readout that plays with
+// it. In a kept loop a change keeps the place the iterations written out give
+// it, at one time in each iteration where no op of the loop moves its tone or
+// line (period 0): made at the start of each iteration, a frequency change or a
+// phase set would be made later than written out, and the tone, detuned from
+// there, would gain another phase by its next drive or readout. In a function
+// that changes no frequency and sets no phase, a phase shift in a loop whose
+// iterations do not play its tone is at the start of each iteration, or, where
+// it depends on readouts, once they are in: it does the same whenever it is
+// made. So is a change nothing places (a loop carries its tone through a branch
+// or its line through a sync, and no readout or pulse places it), a change in a
+// loop whose rounds open segments (each round past the first is in a segment of
+// its own), and a change spacing for an update bus holds back. A change takes
+// no time: no drive, readout, loop or program starts, ends or lasts otherwise
+// for it.
 //
 // Where the program's timing can move while it runs (a wait whose length is
 // an answer of a classical call, an answer waited for as long as it takes),
@@ -3053,31 +3053,34 @@ private:
     return *anyRetune;
   }
 
-  /// Whether the function of `change` changes a frequency anywhere: only
-  /// then does the time a phase is set at change the phase its tone plays
-  /// with (retimes).
+  /// Whether the function of `change` changes the frequency of its tone
+  /// (or of a tone it cannot trace): only then does the time a phase is set
+  /// at change the phase its tone plays with (retimes).
   bool detunesIn(mlir::Operation *change) {
-    if (!anyDetune) {
+    if (!detunesFound) {
+      detunesFound = true;
       mlir::Operation *function = change;
       while (function->getParentOp() &&
              !mlir::isa<mlir::ModuleOp>(function->getParentOp()))
         function = function->getParentOp();
-      anyDetune =
-          function
-              ->walk([](mlir::Operation *op) {
-                if (mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(
-                        op))
-                  return mlir::WalkResult::interrupt();
-                return mlir::WalkResult::advance();
-              })
-              .wasInterrupted();
+      function->walk([&](mlir::Operation *op) {
+        if (!mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op))
+          return;
+        if (mlir::Operation *acquired = lineTrace(op->getOperand(0)))
+          detuned.insert(acquired);
+        else
+          detunesUntraced = true;
+      });
     }
-    return *anyDetune;
+    if (detuned.empty() && !detunesUntraced)
+      return false;
+    mlir::Operation *acquired = lineTrace(change->getOperand(0));
+    return detunesUntraced || !acquired || detuned.contains(acquired);
   }
 
   /// Whether the time `change` is made at changes the phase its tone plays
-  /// with from there: a frequency change, or a phase set in a function that
-  /// changes a frequency. A phase shift adds the same whenever it is made.
+  /// with from there: a frequency change, or a phase set of a tone whose
+  /// frequency changes. A phase shift adds the same whenever it is made.
   bool retimes(mlir::Operation *change) {
     if (mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(change))
       return true;
@@ -3116,12 +3119,8 @@ private:
     // What the round hands on, back through the tone changes at its end:
     // those are made where the tone is free after what is before them, or
     // where the line reaches them, which carriedPlace takes too.
-    mlir::Value back = loop.getBody()->getTerminator()->getOperand(index);
-    while (mlir::Operation *def = back.getDefiningOp()) {
-      if (!isFrameChange(def))
-        break;
-      back = def->getOperand(0);
-    }
+    mlir::Value back =
+        beforeChanges(loop.getBody()->getTerminator()->getOperand(index));
     if (back == argument) {
       first->periods.resize(depth, 0);
       return first;
@@ -3149,8 +3148,19 @@ private:
 
   /// `tone` back through the tone changes made where it is free, which
   /// take no time: those before a change are made no later than it.
+  /// So too through a loop whose rounds change it with such changes
+  /// only: it hands the tone on where it came in.
   static mlir::Value beforeChanges(mlir::Value tone) {
     while (mlir::Operation *def = tone.getDefiningOp()) {
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
+        unsigned index = mlir::cast<mlir::OpResult>(tone).getResultNumber();
+        mlir::Value back =
+            beforeChanges(loop.getBody()->getTerminator()->getOperand(index));
+        if (back != loop.getRegionIterArgs()[index])
+          break;
+        tone = loop.getInitArgs()[index];
+        continue;
+      }
       if (!isFrameChange(def) || valueChosen(def))
         break;
       tone = def->getOperand(0);
@@ -4064,8 +4074,16 @@ private:
         return std::nullopt;
       then->periods.resize(depth, 0);
       otherwise->periods.resize(depth, 0);
-      if (then->periods != otherwise->periods)
+      // Arms of other periods (one holds a loop whose rounds are longer
+      // than the round around it): free where the later of the two is, in
+      // every round, where one is.
+      if (then->periods != otherwise->periods) [[unlikely]] {
+        if (notBefore(*then, *otherwise))
+          return then;
+        if (notBefore(*otherwise, *then))
+          return otherwise;
         return std::nullopt;
+      }
       then->base = std::max(then->base, otherwise->base);
       return then;
     }
@@ -4178,8 +4196,11 @@ private:
   std::optional<bool> anyChosen;
   /// retunesIn's answer, found once.
   std::optional<bool> anyRetune;
-  /// detunesIn's answer, found once.
-  std::optional<bool> anyDetune;
+  /// detunesIn's tones whose frequency changes, by acquisition, found
+  /// once; and whether a change's tone traces to none.
+  llvm::SmallPtrSet<mlir::Operation *, 4> detuned;
+  bool detunesFound = false;
+  bool detunesUntraced = false;
   /// While carriedPlace looks, the values freeAt found: it forgets them
   /// after (carriedPlace).
   llvm::SmallVectorImpl<mlir::Value> *fresh = nullptr;
