@@ -46,10 +46,19 @@ PULSE_VARIANT_OPEN
 // the rest of the round. The walks that list where a loop is left find that
 // place here.
 
+/// `op` as an `OpT`, or null: by the op's TypeID, so that the walks that
+/// ask it do not call the op class's classof from code they rarely run
+/// (it stays inlined where they walk every op).
+template <typename OpT>
+inline OpT runOutOpOf(mlir::Operation *op) {
+  return op && op->getName().getTypeID() == mlir::TypeID::get<OpT>() ? OpT(op)
+                                                                     : OpT();
+}
+
 /// Whether `branch` tests whether the loop run out around it has been
 /// left: its then arm does nothing, its else arm is the round.
 inline bool isRunOutGuard(mlir::scf::IfOp branch) {
-  auto loop = mlir::dyn_cast<mlir::scf::ForOp>(branch->getParentOp());
+  auto loop = runOutOpOf<mlir::scf::ForOp>(branch->getParentOp());
   if (!loop || !loop->hasAttr(kRunOutAttr)) [[likely]]
     return false;
   auto carried = loop.getRegionIterArgs();
@@ -61,7 +70,7 @@ inline bool isRunOutGuard(mlir::scf::IfOp branch) {
 /// the place a loop run out is left (0: its then arm, 1: its else arm), or
 /// -1 where it is not.
 inline int runOutRestArm(mlir::scf::IfOp branch) {
-  auto guard = mlir::dyn_cast<mlir::scf::IfOp>(branch->getParentOp());
+  auto guard = runOutOpOf<mlir::scf::IfOp>(branch->getParentOp());
   if (!guard || !isRunOutGuard(guard) ||
       branch->getBlock() != guard.elseBlock() ||
       branch->getNextNode() != guard.elseBlock()->getTerminator() ||
@@ -95,7 +104,7 @@ runOutLeaveTiming(mlir::scf::IfOp branch) {
   for (mlir::Operation &before :
        llvm::make_range(branch->getBlock()->begin(), branch->getIterator()))
     before.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
-      if (mlir::isa<mlir::scf::ForOp>(op))
+      if (runOutOpOf<mlir::scf::ForOp>(op))
         return mlir::WalkResult::skip();
       if (!at || !hasStart(op))
         return mlir::WalkResult::advance();

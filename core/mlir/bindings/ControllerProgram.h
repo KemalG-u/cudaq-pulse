@@ -137,12 +137,6 @@ struct ControllerRecord {
   int64_t period = 0;
   int64_t size = 0;
   std::optional<int64_t> end;
-  // After a loop left at run time, placed for the loop left in its first
-  // round: how much later it starts where the loops before it run their
-  // budgets out (their pulse.run_out_shift, added up), which the limit
-  // checks place it at (ControllerWalk::placeAfterLeaves). 0 for any other
-  // record.
-  int64_t afterLeave = 0;
 
   std::optional<int64_t> stop() const {
     if (end)
@@ -1554,7 +1548,6 @@ struct ControllerWalk : ControllerExpressions {
     r.op = op;
     r.iteration.assign(iteration.begin(), iteration.end());
     r.conditions = branches;
-    r.afterLeave = afterLeaving;
     if (walk == Walk::Sampled)
       r.samples = sampling;
     else if (walk == Walk::Rolled && counting) [[unlikely]]
@@ -2023,6 +2016,10 @@ struct ControllerWalk : ControllerExpressions {
   /// What the records made from here on start later by where the loops
   /// left at run time before them run their budgets out (afterLeft).
   int64_t afterLeaving = 0;
+  /// From which record on each afterLeaving holds, in the order the loops
+  /// were left (placeAfterLeaves): the records after a loop left at run
+  /// time, placed for the loop left in its first round.
+  std::vector<std::pair<size_t, int64_t>> leftFrom;
 
   /// The place a loop is left at run time (pulse.leave_if): the lines it
   /// carries, which meet there as at a sync, and the readout records its
@@ -2062,18 +2059,24 @@ struct ControllerWalk : ControllerExpressions {
   }
 
   /// Moves the records after a loop left at run time to where the loops
-  /// before them run their budgets out (afterLeave), as loop_exit="run_out"
+  /// before them run their budgets out (leftFrom), as loop_exit="run_out"
   /// places them: for a limit check, not for the export or detail(), which
   /// keep them where the schedule placed them. Asked where afterLeaving is
   /// not 0, once.
   [[gnu::cold, gnu::noinline]] void placeAfterLeaves() {
-    for (ControllerRecord &r : result) {
-      if (r.start)
-        *r.start += r.afterLeave;
-      if (r.end)
-        *r.end += r.afterLeave;
-      r.afterLeave = 0;
+    for (size_t k = 0; k < leftFrom.size(); ++k) {
+      auto [from, by] = leftFrom[k];
+      size_t to =
+          k + 1 < leftFrom.size() ? leftFrom[k + 1].first : result.size();
+      for (size_t i = from; i < std::min(to, result.size()); ++i) {
+        ControllerRecord &r = result[i];
+        if (r.start)
+          *r.start += by;
+        if (r.end)
+          *r.end += by;
+      }
     }
+    leftFrom.clear();
     afterLeaving = 0;
   }
 
@@ -2137,8 +2140,11 @@ struct ControllerWalk : ControllerExpressions {
       if (!ready)
         return;
       if (auto shift =
-              inner.getAttrOfType<mlir::IntegerAttr>("pulse.run_out_shift"))
+              inner.getAttrOfType<mlir::IntegerAttr>("pulse.run_out_shift");
+          shift && shift.getInt() != 0) {
         afterLeaving += shift.getInt();
+        leftFrom.emplace_back(result.size(), afterLeaving);
+      }
       for (auto [result, at] : llvm::zip(loop.getResults(), ready.asArrayRef()))
         if (at >= 0)
           if (mlir::Operation *allocation = trace(result))
