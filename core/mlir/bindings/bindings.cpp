@@ -3814,7 +3814,7 @@ struct ControllerEventWalk : ControllerExpressions {
   ControllerEventWalk(mlir::MLIRContext *context, mlir::Operation *module,
                       bool track = false)
       : module(module), names(ContextStore::names(context, ownNames)),
-        track(track) {}
+        track(track), exits(pulse::leaveIfVerified()) {}
 
   std::optional<AttrNames> ownNames;
   const AttrNames &names;
@@ -4670,6 +4670,9 @@ struct ControllerEventWalk : ControllerExpressions {
   /// as loop_exit="run_out" places it: next to their last rounds, which the
   /// walk lists.
   int64_t afterLeaving = 0;
+  /// Whether the process has made a pulse.leave_if, so that the module may
+  /// leave a loop at run time (leave, afterLeft): asked once per walk.
+  bool exits;
 
   /// The place a loop is left at run time (pulse.leave_if): the lines it
   /// carries, which meet there as at a sync, and the readouts its flag is
@@ -4898,7 +4901,7 @@ struct ControllerEventWalk : ControllerExpressions {
           (!RunTime || tracked.empty())) {
         summarizeLoop<RunTime>(*loop.getBody(), trips);
         iteration.pop_back();
-        if (pulse::leaveIfVerified()) [[unlikely]]
+        if (exits) [[unlikely]]
           afterLeft(loop);
         return;
       }
@@ -4907,11 +4910,11 @@ struct ControllerEventWalk : ControllerExpressions {
         block<RunTime>(*loop.getBody());
       }
       iteration.pop_back();
-      if (pulse::leaveIfVerified()) [[unlikely]]
+      if (exits) [[unlikely]]
         afterLeft(loop);
       return;
     }
-    if (pulse::isLeaveIf(op)) [[unlikely]] {
+    if (exits && pulse::isLeaveIf(op)) [[unlikely]] {
       leave(op);
       return;
     }
@@ -9585,6 +9588,12 @@ public:
           end = std::max(end, *stop);
       finals = walk.finalFrames(end);
     }
+    // After a loop left at run time, a walk that is not the export's (a
+    // limit check) places what follows where the loops before it run their
+    // budgets out, next to their last rounds; the export and detail() keep
+    // it where the schedule placed it, for the loop left in its first round.
+    if (!exportable && walk.afterLeaving) [[unlikely]]
+      walk.placeAfterLeaves();
     ControllerEvents program(walk, waveforms, std::move(waveform), parameters,
                              amplitudes, rolled, exportable);
     nb::list events = program.build();
@@ -9781,13 +9790,8 @@ public:
     // What follows a loop left at run time is checked where it is when the
     // loop runs its budget out: placed for the loop left in its first
     // round, it stands beside rounds that do not run then.
-    for (ControllerRecord &r : walk.result)
-      if (r.afterLeave) [[unlikely]] {
-        if (r.start)
-          *r.start += r.afterLeave;
-        if (r.end)
-          *r.end += r.afterLeave;
-      }
+    if (walk.afterLeaving) [[unlikely]]
+      walk.placeAfterLeaves();
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     bool unresolved = false, windows = false;
     auto found = checkControllerLimits(

@@ -140,7 +140,8 @@ struct ControllerRecord {
   // After a loop left at run time, placed for the loop left in its first
   // round: how much later it starts where the loops before it run their
   // budgets out (their pulse.run_out_shift, added up), which the limit
-  // checks place it at. 0 for any other record.
+  // checks place it at (ControllerWalk::placeAfterLeaves). 0 for any other
+  // record.
   int64_t afterLeave = 0;
 
   std::optional<int64_t> stop() const {
@@ -291,7 +292,8 @@ struct ControllerWalk : ControllerExpressions {
 
   ControllerWalk(mlir::Operation *module, Walk walk)
       : store{module}, walk(walk),
-        runsOutLoops(module->hasAttr(pulse::kRunsOutLoopsAttr)) {}
+        runsOutLoops(module->hasAttr(pulse::kRunsOutLoopsAttr)),
+        exits(runsOutLoops || pulse::leaveIfVerified()) {}
   ~ControllerWalk() {
     if (counting)
       delete store.phases;
@@ -393,6 +395,9 @@ struct ControllerWalk : ControllerExpressions {
   /// Whether the module holds a loop compiled with loop_exit="run_out"
   /// (runOutIf).
   bool runsOutLoops = false;
+  /// Whether the module may leave a loop at run time: it runs one out, or
+  /// the process has made a pulse.leave_if (exitStep, afterLeft).
+  bool exits = false;
   /// Whether any event can have something known only at run time: a tracked
   /// tone, a classical call, or a measurement used other than as a branch
   /// condition.
@@ -2042,6 +2047,36 @@ struct ControllerWalk : ControllerExpressions {
     r.refs = std::move(readouts);
   }
 
+  /// `op` where a loop is left at run time, walked here: a pulse.leave_if
+  /// (leave) or an if of a loop that runs its budget out (runOutIf); false
+  /// for any other op.
+  [[gnu::cold, gnu::noinline]] bool exitStep(mlir::Operation *op) {
+    if (pulse::isLeaveIf(op)) {
+      leave(op);
+      return true;
+    }
+    if (runsOutLoops)
+      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
+        return runOutIf(branch);
+    return false;
+  }
+
+  /// Moves the records after a loop left at run time to where the loops
+  /// before them run their budgets out (afterLeave), as loop_exit="run_out"
+  /// places them: for a limit check, not for the export or detail(), which
+  /// keep them where the schedule placed them. Asked where afterLeaving is
+  /// not 0, once.
+  [[gnu::cold, gnu::noinline]] void placeAfterLeaves() {
+    for (ControllerRecord &r : result) {
+      if (r.start)
+        *r.start += r.afterLeave;
+      if (r.end)
+        *r.end += r.afterLeave;
+      r.afterLeave = 0;
+    }
+    afterLeaving = 0;
+  }
+
   /// `branch` in a loop compiled with loop_exit="run_out", walked here
   /// where it is the round (isRunOutGuard: only the round does anything) or
   /// the place the loop is left (runOutRestArm: a leave point, then the rest
@@ -2258,18 +2293,14 @@ struct ControllerWalk : ControllerExpressions {
         lastIteration(ids, sizes);
       if (loop->hasAttr("pulse.exit_updates"))
         listedUpdates(loop, "pulse.exit_updates");
-      if (pulse::leaveIfVerified()) [[unlikely]]
+      if (exits) [[unlikely]]
         afterLeft(loop);
       return;
     }
-    if (pulse::isLeaveIf(op)) [[unlikely]] {
-      leave(op);
-      return;
-    }
+    if (exits) [[unlikely]]
+      if (exitStep(op))
+        return;
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
-      if (runsOutLoops) [[unlikely]]
-        if (runOutIf(branch))
-          return;
       mlir::Value condition = branch.getCondition();
       std::vector<int64_t> readouts, answers;
       inputs(condition, readouts, answers);
@@ -5083,11 +5114,6 @@ private:
     return kind;
   }
 
-  static std::optional<int64_t> shifted(std::optional<int64_t> time,
-                                        int64_t by) {
-    return time ? std::optional<int64_t>(*time + by) : std::nullopt;
-  }
-
   nb::dict common(const ControllerRecord &r, size_t index) {
     nb::dict event;
     // A leave point ("leave", the one kind that starts with an l) meets its
@@ -5107,22 +5133,10 @@ private:
     if (!compact)
       put(event, key.qudit,
           sync || loop ? none() : integer(call ? -1 : r.qudit));
-    // After a loop left at run time, a walk that is not the export's (a
-    // limit check) places what follows where the loops before it run their
-    // budgets out (afterLeave later), next to their last rounds, as
-    // loop_exit="run_out" places it; the export and detail() keep it where
-    // the schedule placed it, for the loop left in its first round.
-    if (r.afterLeave && !exportable) [[unlikely]] {
-      put(event, key.start, optional(shifted(r.start, r.afterLeave)));
-      put(event, key.duration, optional(r.duration));
-      if (!compact)
-        put(event, key.end, optional(shifted(r.stop(), r.afterLeave)));
-    } else {
-      put(event, key.start, optional(r.start));
-      put(event, key.duration, optional(r.duration));
-      if (!compact)
-        put(event, key.end, optional(r.stop()));
-    }
+    put(event, key.start, optional(r.start));
+    put(event, key.duration, optional(r.duration));
+    if (!compact)
+      put(event, key.end, optional(r.stop()));
     if (!compact || !r.iteration.empty()) {
       nb::list iteration = list(r.iteration.size());
       for (size_t i = 0; i < r.iteration.size(); ++i)
