@@ -107,13 +107,17 @@ namespace cudaq_pulse {
 ///   fields of any timed op, then the tuples of the qudits it carries (-1
 ///   for one a call binds), of the sites they leave (-1 where that depends
 ///   on the path the program took) and of the sites they reach.
+///
+/// `exits` says that the program leaves a loop at run time
+/// (PulseModule.leaves_loops()): only then are its leave points read.
 PyObject *programTree(mlir::ModuleOp module, bool calls,
-                      llvm::ArrayRef<double> values = {});
+                      llvm::ArrayRef<double> values = {}, bool exits = false);
 
 /// programTree() of a module that holds a coupling line or takes a move
 /// line (ProgramTreeCoupled.cpp).
 PyObject *coupledProgramTree(mlir::ModuleOp module, bool calls,
-                             llvm::ArrayRef<double> values = {});
+                             llvm::ArrayRef<double> values = {},
+                             bool exits = false);
 
 } // namespace cudaq_pulse
 

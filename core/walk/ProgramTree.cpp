@@ -221,12 +221,13 @@ bool isTone(mlir::Type type) { return mlir::isa<pulse::ToneType>(type); }
 
 class Tree {
 public:
-  Tree(mlir::ModuleOp module, bool calls, llvm::ArrayRef<double> values)
-      : module(module), values(values),
+  Tree(mlir::ModuleOp module, bool calls, llvm::ArrayRef<double> values,
+       bool exits)
+      : module(module), values(values), exits(exits),
         variable(
             mlir::StringAttr::get(module->getContext(), "classical.variable")),
         device(mlir::StringAttr::get(module->getContext(), "classical.device")),
-        runsOutLoops(module->hasAttr(pulse::kRunsOutLoopsAttr)) {
+        runsOutLoops(exits && module->hasAttr(pulse::kRunsOutLoopsAttr)) {
     if (!calls)
       return;
     module.walk([&](pulse::CallOp call) {
@@ -303,7 +304,7 @@ public:
         bind(top);
         for (mlir::Region &region : top.getRegions())
           for (mlir::Block &block : region)
-            build(block, root);
+            exits ? build<true>(block, root) : build<false>(block, root);
         continue;
       }
       auto function = mlir::cast<mlir::func::FuncOp>(top);
@@ -312,7 +313,7 @@ public:
       Ref nodes = list();
       inside = &top;
       for (mlir::Block &block : function.getBody())
-        build(block, nodes);
+        exits ? build<true>(block, nodes) : build<false>(block, nodes);
       inside = nullptr;
       Ref name = text(function.getSymName());
       if (PyDict_SetItem(definitions.get(), name.get(), nodes.get()) != 0)
@@ -610,6 +611,10 @@ private:
     return link ? link.getInt() : 0;
   }
 
+  /// The nodes of `block`, appended to `out`; `Exits` when the program
+  /// leaves a loop at run time, so that a program without such a loop
+  /// walks the code it walked before there were any.
+  template <bool Exits>
   void build(mlir::Block &block, Ref &out) {
     for (mlir::Operation &op : block) {
       bool pulsed =
@@ -755,19 +760,19 @@ private:
         std::optional<int64_t> trips = pulse::constantTripCount(loop);
         Ref body = list();
         iteration.push_back(0);
-        build(*loop.getBody(), body);
+        build<Exits>(*loop.getBody(), body);
         iteration.pop_back();
         append(out, tuple(word("for"), number(trips), std::move(body)));
       } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
-        if (runsOutLoops) [[unlikely]]
-          if (runOutIf(branch, out))
+        if constexpr (Exits)
+          if (runsOutLoops && runOutIf(branch, out))
             continue;
         Ref then = list(), other = list();
-        build(branch.getThenRegion().front(), then);
+        build<Exits>(branch.getThenRegion().front(), then);
         if (!branch.getElseRegion().empty())
-          build(branch.getElseRegion().front(), other);
+          build<Exits>(branch.getElseRegion().front(), other);
         append(out, tuple(word("if"), std::move(then), std::move(other)));
-      } else if (mlir::isa<pulse::LeaveIfOp>(op)) [[unlikely]] {
+      } else if (Exits && mlir::isa<pulse::LeaveIfOp>(op)) {
         // By its class: a module the walk parses is not verified, so
         // pulse::isLeaveIf, which asks whether one has been, would not
         // see it.
@@ -775,7 +780,7 @@ private:
       } else {
         for (mlir::Region &region : op.getRegions())
           for (mlir::Block &nested : region)
-            build(nested, out);
+            build<Exits>(nested, out);
       }
     }
   }
@@ -804,7 +809,7 @@ private:
   /// budget out, then the rest of the round); false for any other if.
   [[gnu::cold, gnu::noinline]] bool runOutIf(mlir::scf::IfOp branch, Ref &out) {
     if (pulse::isRunOutGuard(branch)) {
-      build(*branch.elseBlock(), out);
+      build<true>(*branch.elseBlock(), out);
       return true;
     }
     int rest = pulse::runOutRestArm(branch);
@@ -817,13 +822,15 @@ private:
         append(shifts, k < periods.size() ? number(periods[k]) : none());
     leave(*branch, number(at), std::move(shifts), branch->getResults(),
           branch.getCondition(), /*runsOut=*/true, out);
-    build(rest ? *branch.elseBlock() : *branch.thenBlock(), out);
+    build<true>(rest ? *branch.elseBlock() : *branch.thenBlock(), out);
     return true;
   }
 
   mlir::ModuleOp module;
   /// The values a call binds to the main function's arguments (bind()).
   llvm::ArrayRef<double> values;
+  /// Whether the program leaves a loop at run time (build<true>).
+  bool exits;
   mlir::StringAttr variable, device;
   /// Whether the module holds a loop compiled with loop_exit="run_out"
   /// (runOutIf).
@@ -851,24 +858,25 @@ private:
 
 #if PULSE_COUPLED
 PyObject *cudaq_pulse::coupledProgramTree(mlir::ModuleOp module, bool calls,
-                                          llvm::ArrayRef<double> values) {
+                                          llvm::ArrayRef<double> values,
+                                          bool exits) {
   try {
-    return Tree(module, calls, values).read().release();
+    return Tree(module, calls, values, exits).read().release();
   } catch (const PythonFailed &) {
     return nullptr;
   }
 }
 #else
 PyObject *cudaq_pulse::programTree(mlir::ModuleOp module, bool calls,
-                                   llvm::ArrayRef<double> values) {
+                                   llvm::ArrayRef<double> values, bool exits) {
   // A module that holds a coupling line or takes a move line is read by the
   // variant that knows their ops; the attributes are asked only once a
   // context has registered them.
   if (pulse::saysCouplingLines(module) || pulse::saysMoveLines(module))
       [[unlikely]]
-    return coupledProgramTree(module, calls, values);
+    return coupledProgramTree(module, calls, values, exits);
   try {
-    return Tree(module, calls, values).read().release();
+    return Tree(module, calls, values, exits).read().release();
   } catch (const PythonFailed &) {
     return nullptr;
   }

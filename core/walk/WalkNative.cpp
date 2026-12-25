@@ -141,8 +141,8 @@ std::shared_ptr<Context> readingContext(size_t bytes, bool coupled) {
 class Program {
 public:
   Program(std::shared_ptr<Context> context,
-          mlir::OwningOpRef<mlir::ModuleOp> module)
-      : context(std::move(context)), module(std::move(module)) {}
+          mlir::OwningOpRef<mlir::ModuleOp> module, bool exits)
+      : context(std::move(context)), module(std::move(module)), exits(exits) {}
   Program(Program &&) = default;
   Program(const Program &) = delete;
   ~Program() {
@@ -162,7 +162,8 @@ public:
   /// bound to the main function's arguments.
   nb::object tree(const std::vector<double> &values) {
     Held held(*context, /*python=*/true);
-    PyObject *tree = cudaq_pulse::programTree(*module, /*calls=*/true, values);
+    PyObject *tree =
+        cudaq_pulse::programTree(*module, /*calls=*/true, values, exits);
     if (!tree)
       throw nb::python_error();
     return nb::steal(tree);
@@ -172,6 +173,9 @@ private:
   // Freed after the module, which lives in it.
   std::shared_ptr<Context> context;
   mlir::OwningOpRef<mlir::ModuleOp> module;
+  /// Whether the program leaves a loop at run time: asked of the PulseModule,
+  /// which knows it without a walk.
+  bool exits;
 };
 
 /// `module`, a PulseModule of the main extension, read once.
@@ -213,7 +217,8 @@ Program readProgram(nb::handle module) {
         llvm::StringRef(bytes.c_str(), bytes.size()), &context->context);
     throw std::runtime_error("read: cannot read the module: " + failure);
   }
-  return Program(std::move(context), std::move(read));
+  bool exits = nb::cast<bool>(module.attr("leaves_loops")());
+  return Program(std::move(context), std::move(read), exits);
 }
 
 } // namespace
