@@ -554,7 +554,8 @@ def _with_trajectory_values(result: SimulationResult, taken: dict[str, Any]) -> 
     """*result*, of trajectories, given the values *taken* of its
     expectations: its one branch's values are their means."""
     numbers, stated = taken["numbers"], taken["stated"]
-    # One branch (trajectories take no measurements yet): its values are the means.
+    # One branch, whose values are the means: trajectories do not yet take
+    # measurements in a program that takes expectations.
     table = np.array(
         [[complex(stated[n][0]) if n in stated else complex(math.nan) for n in numbers]],
         dtype=np.complex128,

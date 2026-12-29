@@ -251,9 +251,10 @@ class SimulationResult:
         ``latency_branching``), a shot's levels do not say which it took,
         and ``records`` is ``None``.
 
-        A test that keeps no branch raises ``InvalidValueError``. A result
-        that holds no state per branch, such as one simulated by
-        trajectories, raises ``UnsupportedError``.
+        A test that keeps no branch raises ``InvalidValueError``, and a
+        result that holds no state per branch ``UnsupportedError``. A result
+        simulated by trajectories keeps the trajectories of the kept
+        branches: its values are their means, with the errors so many state.
 
         Example::
 
@@ -278,8 +279,8 @@ class SimulationResult:
         states = self._states
         if len(states) != len(branches):
             raise UnsupportedError(
-                "this result holds no state per branch to post-select (a simulation by "
-                "trajectories keeps none); post-select its records instead"
+                "this result holds no state per branch to post-select; post-select its "
+                "records instead"
             )
         kept = [bool(keep(branch)) for branch in branches]
         accepted = sum(b.probability for b, k in zip(branches, kept, strict=True) if k)
@@ -3705,6 +3706,29 @@ _Entry = tuple[int, ...]
 _PathKey = tuple[_Entry, ...]
 
 
+def _retired(module: Any, path: _PathKey, t: float, joinable: bool) -> _PathKey:
+    """*path*, with outcome 0 put for each measurement that nothing reads
+    from *t* on, which every path of the other outcomes of it shares.
+    *joinable*: no branch of the program changes a tone, so the arms of a
+    branch that have ended leave nothing behind."""
+    if not any(entry[-1] != 0 for entry in path):
+        return path
+    ended, unrun, unnamed = module.outcome_reads([list(entry) for entry in path])
+    if unnamed:
+        return path
+    ends = {(index, tuple(iteration)): ns for index, iteration, ns in ended}
+    held = {(index, tuple(iteration)) for index, iteration in unrun}
+    kept: list[_Entry] = []
+    for entry in path:
+        key = (entry[0], entry[1:-1])
+        if entry[-1] != 0 and key not in held:
+            end = ends.get(key)
+            if end is None or (joinable and end <= t + _JOIN_TOLERANCE_NS):
+                entry = (*entry[:-1], 0)
+        kept.append(entry)
+    return tuple(kept)
+
+
 def _through_measurements(
     module: Any,
     engine: _Backend,
@@ -3749,31 +3773,11 @@ def _through_measurements(
     def listed(path: _PathKey) -> list[list[int]]:
         return [list(entry) for entry in path]
 
-    def retire(path: _PathKey, t: float) -> _PathKey:
-        """*path*, with outcome 0 put for each measurement that nothing reads
-        from *t* on, which every path of the other outcomes of it shares."""
-        if not any(entry[-1] != 0 for entry in path):
-            return path
-        ended, unrun, unnamed = module.outcome_reads(listed(path))
-        if unnamed:
-            return path
-        ends = {(index, tuple(iteration)): ns for index, iteration, ns in ended}
-        held = {(index, tuple(iteration)) for index, iteration in unrun}
-        kept: list[_Entry] = []
-        for entry in path:
-            key = (entry[0], entry[1:-1])
-            if entry[-1] != 0 and key not in held:
-                end = ends.get(key)
-                if end is None or (joinable and end <= t + _JOIN_TOLERANCE_NS):
-                    entry = (*entry[:-1], 0)
-            kept.append(entry)
-        return tuple(kept)
-
     def put(table: dict[Any, Any], key: Any, stack: Any) -> None:
         table[key] = table[key] + stack if key in table else stack
 
     def stage(path: _PathKey, t: float, stack: Any) -> None:
-        put(ready, (retire(path, t), t), stack)
+        put(ready, (_retired(module, path, t, joinable), t), stack)
 
     def advance(path: _PathKey, t: float, stack: Any) -> None:
         entries = listed(path)
@@ -3787,7 +3791,7 @@ def _through_measurements(
         if end > t:
             stack = engine.evolve(stack, entries, t, end)
         t = max(end, t)
-        joined = retire(path, t)
+        joined = _retired(module, path, t, joinable)
         if joined != path and module.next_measurement(listed(joined)) != found:
             joined = path
         measurement = (found[0], tuple(found[1]), found[2], found[3], found[4])
