@@ -411,7 +411,10 @@ lowering operator each, on their joint space in the order named. The
 statement takes no time: no pulse moves for it, and the value is taken at the
 latest of the times the qudit's lines have reached, so a pulse written after
 it on a line that is behind may play before that time. ``sync`` the lines
-first when one moment is meant. The kernel returns what the statement gives,
+first when one moment is meant. A coupling line is not one of the qudit's
+lines here: a pulse on it changes the qudit but does not move the statement,
+so ``sync`` the coupling line with the qudit's drive line before the statement,
+and again after it when pulses follow. The kernel returns what the statement gives,
 and ``result.returned`` holds its value: a float, or a complex number where
 the operator is not Hermitian at the simulated levels.
 

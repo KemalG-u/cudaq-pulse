@@ -2279,25 +2279,32 @@ def _simulate_lowered(
             ) from None
         from ._expectations import simulated
 
-        held: SimulationResult = simulated(
-            lowered,
-            target,
-            levels=levels,
-            initial_state=initial_state,
-            shots_count=shots_count,
-            seed=seed,
-            backend=backend,
-            t_start=t_start,
-            t_end=t_end,
-            dt_ns=step,
-            integrator=integrator,
-            clock_ghz=compiled_for.clock_ghz,
-            dephasing=dephasing,
-            handlers=handlers,
-            readout=readout,
-            branches=branches,
-            accuracy=accuracy,
-        )
+        held: SimulationResult
+        try:
+            held = simulated(
+                lowered,
+                target,
+                compiled_for if quantum_system is None else quantum_system,
+                levels=levels,
+                initial_state=initial_state,
+                shots_count=shots_count,
+                seed=seed,
+                backend=backend,
+                t_start=t_start,
+                t_end=t_end,
+                dt_ns=step,
+                integrator=integrator,
+                clock_ghz=compiled_for.clock_ghz,
+                dephasing=dephasing,
+                handlers=handlers,
+                readout=readout,
+                branches=branches,
+                accuracy=accuracy,
+            )
+        except _DivergedError as e:
+            raise _diverged_error(
+                lowered, target, levels, as_nanoseconds(dt_ns), e.step_ns
+            ) from None
         if getattr(simulates, "code_states", None) is not None:
             # A model whose qudits encode their qubit in states of its own
             # (CatModel) keeps itself on its results, for code_state.
