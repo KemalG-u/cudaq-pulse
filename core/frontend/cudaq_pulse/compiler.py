@@ -1859,7 +1859,21 @@ class ScheduledKernel:
         rolled.
         *sample_rate_ghz* is a positive, finite number of GHz:
         a value of another type, or a bool, raises ``InvalidTypeError``,
-        and any other number ``InvalidValueError``."""
+        and any other number ``InvalidValueError``.
+
+        Example::
+
+            import cudaq_pulse as pulse
+
+            @pulse.kernel
+            def one_drive(qudit):
+                drive(get_drive_line(qudit), gaussian(40, 0.2, 10))
+
+            qs = pulse.quantum_system("transmon_surface17")
+            program = one_drive.lower(qs.qudits[0]).export_to_controller()
+            program["format"]  # 'cudaq-pulse.controller/1'
+            next(e["start_cycles"] for e in program["events"] if e["kind"] == "drive")
+        """
         from .controller import export
 
         # On one line, the try adds no instruction to an export that raises
