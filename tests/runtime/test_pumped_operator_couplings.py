@@ -521,9 +521,7 @@ def test_expectations_of_a_lossy_pump_are_those_of_the_state():
 
     qs = _traced_system(0, t1_us=0.1)
     s, b = qs.qudits[0], qs.qudits[1]
-    traced = pulse.simulate(
-        watched, s, b, 1.0, initial_state=_fock(2, 0), shots_count=2000, seed=3
-    )
+    traced = pulse.simulate(watched, s, b, 1.0, initial_state=_fock(2, 0), shots_count=2000, seed=3)
     for exact, mean, error in zip(dense.returned, traced.returned, traced.errors, strict=True):
         # The error of a complex mean bounds each of its parts.
         off, bound = complex(mean - exact), complex(error)
