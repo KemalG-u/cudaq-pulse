@@ -707,10 +707,11 @@ class _Carried:
 
 def _keeping_tuning(qudit: PhysicalQudit, made: PhysicalQudit) -> PhysicalQudit:
     """*made*, the copy replace() makes of *qudit* without a tuning, with the
-    tuning of *qudit* if neither field of it changed and *made* has none of its
-    own."""
+    tuning of *qudit* if its index and neither field of the tuning changed and
+    *made* has none of its own: the tuning is the qudit's at its index."""
     if (
-        made.frequency_hz != qudit.frequency_hz
+        made.index != qudit.index
+        or made.frequency_hz != qudit.frequency_hz
         or made.anharmonicity_hz != qudit.anharmonicity_hz
         or (tuning := qudit.tuning) is None
         or made.tuning is not None

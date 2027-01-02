@@ -315,6 +315,11 @@ def test_replace_keeps_a_shipped_tuning_where_no_field_of_it_changes(shipped):
         assert restored == q and q == restored
         assert kept.replace(tuning=None).tuning is None
         assert q.replace(t1_us=60.0, tuning=None).tuning is None
+        # The tuning is the qudit's at its index: another index resets it.
+        moved = q.index + len(shipped.physical_qudits)
+        assert q.replace(index=moved).tuning is None
+        assert kept.replace(index=moved).tuning is None
+        assert q.replace(index=q.index).tuning is q.tuning
     # A tuning that was given stays, whatever changes.
     given = _pair(None, (FLUX, None)).physical_qudits[0]
     assert given.replace(frequency_hz=5.0e9, anharmonicity_hz=-2.1e8).tuning == FLUX

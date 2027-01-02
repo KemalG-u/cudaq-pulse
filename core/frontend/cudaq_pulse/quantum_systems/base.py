@@ -1415,8 +1415,9 @@ class PhysicalQudit(_QuditFields):
         rest: ``q.replace(calibrations={pulse.gates.READOUT: r})`` changes
         the readout, and a gate mapped to ``None`` is dropped (one the qudit
         does not publish stays so).
-        A calibrated ``tuning`` stays with a copy whose ``frequency_hz`` and
-        ``anharmonicity_hz`` are as they were; a change to either resets it."""
+        A calibrated ``tuning`` stays with a copy whose ``index``,
+        ``frequency_hz`` and ``anharmonicity_hz`` are as they were; a change
+        to any of them resets it."""
         made = self._copy(changes)
         # A calibrated tuning is only a qudit's with calibrated gates.
         if self.__class__ is PhysicalQudit and self._calibrations and "tuning" not in changes:
